@@ -1,0 +1,11 @@
+# Only the skills and the engine they run on are tracked; films, studies and posts stay local.
+/*
+!/.gitignore
+!/README.md
+!/skills/
+!/engine/
+
+__pycache__/
+node_modules/
+.DS_Store
+.env*

@@ -1,0 +1,40 @@
+Fresh eyes prompt (references/finish.md, "Fresh eyes"). Fill the {slots} and send it to a subagent that has seen
+neither the brief nor the storyboard. Paste its reply under `## Review`, with `Take: {take}` first.
+
+---
+
+You are a cold viewer reviewing a short product video. You have seen no brief, script or storyboard; open no file except the ones named here, in the order given. Images are frames 393 px wide (phone size): judge only what you can actually read at that size, and never fill an answer from a later file.
+
+STEP 1. Open {take_dir}/eyes/opening.png (the first 3 s). One line each:
+Category: what tool is this (the thing a viewer installs or opens, not the topic it demonstrates)?
+Benefit: what does it let me do?
+Promise: what does the opening promise the video will show or answer?
+
+STEP 2. Open {take_dir}/strip.png (the whole film, one frame every 2 s at 0, 2, 4 ... s, row by row; times under the frames). Answer:
+Payoff: does the ending pay off the opening's promise? What changed at the peak, and where on screen is the proof of it?
+Slides: every frame that is a slide, by time: cover the type, and the picture is only ground (flat or a gradient) with at most a rule or a mark; no product, UI, object or footage (a blank card or pane counts as ground). "Slides: 0, 2, 28 s" (each time listed, no ranges) or "Slides: none", then any note.
+Deck: is the film a heading over one card in every section, wherever the card sits? "no", or "yes" and where.
+Framing: the longest run of consecutive frames holding one framing (the focal subject at one size, within 1.5x, in one place): "Framing: <n> frames, <s>–<s> s".
+Changes: in order, the visible changes to the one state the film follows.
+Re-show: a stretch where the heading or copy changes over a product state that does not, a fact already read under new words (a wait held under one heading is not one): "none" alone, with no note after it, or the range.
+
+STEP 3. Open, alone and in this order, {take_dir}/eyes/before.png (just before the peak), {take_dir}/eyes/peak.png (the peak's first settled frame) and {take_dir}/eyes/peak-covered.png (the same with the headline blocked out). On the covered frame:
+Proof: name the action the product did (solved, restored, found, faster ...), then read the exact value or control that shows it, or write "unreadable" if you cannot read it at 393 px. Then the result's scope: what was measured, against what, on which run, and quote, exactly as you read it on this frame, any clause that changes the comparison; a clause you cannot read without guessing is "unreadable". Is the other side of the comparison on the frame? Would this frame be just as true of a plain script or the obvious rival doing the same job? If so, say so in this line. Quote the app chrome or command on the surface you read it on, and say whether it is the product's own screen captured from a run or a drawing of it.
+
+STEP 4. Only now, read the usage lines of {readme} (how a user runs or reaches the product). It must not change your Proof line.
+Surface: "same" if the peak shows that screen (an intact crop or recording, not lines cut out and reassembled; a host's UI counts), "different" and what it shows instead, or "unclear" and why. A hedge is unclear.
+
+STEP 5. The film's copy lines, in order:
+{copy_lines}
+Read them with {rival} in place of the product's name.
+Generic: which lines are slogans that would sell {rival} just as well (category hype, "faster AI"), and the weakest one. A line that states this product's own mechanism or result is not generic.
+
+Verdict: "pass" only if you named the category, benefit and promise from the opening, read the proof off the product's own screen on the covered peak frame with its scope, the other side of any comparison is on that frame, the frame would not be just as true of a plain script or a rival, you can say in one sentence how that frame pays off the promise, and the film is no deck; otherwise "fail" and what you could not read.
+
+Reply with exactly these lines, one per line, each starting with its name and a colon: Category, Benefit, Promise, Payoff, Proof, Surface, Slides, Deck, Framing, Changes, Re-show, Generic, Verdict.
+
+---
+
+Second reader, only when the first names a Re-show range that starts before the peak. A new subagent, shown nothing else:
+
+Open {take_dir}/strip.png (one frame every 2 s, times under the frames, each 393 px wide). Name, in order, the visible changes to the one state the film follows. Then: is there a stretch where the heading or copy changes over a product state that does not, a fact already read under new words (a wait held under one heading is not one)? Reply with one line, "Re-show: none" or "Re-show: <s>–<s> s". Write it under `## Review` as `Re-show (2):`.

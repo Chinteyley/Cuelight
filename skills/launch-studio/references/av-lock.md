@@ -1,0 +1,103 @@
+# AV-Lock Contract (`cues.json` → `telemetry.js` → `av_sync.py`)
+
+Audio and video drift apart whenever timestamps live in two files or visuals ignore musical energy. Launch Studio eliminates both classes of bug structurally.
+
+## 1. Exact frame-sample grid
+
+At **60 fps** and **48,000 Hz**, **1 frame = exactly 800 audio samples**.
+Use integer-frame tempos whenever possible:
+
+| Tempo | Beat length | Frames / beat | Best for |
+| --- | --- | --- | --- |
+| **120 BPM** | `0.500 s` | **30 f** | X launches, DevTools/AI demos, kinetic cuts |
+| **100 BPM** | `0.600 s` | **36 f** | Soul manifestos, editorial storytelling, measured demos |
+| **112.5 BPM** | `0.533 s` | **32 f** | Sleek mid-tempo SaaS & hardware reveals |
+| **150 BPM** | `0.400 s` | **24 f** | High-energy teasers & 6–15 s loops |
+
+## 2. `cues.json` schema
+
+Every timestamp is written once as `"bar:beat"` (1-indexed, e.g. `"1:1"` = 0.0 s, `"5:1"` = bar 5 beat 1), `{ "beat": N }`, `{ "frame": F }`, or `{ "sec": S }`. An event's optional `"nudgeFrames"` (whole frames, applied after `snap`) moves it off the grid on purpose: `-4` cuts in early so the action after the cut lands on the beat (`editing.md` §2). Put each on-screen copy line in `visual.text` so `launch lint` can check its reading time.
+
+```json
+{
+  "title": "Project Name",
+  "fps": 60,
+  "sampleRate": 48000,
+  "bpm": 120,
+  "beatsPerBar": 4,
+  "durationSec": 24,
+  "seed": 42,
+  "masterTargetLufs": -13.5,
+  "acts": [
+    { "id": "hook", "from": "1:1", "to": "3:1", "label": "Hook", "energy": 0.9 }
+  ],
+  "score": {
+    "style": "tech-kinetic",
+    "reverbMix": 0.2,
+    "sidechainDb": 4.5,
+    "sections": [
+      { "from": "1:1", "to": "3:1", "drums": "half" },
+      { "from": "5:1", "to": "11:1", "drums": "drive" }
+    ],
+    "chords": [
+      { "from": "1:1", "to": "5:1", "midi": [48, 55, 60, 63], "instrument": "dark-pad", "gain": 0.14 }
+    ],
+    "bassline": [
+      { "at": "5:1", "midi": 36, "durBeats": 2, "gain": 0.44 }
+    ],
+    "melody": [
+      { "at": "5:1", "midi": 72, "durBeats": 1, "instrument": "pluck", "gain": 0.24, "pan": -0.2 }
+    ]
+  },
+  "events": [
+    {
+      "id": "click.apply",
+      "at": "7:1",
+      "durBeats": 1,
+      "visual": { "kind": "click", "note": "Cursor clicks Apply Atomic Fix", "text": "Fixed in one click." },
+      "audio": { "sfx": "ui.click", "gain": 0.85, "pan": 0.15 },
+      "sync": { "toleranceFrames": 1 }
+    }
+  ]
+}
+```
+
+### Built-in studio SFX (`audio.sfx`)
+- **UI & DevTools:** `key.mech`, `key.burst` (`count`, `stepFrames`), `ui.click`, `ui.switch`, `ui.pop`, `alert.error`, `confirm.chime`
+- **Transitions & Impacts:** `whoosh.short` *(auto pre-roll so peak hits cue frame)*, `whoosh.long`, `riser` *(leads cleanly into cue frame)*, `sub.drop`, `impact.boom`
+- **Soul & Tactile:** `pencil.touch`, `pencil.stroke`, `flint`, `wood.creak`, `bulb.hum`, `glass.shatter`, `ember.ping`
+
+### Audio files and voice (`audio.file`, `audio.voice`)
+- `"audio": { "file": "assets/sfx/scrape.wav", "gain": 0.8, "pan": 0.2, "align": "attack" }` places a recorded or generated sound (`launch gen sfx`) so its attack lands on the frame. `"align": "peak"` lands the main hit of a build-up sound, `"hitSec"` names the moment in the file, and `"align": "start"` starts the file on the frame. `"bus": "voice"` puts it on the voice stem.
+- `"audio": { "voice": "Line to speak." }` is a voiceover line. Run `launch voice <dir>` to generate it (top-level `"voice": { voiceId, model, stability, similarity, style, speed, seed }` sets the defaults). The line's speech starts on the frame, and the resolved event gains `voiceFile`, `voiceDurSec`, and `words: [{ w, t, endT }]`.
+
+### Score (`score.*`)
+- `score.style`: the sound palette (`launch palettes`; `sound.md`).
+- `score.track`: a music file fitted to the grid by `launch track` or `launch gen music` (`{ file, gain, startSec, fadeOutSec }`).
+- `score.voiceDuckDb`: music ducking under voice, in dB (default 8).
+- `score.dynamics`: `[{ from, to, gainDb, lowpassHz? }]` breaths and lifts on the whole score. Foley and voice are untouched, and edges ramp over 60 ms.
+- `audio.tune`: `"root" | "third" | "fifth"` retunes a tonal built-in cue (`confirm.chime`, `ember.ping`, `ui.pop`, `impact.boom`, `sub.drop`) onto the chord under it.
+- Swing: a palette with swing moves every musically written off-beat (`"4:2.5"`) to its swung position for drums, notes and cues alike. Frame- and seconds-timed events never move.
+- Instruments: chords take `pad`, `dark-pad`, `ep`, `felt-piano`, `strings`, `supersaw`. Bass takes `saw`, `sub`, `808`, `pluck`. Melody takes `bell`, `pluck`, `ep`, `felt-piano`, `marimba`, `glass`, `strings`, `supersaw`. When omitted, the palette chooses.
+
+### Drum patterns (`score.sections[].drums`)
+`none` · `heartbeat` · `half` · `groove` · `drive` · `four` · `broken`. The palette voices them (kit, backbeat, swing).
+
+## 3. Scene runtime (`window.Cue` & `window.Tel`)
+
+- `Cue.t(id)` / `Cue.frame(id)` / `Cue.dur(id)` / `Cue.endT(id)`
+- `Cue.since(t, id)` — seconds since cue (`< 0` before cue fires)
+- `Cue.progress(t, id, fallbackDur)` — clamped `[0..1]`
+- `Cue.env(t, id, { attack, decay })` — fast impact envelope
+- `Cue.inAct(t, actId)` / `Cue.actProgress(t, actId)`
+- `Cue.words(id)` / `Cue.wordAt(t, id)`: voiceover word timings; `Kinetic.captions(ctx, t, id, opts)` draws them.
+- `Cue.noteAt(t, part)` / `Cue.notes(part)` / `Cue.chordAt(t)` / `Cue.section(t)` / `Cue.energy(t)`: the score itself, so staging can follow pitch, harmony, sections and act energy.
+- `Tel.kick(t)`, `Tel.snare(t)`, `Tel.bass(t)`, `Tel.motif(t)`, `Tel.foley(t)`, `Tel.voice(t)`, `Tel.rms(t)` — normalized `[0..1]` per-frame envelopes computed directly from isolated stems. Drive ambient lighting, scale punches, waveforms, or rays with `Tel.*`; keep main copy crisp and unshaken.
+
+## 4. Automated verification
+
+- `launch lint <dir>` fails any `assets/scene*.js` that compares `t` against numeric timestamp literals (`t >= 12.2`).
+- `launch render <dir>` verifies random-order seek determinism (`tB -> tA -> tB` byte-identical SHA-256).
+- `launch qa <dir>` runs `av_sync.py` on the decoded MP4, reporting per-cue `AUD Δ` and `VIS Δ` in frames, flagging orphan off-grid transients and low-motion acts under loud audio, and plotting `av-report.png`.
+- A small visual hit (a tick, a badge, one ticket) is judged inside its own region when the event has `"visual": { "bbox": [x, y, w, h] }` (fractions of the frame, or film pixels), so it isn't measured against the film's biggest frame change.
+- `launch qa <dir>` also runs `seams.py`, which never gates. For every hard cut and declared act change, it reports the beat offset, the focal-mass shift (match cut), carried motion, a sound lead, and whether the audio bridges the join, in `qa-seams.png`. `launch lint` warns about any `visual.text` line held for less than its reading floor.
