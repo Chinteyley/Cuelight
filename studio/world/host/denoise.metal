@@ -2,7 +2,7 @@
 // and type stay as sharp as the camera saw them, then smoothed in five widening passes that stop at
 // edges and at anything the noise can't explain (after Dammertz 2010 and SVGF).
 
-struct Pass { uint step; float samples; float strength; uint which; float lit; uint evened; };
+struct Pass { uint step; float samples; float strength; uint which; float lit; };
 
 static float3 share(float3 sum, float3 albedo) { return sum / max(albedo, 1e-4); }
 
@@ -48,7 +48,7 @@ kernel void prepare_catcher(uint2 px [[thread_position_in_grid]], constant Pass 
                             texture2d<float> sums [[texture(0)]], texture2d<float, access::write> out [[texture(1)]]) {
     float4 c = sums.read(px);
     float n = max(p.lit, 1.0), got = c.x / n, full = c.y / n, r = full > 0 ? got / full : 1;
-    out.write(float4(got, full, 0, r * (1 - r) * full * full / (n * (p.evened ? c.w : 1)) + 1e-6), px);
+    out.write(float4(got, full, 0, r * (1 - r) * full * full / n + 1e-6), px);
 }
 
 // Diffuse and glossy light in one go: they share the guides, and reading those is most of the work.
