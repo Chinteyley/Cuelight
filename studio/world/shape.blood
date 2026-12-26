@@ -178,7 +178,7 @@ fn Mesh.put(mut m: Mesh, p: math.Vec3, n: math.Vec3, uv: math.Vec2) -> u32 {
 }
 fn Mesh.tri(mut m: Mesh, a: u32, b: u32, c: u32) { m.tris.push(a); m.tris.push(b); m.tris.push(c) }
 /// Two triangles; corners run counter-clockwise. A side of no length leaves one triangle.
-priv fn Mesh.quad(mut m: Mesh, a: u32, b: u32, c: u32, d: u32) {
+fn Mesh.quad(mut m: Mesh, a: u32, b: u32, c: u32, d: u32) {
     let pa = m.verts[a.to_u64()].p
     let pb = m.verts[b.to_u64()].p
     let pc = m.verts[c.to_u64()].p

@@ -173,6 +173,10 @@ priv fn caught(x: f64) -> f64 { -std.f64.ln(std.f64.clamp(to_linear(x), 0.0005, 
 pub fn foil(color: draw.Color = draw.Color { r: 0.96, g: 0.78, b: 0.45, a: 1.0 }, rough: f64 = 0.16) -> Material {
     Material { color, metal: 1.0, rough, coat: 0.4, coat_rough: 0.06, wear: 0.1 }
 }
+/// Heavy satin, for [[cover]]: folds shine along their backs and are deep in colour between.
+pub fn satin(color: draw.Color = draw.Color { r: 0.70, g: 0.07, b: 0.18, a: 1.0 }, rough: f64 = 0.38) -> Material {
+    Material { color, rough, chalk: 0.0, shine: 1.0, ior: 1.9, shine_color: color.mix(draw.WHITE, 0.45), fuzz: 0.35, fuzz_rough: 0.4, fuzz_color: color, wear: 0.0 }
+}
 pub fn gold(rough: f64 = 0.28) -> Material { Material { color: draw.Color { r: 1.0, g: 0.86, b: 0.57, a: 1.0 }, metal: 1.0, rough, wear: 0.3 } }
 pub fn steel(rough: f64 = 0.3) -> Material { Material { color: draw.Color { r: 0.77, g: 0.78, b: 0.78, a: 1.0 }, metal: 1.0, rough, wear: 0.3 } }
 pub fn copper(rough: f64 = 0.3) -> Material { Material { color: draw.Color { r: 0.98, g: 0.82, b: 0.76, a: 1.0 }, metal: 1.0, rough, wear: 0.3 } }
