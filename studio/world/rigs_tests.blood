@@ -28,7 +28,8 @@ test "one light leads, from the side that was asked for, and the other side stay
     let o = subject(0.2, 0.2, 0.2)
     for rig in [Rig.Product, .Daylight, .Evening] {
         let r = rigged(o, rig).meter(o)
-        assert r.lead > 0.7 && r.lead < 1.6
+        // Past 3 the film curve has no tones left for something white
+        assert r.lead > 1.0 && r.lead < 3.0
         assert r.contrast() > 1.5
     }
     assert rigged(o, .Product).lamps[0].at.x < 0.0 && rigged(o, .Product, side: 1.0).lamps[0].at.x > 0.0

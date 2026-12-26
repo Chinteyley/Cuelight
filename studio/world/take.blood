@@ -222,7 +222,7 @@ pub fn Take.slide(k: Take, t: f64, over: f64, by: f64 = 0.3, how: Haul = Haul {}
     let room = 1.0
     let still = Take { turn: 0.0, side: 0.0, rise: 0.0, near: 0.0, drift: 0.0, ..k }
     let x0 = still.angle.x
-    still.corners(still.way()) { x, y, z => room = std.f64.min(room, EDGE - (std.f64.abs(x) / tx + EDGE * z) / k.reach) }
+    still.corners(still.way()) { x, _, z => room = std.f64.min(room, EDGE - (std.f64.abs(x) / tx + EDGE * z) / k.reach) }
     let sign = if by < 0.0 { -1.0 } else { 1.0 }
     // The camera comes from the left, so the subject comes from the right
     let cross = std.f64.min(std.f64.max((room - sign * x0) * 0.95, 0.0), 2.0 * std.f64.abs(by)) * sign

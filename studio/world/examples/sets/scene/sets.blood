@@ -30,16 +30,23 @@ pub fn sets(s: Sets, at: cues.Time, mut c: draw.Canvas) needs { World, draw.Stag
     c.image(picture, draw.rect(0.0, 0.0, c.w, c.h))
 }
 
-// --- a small speaker, in cloth and bead-blasted metal --------------------------------------------
+// --- a small speaker, fluted, with a bead-blasted top --------------------------------------------
 
 const SPEAKER: Subject = Subject { w: 0.104, h: 0.158, d: 0.104 }
 
 fn speaker(mut s: Scene) {
-    let cloth = Material { color: draw.hex(0x8C8F88), grain_scale: 0.5, bump: 1.2, ..real("tweed_herringbone") }
+    let body = plastic(draw.hex(0xB9AF9E))
     let metal_ = aluminium(draw.hex(0xB9B2A6))
     s.add(lathe([(0.0, 0.0), (0.046, 0.0), (0.050, 0.004), (0.050, 0.010), (0.0, 0.010)], 0.0012), rubber(), HERE)
-    s.add(lathe([(0.0, 0.009), (0.0520, 0.009), (0.0520, 0.141), (0.0, 0.141)], 0.003), cloth, HERE)
-    s.add(lathe([(0.0, 0.1405), (0.0515, 0.1405), (0.0515, 0.150), (0.0455, 0.158), (0.041, 0.158), (0.036, 0.1535), (0.0, 0.1525)], 0.0018), metal_, HERE)
+    // Fluted all round: seventy-two shallow ribs
+    let line: Vec<(f64, f64)> = []
+    for i in 0..576u64 {
+        let a = std.f64.TAU * i.to_f64() / 576.0
+        let r = 0.0503 + 0.0012 * std.f64.abs(std.f64.cos(a * 36.0))
+        line.push((r * std.f64.cos(a), r * std.f64.sin(a)))
+    }
+    s.add(slab(polygon(line), 0.1325, 0.0003), body, at(0.0, 0.0755, 0.0).pitch(-90.0))
+    s.add(lathe([(0.0, 0.1410), (0.0520, 0.1410), (0.0520, 0.150), (0.0455, 0.158), (0.041, 0.158), (0.036, 0.1535), (0.0, 0.1525)], 0.0018), metal_, HERE)
     s.add(cylinder(0.0035, 0.0012, 0.0004), Material { color: draw.hex(0x2A2A2B), rough: 0.6 }, at(0.0, 0.1531, 0.022))
     // A leather loop at the back edge
     s.add(slab(plate(0.013, 0.040, 0.003), 0.0024, 0.0006), Material { grain_scale: 0.4, ..real("leather_oxblood") }, at(0.0525, 0.118, 0.006).yaw(82.0))
@@ -62,7 +69,7 @@ fn product_shot(t: f64, w: f64, h: f64) -> Scene needs { World } { on_paper(prod
 
 fn detail_shot(t: f64, cut: f64, w: f64, h: f64) -> Scene needs { World } {
     let rim = subject(0.104, 0.05, 0.104, at(0.0, 0.108, 0.0))
-    on_paper(rim.framed(w, h, turn: 44.0, above: 24.0, fill: 0.9, x: -0.1).carry(t, 1.8) { t => product_take(cut + t, w, h) }.camera())
+    on_paper(rim.framed(w, h, turn: 44.0, above: 24.0, fill: 0.9, x: -0.05, y: 0.12).carry(t, 1.8) { t => product_take(cut + t, w, h) }.camera())
 }
 
 fn on_paper(camera: Camera) -> Scene needs { World } {
@@ -78,7 +85,7 @@ fn on_paper(camera: Camera) -> Scene needs { World } {
 fn reveal_shot(t: f64, w: f64, h: f64) -> Scene needs { World } {
     let s = Scene.new(SPEAKER.framed(w, h, Set.Stage.hero()).crane(t, 3.6, -0.5).camera())
     s.set(.Stage, SPEAKER, t: t)
-    s.rig(.Reveal, SPEAKER, finish: .Dark)
+    s.rig(.Reveal, SPEAKER)
     speaker(mut s)
     s
 }
@@ -91,13 +98,13 @@ fn window_shot(t: f64, w: f64, h: f64) -> Scene needs { World, draw.Stage } {
     let s = Scene.new(on.framed(w, h, Set.Desk.wide()).slide(t, 3.8, 0.22).camera())
     s.set(.Desk, on)
     s.rig(.Daylight, on)
-    s.laptop(Laptop { screen: .Some(page(false)), lid: 108.0, level: 0.8 }, place)
+    s.laptop(Laptop { screen: .Some(page()), lid: 108.0, level: 0.6 }, place)
     s
 }
 
-fn page(night: bool) -> draw.Image needs { World, draw.Stage } {
-    screen(if night { "page-night" } else { "page" }, 1512.0, 982.0) { c =>
-        let (ground, ink_) = if night { (draw.hex(0x14171C), draw.hex(0xF1F2F4)) } else { (draw.hex(0xF3F1EC), draw.hex(0x1D1C1A)) }
+fn page() -> draw.Image needs { World, draw.Stage } {
+    screen("page", 1512.0, 982.0) { c =>
+        let (ground, ink_) = (draw.hex(0xF3F1EC), draw.hex(0x1D1C1A))
         let quiet = ink_.mix(ground, 0.45)
         let body = draw.font("system", 26.0, weight: 500.0)
         c.fill(draw.ink(ground))
@@ -116,12 +123,12 @@ fn page(night: bool) -> draw.Image needs { World, draw.Stage } {
 
 fn table_shot(t: f64, w: f64, h: f64) -> Scene needs { World, draw.Stage } {
     let key = subject(0.031, 0.019, 0.031, at(0.0, 0.0, 0.0).yaw(18.0))
-    let s = Scene.new(key.framed(w, h, turn: 0.0, above: 52.0, fill: 0.42).pull(t, 3.8, 0.45).camera())
+    let s = Scene.new(key.framed(w, h, turn: 0.0, above: 52.0, fill: 0.60).pull(t, 3.8, 0.45).camera())
     s.set(.Sweep, key, color: .Some(draw.hex(0x8E9A93)))
     s.rig(.Table, key, finish: .Pale)
     let legend = screen("legend", 256.0, 256.0) { c =>
         c.fill(draw.ink(draw.hex(0xE8E1D3)))
-        let _ = c.text("return", 40.0, 214.0, draw.font("system", 46.0, weight: 500.0), draw.ink(draw.hex(0x3A3733)))
+        let _ = c.text("return", 66.0, 190.0, draw.font("system", 38.0, weight: 500.0), draw.ink(draw.hex(0x3A3733)))
     }
     s.keycap(Keycap { legend: .Some(legend), finish: plastic(draw.hex(0xE8E1D3)) }, key.foot)
     s
@@ -134,8 +141,11 @@ fn evening_shot(t: f64, w: f64, h: f64) -> Scene needs { World } {
     let s = Scene.new(vase.framed(w, h, Set.Gallery.hero()).orbit(t, 3.8, 22.0).camera())
     s.set(.Gallery, vase)
     s.rig(.Evening, vase)
-    let glaze = Material { color: draw.hex(0x5E6F6B), rough: 0.55, shine: 0.6, wear: 0.6, ..real("stoneware_urn") }
-    s.add(lathe([(0.0, 0.0), (0.045, 0.0), (0.052, 0.006), (0.072, 0.050), (0.084, 0.105), (0.080, 0.155), (0.058, 0.200), (0.034, 0.228), (0.029, 0.250), (0.033, 0.285), (0.044, 0.300), (0.038, 0.300), (0.026, 0.283), (0.023, 0.250), (0.0, 0.235)], 0.010), glaze)
+    let glaze = Material { color: draw.hex(0x7F948F), rough: 0.72, shine: 0.45, chalk: 0.5, wear: 0.5, grain: .Paper, grain_scale: 0.5, bump: 1.2 }
+    let line: Vec<(f64, f64)> = [(0.0, 0.0), (0.045, 0.0)]
+    for q in thrown([(0.052, 0.006), (0.072, 0.050), (0.084, 0.110), (0.079, 0.160), (0.056, 0.205), (0.034, 0.232), (0.029, 0.255), (0.033, 0.285), (0.044, 0.299)]) { line.push(q) }
+    for q in [(0.039f64, 0.300f64), (0.026, 0.283), (0.023, 0.250), (0.0, 0.235)] { line.push(q) }
+    s.add(lathe(line, 0.001), glaze)
     s
 }
 
@@ -144,9 +154,11 @@ fn evening_shot(t: f64, w: f64, h: f64) -> Scene needs { World } {
 fn night_shot(t: f64, w: f64, h: f64) -> Scene needs { World, draw.Stage } {
     let place = at(0.0, 0.0, -0.05).yaw(-22.0)
     let on = subject(0.32, 0.22, 0.24, place)
-    let s = Scene.new(on.framed(w, h, turn: -12.0, above: 15.0, fill: 0.62).rack(t - 0.8, 1.4, (0.24, 0.05, 0.18)).handheld(t).camera())
+    let laptop = Laptop { screen: .Some(page()), lid: 112.0, level: 0.8 }
+    let title = laptop.on_screen(300.0, 300.0)
+    let s = Scene.new(on.framed(w, h, turn: -12.0, above: 15.0, fill: 0.62).sharp_on(place.point(title.0, title.1, title.2)).rack(t - 0.8, 1.4, (0.24, 0.05, 0.18)).handheld(t).camera())
     s.set(.Desk, on)
     s.rig(.Night, on)
-    s.laptop(Laptop { screen: .Some(page(true)), lid: 112.0, level: 1.4 }, place)
+    s.laptop(laptop, place)
     s
 }
