@@ -6,25 +6,25 @@ namespace world
 /// Moments a second the record keeps.
 const AIR_RATE: f64 = 60.0
 /// How hard a letter is held open, per second squared.
-const HOLDS: f64 = 400.0
+const FOIL_HOLDS: f64 = 400.0
 
 /// Foil is cut this much of a stroke wider on each side, so that it is as fat when full as it was drawn: a flat
 /// tube loses a third of its width as it turns round.
-const SPARE: f64 = 0.28
+const FOIL_SPARE: f64 = 0.28
 
 /// Two points and how far apart they were cut.
 @derive(Copy)
-struct Tie { a: u32, b: u32, long: f64 }
+struct FoilTie { a: u32, b: u32, long: f64 }
 
 /// One balloon lying flat. `ties` are its threads, `folds` span two triangles and keep it from creasing
 /// like silk. `out` is the way it faces.
-struct Foil { out: D3, points: Vec<D3>, tris: Vec<[u32; 3]>, ties: Vec<Tie>, folds: Vec<Tie>, fine: f64 }
+struct FoilCut { out: SoftD3, points: Vec<SoftD3>, tris: Vec<[u32; 3]>, ties: Vec<FoilTie>, folds: Vec<FoilTie>, fine: f64 }
 
 /// Everything the filling of a word depends on. `fill` is how full each letter is meant to be, moment by
 /// moment.
-struct Filling { foils: Vec<Foil>, tall: f64, fill: Vec<Vec<f64>> }
+struct FoilFilling { foils: Vec<FoilCut>, tall: f64, fill: Vec<Vec<f64>> }
 
-fn Filling.sign(f: Filling, mut d: Digest) {
+fn FoilFilling.sign(f: FoilFilling, mut d: Digest) {
     d.num(f.tall)
     for foil in f.foils {
         d.word(foil.points.len()); d.word(foil.tris.len()); d.word(foil.ties.len()); d.word(foil.folds.len())
@@ -36,7 +36,7 @@ fn Filling.sign(f: Filling, mut d: Digest) {
     for all in f.fill { for x in all { d.num(x) } }
 }
 
-fn Filling.solve(f: Filling) -> Vec<Bake> needs { std.tasks.Tasks } {
+fn FoilFilling.solve(f: FoilFilling) -> Vec<SoftBake> needs { std.tasks.Tasks } {
     std.tasks.for_n_bounded(f.foils.len(), 8) { i => f.foils[i].run(f.fill[i], f.tall) }
 }
 
@@ -45,9 +45,9 @@ fn Filling.solve(f: Filling) -> Vec<Bake> needs { std.tasks.Tasks } {
 /// How far a point is outside an outline (below 0: inside), and which way is out. A point inside an even
 /// number of loops is outside.
 @derive(Copy)
-struct Shore { far: f64, x: f64, y: f64 }
+struct FoilShore { far: f64, x: f64, y: f64 }
 
-fn Outline.side(o: Outline, x: f64, y: f64) -> Shore {
+fn Outline.side(o: Outline, x: f64, y: f64) -> FoilShore {
     let (best, qx, qy): (f64, f64, f64) = (1e30, 0.0, 0.0)
     let solid = false
     for pts in o.loops {
@@ -66,7 +66,7 @@ fn Outline.side(o: Outline, x: f64, y: f64) -> Shore {
     }
     let d = std.f64.sqrt(best)
     let k = if d < 1e-12 { 0.0 } else if solid { -1.0 / d } else { 1.0 / d }
-    Shore { far: if solid { -d } else { d }, x: (x - qx) * k, y: (y - qy) * k }
+    FoilShore { far: if solid { -d } else { d }, x: (x - qx) * k, y: (y - qy) * k }
 }
 
 /// How wide its strokes are, more or less.
@@ -88,7 +88,7 @@ fn Outline.stroke(o: Outline) -> f64 {
 }
 /// How much of `wide` there is room for at a point of the edge: holes and notches keep half of theirs, or a W
 /// would fill up into a block.
-priv fn Outline.room(o: Outline, s: Shore, x: f64, y: f64, wide: f64) -> f64 {
+priv fn Outline.room(o: Outline, s: FoilShore, x: f64, y: f64, wide: f64) -> f64 {
     let (qx, qy) = (x - s.x * s.far, y - s.y * s.far)
     let free = 0.0
     for k in 1..=12u64 {
@@ -169,22 +169,22 @@ priv fn shaken(i: u64, j: u64, k: u64) -> f64 { std.f64.fract(std.f64.abs(std.f6
 
 /// A letter cut out of foil twice and joined at the edge. Its skin has the points of the edge twice, so that
 /// light breaks on the seam; the second answer says which point of the foil each of the skin's is.
-fn Foil.cut(o: Outline, step: f64, place: Place) -> (Foil, Mesh, Vec<u32>) {
-    let (flat, one) = o.tiled(step, SPARE * o.stroke())
+fn FoilCut.cut(o: Outline, step: f64, place: Place) -> (FoilCut, Mesh, Vec<u32>) {
+    let (flat, one) = o.tiled(step, FOIL_SPARE * o.stroke())
     let n = flat.len()
     // An edge that only one triangle has is the seam
     let used: Map<u64, u32> = []
     for t in one { for k in 0..3u64 { let key = pair(t[k], t[(k + 1) % 3]); used.insert(key, (used.lookup(key) ?? 0) + 1) } }
     let seam = Vec.filled<bool>(n, false)
     for t in one { for k in 0..3u64 { if used.lookup(pair(t[k], t[(k + 1) % 3])) == .Some(1) { seam[t[k].to_u64()] = true; seam[t[(k + 1) % 3].to_u64()] = true } } }
-    let points: Vec<D3> = []
+    let points: Vec<SoftD3> = []
     let of: Vec<u32> = []
     let skin = Mesh.new()
-    let out = D3.of(place.m.transform_vector3(math.Vec3.Z)).unit()
+    let out = SoftD3.of(place.m.transform_vector3(math.Vec3.Z)).unit()
     for back in [false, true] {
         for i in 0..n {
             let (x, y) = flat[i]
-            let p = D3.of(place.m.transform_point3(v3(x, y, 0.0)))
+            let p = SoftD3.of(place.m.transform_point3(v3(x, y, 0.0)))
             if back && seam[i] { of.push(i.to_u32()) } else {
                 // A breath of air, and nowhere quite the same: perfectly flat foil wouldn't know which way to fold
                 let puff = if seam[i] { 0.02 * shaken(i, 3, 5) } else { (if back { -1.0 } else { 1.0 }) * (0.2 + 0.1 * shaken(i, if back { 1 } else { 0 }, 7)) }
@@ -198,30 +198,30 @@ fn Foil.cut(o: Outline, step: f64, place: Place) -> (Foil, Mesh, Vec<u32>) {
     let tris: Vec<[u32; 3]> = []
     for t in 0..skin.tris.len() / 3 { tris.push([of[skin.tris[t * 3].to_u64()], of[skin.tris[t * 3 + 1].to_u64()], of[skin.tris[t * 3 + 2].to_u64()]]) }
     // Lengths are those of the flat sheet
-    let where_ = Vec.filled<D3>(points.len(), D0)
-    for i in 0..of.len() { where_[of[i].to_u64()] = D3.of(skin.verts[i].p) }
+    let where_ = Vec.filled<SoftD3>(points.len(), SOFT_D0)
+    for i in 0..of.len() { where_[of[i].to_u64()] = SoftD3.of(skin.verts[i].p) }
     let tied: Map<u64, bool> = []
-    let ties: Vec<Tie> = []
-    let folds: Vec<Tie> = []
+    let ties: Vec<FoilTie> = []
+    let folds: Vec<FoilTie> = []
     for back in 0..2u64 {
         // One side at a time: over the seam the two are free to open
         let across: Map<u64, u32> = []
         for t in back * one.len()..(back + 1) * one.len() { for k in 0..3u64 {
             let (a, b, c) = (tris[t][k], tris[t][(k + 1) % 3], tris[t][(k + 2) % 3])
             let key = pair(a, b)
-            if across.lookup(key) is .Some(other) { folds.push(Tie { a: c, b: other, long: where_[c.to_u64()].minus(where_[other.to_u64()]).len() }) } else { across.insert(key, c) }
-            if tied.lookup(key) is .None { tied.insert(key, true); ties.push(Tie { a, b, long: where_[a.to_u64()].minus(where_[b.to_u64()]).len() }) }
+            if across.lookup(key) is .Some(other) { folds.push(FoilTie { a: c, b: other, long: where_[c.to_u64()].minus(where_[other.to_u64()]).len() }) } else { across.insert(key, c) }
+            if tied.lookup(key) is .None { tied.insert(key, true); ties.push(FoilTie { a, b, long: where_[a.to_u64()].minus(where_[b.to_u64()]).len() }) }
         } }
     }
-    (Foil { out, points: move points, tris: move tris, ties: move ties, folds: move folds, fine: step }, move skin, move of)
+    (FoilCut { out, points: move points, tris: move tris, ties: move ties, folds: move folds, fine: step }, move skin, move of)
 }
 priv fn pair(a: u32, b: u32) -> u64 { std.num.min(a, b).to_u64() * 0x100000000 + std.num.max(a, b).to_u64() }
 
 // --- filling it -----------------------------------------------------------------------------
 
-struct Pouch { x: Vec<D3>, old: Vec<D3>, v: Vec<D3>, push_: Vec<D3>, light: Vec<f64> }
+struct FoilPouch { x: Vec<SoftD3>, old: Vec<SoftD3>, v: Vec<SoftD3>, push_: Vec<SoftD3>, light: Vec<f64> }
 
-priv fn Foil.start(f: Foil) -> Pouch {
+priv fn FoilCut.start(f: FoilCut) -> FoilPouch {
     let mass = Vec.filled<f64>(f.points.len(), 0.0)
     for t in f.tris {
         let (a, b, c) = (f.points[t[0].to_u64()], f.points[t[1].to_u64()], f.points[t[2].to_u64()])
@@ -231,16 +231,16 @@ priv fn Foil.start(f: Foil) -> Pouch {
     let n = f.points.len()
     let typical = 0.0
     for m in mass { typical += m / n.to_f64() }
-    Pouch { x: f.points.clone(), old: f.points.clone(), v: Vec.filled(n, D0), push_: Vec.filled(n, D0), light: [1.0 / std.f64.max(m, 0.3 * typical) for m in mass] }
+    FoilPouch { x: f.points.clone(), old: f.points.clone(), v: Vec.filled(n, SOFT_D0), push_: Vec.filled(n, SOFT_D0), light: [1.0 / std.f64.max(m, 0.3 * typical) for m in mass] }
 }
 
-priv fn Pouch.volume(b: Pouch, f: Foil) -> f64 {
+priv fn FoilPouch.volume(b: FoilPouch, f: FoilCut) -> f64 {
     let sum = 0.0
     for t in f.tris { sum += b.x[t[0].to_u64()].dot(b.x[t[1].to_u64()].cross(b.x[t[2].to_u64()])) }
     sum / 6.0
 }
 
-priv fn Foil.run(f: Foil, fill: [f64], tall: f64) -> Bake {
+priv fn FoilCut.run(f: FoilCut, fill: [f64], tall: f64) -> SoftBake {
     // The finer the net, the shorter a step has to be for a thread to pull across all of it
     let steps = std.num.clamp(std.f64.ceil(0.9 * tall / f.fine).to_u64(), 20, 400)
     let h = 1.0 / (AIR_RATE * steps.to_f64())
@@ -266,7 +266,7 @@ priv fn Foil.run(f: Foil, fill: [f64], tall: f64) -> Bake {
     let (first, last): (u64, u64) = (fill.len(), 0)
     for k in 1..fill.len() { if fill[k] != fill[k - 1] { first = std.num.min(first, k); last = k } }
     for _ in 0..(0.25 / h).to_u64() { b.step(f, ties, h, holds * fill[0] * 1.03, press, 20.0) }
-    let all = Bake { n: b.x.len(), rate: AIR_RATE, data: [] }
+    let all = SoftBake { n: b.x.len(), rate: AIR_RATE, data: [] }
     for _ in 0..std.num.min(first, fill.len()) { all.add(b.x) }
     for k in first..fill.len() {
         for i in 1..=steps {
@@ -282,9 +282,9 @@ priv fn Foil.run(f: Foil, fill: [f64], tall: f64) -> Bake {
 }
 
 /// One step: gas up to `volume` but never harder than `press`, then every thread back to its length.
-priv fn Pouch.step(mut b: Pouch, f: Foil, ties: [Tie], h: f64, volume: f64, press: f64, still_: f64) {
+priv fn FoilPouch.step(mut b: FoilPouch, f: FoilCut, ties: [FoilTie], h: f64, volume: f64, press: f64, still_: f64) {
     let keep = std.f64.exp(-still_ * h)
-    for i in 0..b.x.len() { b.old[i] = b.x[i]; b.x[i] = b.x[i].with(b.v[i], h * keep); b.push_[i] = D0 }
+    for i in 0..b.x.len() { b.old[i] = b.x[i]; b.x[i] = b.x[i].with(b.v[i], h * keep); b.push_[i] = SOFT_D0 }
     let holds = 0.0
     for t in f.tris {
         let (i, j, k) = (t[0].to_u64(), t[1].to_u64(), t[2].to_u64())
@@ -295,7 +295,7 @@ priv fn Pouch.step(mut b: Pouch, f: Foil, ties: [Tie], h: f64, volume: f64, pres
     }
     // A W is free to fold up at its elbows, and gas likes it to. A little pull to where each point was drawn
     // holds the letter open: it cancels out across a stroke, so that only the stroke as a whole feels it.
-    for i in 0..b.x.len() { let off = f.points[i].minus(b.x[i]); b.x[i] = b.x[i].with(off.with(f.out, -off.dot(f.out)), HOLDS * h * h) }
+    for i in 0..b.x.len() { let off = f.points[i].minus(b.x[i]); b.x[i] = b.x[i].with(off.with(f.out, -off.dot(f.out)), FOIL_HOLDS * h * h) }
     let ease_ = 0.0
     for i in 0..b.x.len() { ease_ += b.light[i] * b.push_[i].dot(b.push_[i]) }
     let by = std.f64.clamp((volume - holds / 6.0) / std.f64.max(ease_ / 36.0, 1e-30), -0.2 * press, press) / 6.0
@@ -307,7 +307,7 @@ priv fn Pouch.step(mut b: Pouch, f: Foil, ties: [Tie], h: f64, volume: f64, pres
     for i in 0..b.x.len() { b.v[i] = b.x[i].minus(b.old[i]).times(1.0 / h) }
 }
 
-priv fn Pouch.tighten(mut b: Pouch, all: [Tie], firm: f64, there: bool) {
+priv fn FoilPouch.tighten(mut b: FoilPouch, all: [FoilTie], firm: f64, there: bool) {
     let n = all.len()
     for q in 0..n {
         let t = all[if there { q } else { n - 1 - q }]

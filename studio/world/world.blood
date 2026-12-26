@@ -79,7 +79,7 @@ pub service World {
     /// At rest, or `t` seconds into a clip.
     fn model(path: str, t: f64, play: Option<Play>) -> Model;
     /// The motion of something soft: from its record if it was worked out before, else worked out now.
-    fn settle(job: Job) -> Vec<Bake>;
+    fn settle(job: SoftJob) -> Vec<SoftBake>;
 }
 
 /// One 3D shot at time `t`. `name` tells shots apart; within a frame, every call with the same name

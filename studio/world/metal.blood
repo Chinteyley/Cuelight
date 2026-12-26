@@ -17,7 +17,7 @@ struct GpuBody { item: u32, tint: u32 }
 
 // Only ever called from the film's own thread: none of this is safe from two at once. It says `shareable`
 // because the compiler takes everything in a layer that forks ([[World.settle]]) to be within a worker's
-// reach. What runs there is [[Job.solve]], whose `needs` keeps it away from here.
+// reach. What runs there is [[SoftJob.solve]], whose `needs` keeps it away from here.
 shareable extern service Native {
     fn mesh(key: u64) -> u32 = "studio_world_mesh"
     fn mesh_add(key: u64, verts: [Vertex], tris: [u32], kept: u32) -> u32 = "studio_world_mesh_add"
@@ -83,20 +83,20 @@ pub layer World.Metal: World needs { Native, std.tasks.Tasks } {
     fn letters(text: str, face: draw.Type) -> Outline { native_letters(text, face) }
     fn trace(verbs: [u8], points: [f32], even_odd: bool, tolerance: f64) -> Outline { native_trace(verbs, points, even_odd, tolerance) }
     fn model(path: str, t: f64, play: Option<Play>) -> Model { native_model(path, t, play) }
-    fn settle(job: Job) -> Vec<Bake> { native_settle(job) }
+    fn settle(job: SoftJob) -> Vec<SoftBake> { native_settle(job) }
 }
 
-priv fn native_settle(job: Job) -> Vec<Bake> needs { Native, std.tasks.Tasks } {
+priv fn native_settle(job: SoftJob) -> Vec<SoftBake> needs { Native, std.tasks.Tasks } {
     if job is .Refused { why } { Native.fail_(why); return [] }
     let key = job.key()
     let none: Vec<u64> = []
     let words = Vec.filled<u64>(Native.kept(key, mut none), 0)
     if !words.is_empty() {
         let _ = Native.kept(key, mut words)
-        if unpack(words) is .Some(all) { if job.fits(all) { return all } }
+        if unpack_bakes(words) is .Some(all) { if job.fits(all) { return all } }
     }
     let all = job.solve()
-    Native.keep(key, pack(all))
+    Native.keep(key, pack_bakes(all))
     all
 }
 
