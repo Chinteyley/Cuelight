@@ -71,6 +71,7 @@ A film is `cues.json` plus `scene/scene.blood`, a function that paints any momen
 
 - **2D parts:** `cue parts kit` lists moving type, captions, windows, browsers, phones, terminals, editors, chats, cursor, camera, paper, charts, clocks, cuts and end cards. Look there before drawing something by hand.
 - **3D:** `cue parts world` lists objects, materials, lights and lenses. Shots are path traced on the GPU inside the same render, so an app screen can move from flat 2D onto a real device and back. No Blender.
+- **Mascots:** a rigged character in a `.glb` jumps, waves, dances and pulls faces on the beat, posed by the scene's code. Read `references/mascot.md`; it also covers 3D words that letters can be knocked out of.
 
 **Films made for the browser** have `assets/scene.js` and no `scene/`. `cue render` and `cue qa` keep working on them; `references/hyperframes-engine.md` and `references/baku-3d.md` cover that engine. Don't start a new film there.
 

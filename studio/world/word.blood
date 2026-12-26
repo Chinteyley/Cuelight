@@ -1,0 +1,69 @@
+/// Words that stand in the world, letter by letter, so each can hop, fall, spin or take a colour on the
+/// beat while the line keeps the spacing its face gives it.
+///
+/// ```blood
+/// s.word("JUMP", font("system", 100.0, weight: 900.0), plastic(), tall: 0.3) { g =>
+///     let up = hop(t - 0.05 * g.i.to_f64())
+///     One { place: at(0.0, up, 0.0) }
+/// }
+/// ```
+namespace world
+
+/// One letter of a [[Scene.word]]: its number, how many there are, its middle on the line and its width.
+@derive(Copy)
+pub struct Glyph { pub i: u64, pub n: u64, pub x: f64, pub w: f64 }
+
+/// How a [[Scene.word]] is cut. The heights are those of its capitals, in metres.
+@derive(Copy)
+pub struct Word {
+    pub tall: f64 = 0.3
+    pub deep: f64 = 0.08
+    /// How round its edges are.
+    pub edge: f64 = 0.006
+    /// More space between letters, in shares of their height.
+    pub gap: f64 = 0.0
+    pub place: Place = HERE
+}
+
+/// Stands a word on the floor, its middle at `place`. `each` says where a letter goes from where it stands,
+/// about the middle of its foot, and tints it over the colour of `matter`.
+pub fn Scene.word(mut s: Scene, text: str, face: draw.Type, matter: Material, how: Word = Word {}, each: Glyph -> One) needs { World } {
+    let k = how.tall / letters("H", face).bounds().3
+    let (set, wide) = spaced(text, face, how.gap * how.tall / k)
+    for i in 0..set.len() {
+        let x = (set[i].1 - wide * 0.5) * k
+        let one = each(Glyph { i, n: set.len(), x, w: set[i].2 * k })
+        let m = matter
+        m.color = draw.Color { r: m.color.r * one.tint.r, g: m.color.g * one.tint.g, b: m.color.b * one.tint.b, a: m.color.a }
+        s.add(slab(set[i].0.scale(k), how.deep, how.edge), m, how.place.then(at(x, 0.0, 0.0)).then(one.place))
+    }
+}
+
+/// How wide a [[Scene.word]] is, for fitting a line to the frame.
+pub fn wide(text: str, face: draw.Type, how: Word = Word {}) -> f64 needs { World } {
+    let k = how.tall / letters("H", face).bounds().3
+    spaced(text, face, how.gap * how.tall / k).1 * k
+}
+
+/// Each letter about its own middle, the middle's place on the line, its width; and the line's width.
+priv fn spaced(text: str, face: draw.Type, gap: f64) -> (Vec<(Outline, f64, f64)>, f64) needs { World } {
+    let out: Vec<(Outline, f64, f64)> = []
+    let first = 0.0
+    let end = 0.0
+    let at_: u64 = 0
+    while at_ < text.len() {
+        let next = std.text.next_grapheme(text, at_)
+        let o = letters(text[at_..next], face)
+        at_ = next
+        if o.loops.is_empty() { continue } // a space
+        let b = o.bounds()
+        // The line up to here ends where this letter does, whatever the face kerns
+        let right = letters(text[0..at_], face).bounds().2 + gap * out.len().to_f64()
+        let middle = right - (b.2 - b.0) * 0.5
+        if out.is_empty() { first = right - (b.2 - b.0) }
+        end = right
+        out.push((o.shift(-(b.0 + b.2) * 0.5, 0.0), middle, b.2 - b.0))
+    }
+    for i in 0..out.len() { out[i].1 -= first }
+    (move out, end - first)
+}
