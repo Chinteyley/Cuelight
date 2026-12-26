@@ -471,7 +471,8 @@ uint32_t studio_world_paint(const uint8_t *name, size_t nn, uint32_t w, uint32_t
         [drawn appendBytes:paints length:np * PAINT_BYTES];
         [drawn appendBytes:clips length:nc * CLIP_BYTES];
         if (!s->ready || s->w != w || s->h != h || ![s->drawn isEqualToData:drawn]) {
-            s->picture = studio_bake(s->picture, w, h, cmds, ncmds, insts, ni, paints, np, clips, nc);
+            // `cue check` wants what is wrong with a screen, not what is on it: the same list, on a speck
+            s->picture = studio_bake(s->picture, blank ? 2 : w, blank ? 2 : h, cmds, ncmds, insts, ni, paints, np, clips, nc);
             s->stamp = ++stamps;
             s->w = w;
             s->h = h;
@@ -1048,6 +1049,8 @@ static void visit(void *ctx, const CGPathElement *e) {
 }
 
 static NSData *kept_points, *kept_ends;
+// Words already turned into outlines: a scene asks for the same ones on every frame.
+static NSMutableDictionary<NSData *, NSArray<NSData *> *> *words;
 
 // Merges overlaps, flattens curves, and keeps the loops for `studio_world_loops` to copy out.
 static void keep(CGPathRef path, bool even_odd, double tolerance) {
@@ -1063,6 +1066,18 @@ static void keep(CGPathRef path, bool even_odd, double tolerance) {
 // Letters as outlines, y up, first baseline at 0. `spec` is `family|weight|italic|tracking`.
 void studio_world_letters(const uint8_t *spec, size_t ns, const uint8_t *s, size_t n, float size, float tolerance, uint32_t *points, uint32_t *ends) {
     @autoreleasepool {
+        float how[] = {size, tolerance, (float)ns}; // the length, so a face and a text can't run into each other
+        NSMutableData *key = [NSMutableData dataWithBytes:how length:sizeof how];
+        [key appendBytes:spec length:ns];
+        [key appendBytes:s length:n];
+        NSArray<NSData *> *known = words[key];
+        if (known) {
+            kept_points = known[0];
+            kept_ends = known[1];
+            *points = (uint32_t)(kept_points.length / 4);
+            *ends = (uint32_t)(kept_ends.length / 4);
+            return;
+        }
         NSArray<NSString *> *part = [text(spec, ns) componentsSeparatedByString:@"|"];
         NSString *family = part[0];
         double weight = part[1].doubleValue;
@@ -1108,6 +1123,9 @@ void studio_world_letters(const uint8_t *spec, size_t ns, const uint8_t *s, size
             }
         }
         keep(all, false, tolerance);
+        // A counter leaves new words behind on every frame
+        if (!words || words.count > 1000) words = [NSMutableDictionary new];
+        words[key] = @[ kept_points, kept_ends ];
         CGPathRelease(all);
         CFRelease(line); CFRelease(font); CFRelease(d); CFRelease(now); CFRelease(base);
         *points = (uint32_t)(kept_points.length / 4);
