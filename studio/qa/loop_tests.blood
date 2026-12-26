@@ -1,0 +1,45 @@
+namespace studio.qa
+
+/// Soft blobs `turn` of the way round, 1 being back where they began; `w` pixels wide.
+priv fn turned(w: u64, h: u64, turn: f64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..h { for x in 0..w {
+        let (u, v) = (x.to_f64() / w.to_f64() * std.f64.TAU, y.to_f64() / w.to_f64() * std.f64.TAU)
+        out.push((128.0 + 50.0 * std.f64.sin(4.0 * u - turn * std.f64.TAU + v) + 50.0 * std.f64.cos(5.0 * v - turn * std.f64.TAU)).to_u8())
+    } }
+    out
+}
+
+/// 60 frames, each at its own turn, and a mix this loud on each.
+priv fn verdict(turn: f64 -> f64, loud_: f64 -> f64) -> Loop {
+    let l = Layout.new(320, 400)
+    let e = Ends.new(60)
+    let was: Vec<u8> = []
+    for i in 0..60u64 {
+        let k = turn(i.to_f64())
+        let now = turned(320, 600, k)
+        e.see(i, was, now, turned(CUT_W, l.cut_h, k))
+        was = move now
+    }
+    Loop.check(e, l, 60.0, 240.0, Vec.filled<f64>(60, 0.02), .Some([loud_(i.to_f64()) for i in 0..60u64]))
+}
+
+test "a film that comes round is told from one that jumps, repeats a frame or turns back" {
+    let round_ = verdict({ i => i / 60.0 }, { _i => 0.2 })
+    assert round_.fails == 0 && round_.findings.len() == 0
+    let jumps = verdict({ i => i / 72.0 }, { _i => 0.2 })
+    assert jumps.findings[0].check == "loop.picture" && jumps.findings[0].severity == .Fail
+    let twice = verdict({ i => i / 59.0 }, { _i => 0.2 })
+    assert twice.fails == 0 && twice.findings[0].check == "loop.picture" && twice.findings[0].severity == .Warn
+    // There and back: every picture follows from the last, but the end runs into the start head on
+    let back = verdict({ i => 0.5 * std.f64.abs(1.0 - std.f64.abs((i + 0.5) / 30.0 - 1.0)) }, { _i => 0.2 })
+    assert back.fails == 1 && back.findings[back.findings.len() - 1].check == "loop.motion"
+}
+
+test "a mix that fades out can be heard starting again, one with beats all through can't" {
+    let fades = verdict({ i => i / 60.0 }, { i => 0.2 * (1.0 - i / 60.0) })
+    assert fades.fails == 1 && fades.findings[0].check == "loop.sound"
+    // A beat every 15 frames, each dying away
+    let beats = verdict({ i => i / 60.0 }, { i => 0.3 * std.f64.exp(-(i - 15.0 * std.f64.floor(i / 15.0)) / 5.0) })
+    assert beats.fails == 0
+}

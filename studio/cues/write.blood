@@ -21,6 +21,7 @@ pub fn Sheet.to_json(s: Sheet) -> str {
     o.num("durationSec", s.duration_sec)
     o.num("seed", s.seed)
     o.num("masterTargetLufs", s.master_target_lufs)
+    if s.loops { o.bool("loop", true) }
     o.key("treatment")
     o.value(s.treatment)
     o.acts("acts", "actMap", s)

@@ -17,7 +17,12 @@ pub struct Report {
 }
 
 @derive(std.Json)
-pub struct Report.Gates { pub video: bool, pub sync: bool }
+pub struct Report.Gates {
+    pub video: bool
+    pub sync: bool
+    /// Only for a film that says it loops.
+    @std.Json(omit_empty: true) pub loops: Option<bool>
+}
 
 @derive(std.Json)
 pub struct Report.Cue { pub id: str, pub frame: i64, pub audio: str, pub visual: str, pub tolerance: i64, pub status: str, pub notes: Vec<str> }
