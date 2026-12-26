@@ -76,8 +76,9 @@ priv fn nearest_attack(curve: [f64], target: i64, ratio: f64, only: Option<(i64,
     let strength = 0.0
     for f in lo..hi + 1 {
         let v = curve[f.to_u64()]
-        let before = if f > lo { curve[(f - 1).to_u64()] } else { -1.0 }
-        let after = if f < hi { curve[(f + 1).to_u64()] } else { -1.0 }
+        // Beside a neighbour's frames, one side of its attack must not look like a peak of its own
+        let before = if f > lo || (only.is_some() && f > 0) { curve[(f - 1).to_u64()] } else { -1.0 }
+        let after = if f < hi || (only.is_some() && f < n - 1) { curve[(f + 1).to_u64()] } else { -1.0 }
         if v < before || v < after || v < top * 0.45 { continue }
         let d = gap(f - target)
         let was = gap(best - target)
@@ -109,13 +110,13 @@ priv fn differences(y: [f32]) -> Vec<f32> {
     out
 }
 
-/// How much of `stem` over the 10 frames from `at` is really in `mix`: about the master's gain
+/// How much of `stem` over the `long` frames from `at` is really in `mix`: about the master's gain
 /// when it is there, about 0 when something else on the beat passes for it. Differences act as a
 /// gentle high-pass, and the lag allows for a limiter's few milliseconds. `.None` when the stem is
 /// silent there.
-priv fn carried(stem: [f32], mix: [f32], at: i64, per_frame: u64, rate: u64) -> Option<f64> {
+priv fn carried(stem: [f32], mix: [f32], at: i64, per_frame: u64, rate: u64, long: u64 = 10) -> Option<f64> {
     let a0 = std.num.max(at, 0).to_u64() * per_frame
-    let a1 = std.num.min(std.num.min(stem.len(), mix.len()), a0 + 10 * per_frame)
+    let a1 = std.num.min(std.num.min(stem.len(), mix.len()), a0 + long * per_frame)
     if a1 <= a0 + 1 { return .None }
     let lag = rate / 100
     let s = differences(stem[a0..a1])
@@ -146,14 +147,31 @@ priv struct Ear {
     struck: Vec<i64>
 }
 
-/// The frames round a cue in which no other cue sounds: a loud neighbour must not pass for it.
-priv fn Ear.alone(ear: Ear, frame: i64) -> (i64, i64) {
-    let (lo, hi) = (frame - 18, frame + 18)
+/// The frames round a cue in which no other cue sounds: a loud neighbour must not pass for it. What the
+/// cue's own tolerance allows is always in, short of the neighbour's frame.
+priv fn Ear.alone(ear: Ear, e: Film.Event) -> (i64, i64) {
+    let (lo, hi) = (e.frame - 18, e.frame + 18)
     for f in ear.struck {
-        if f < frame - 3 { lo = std.num.max(lo, f + 3) }
-        if f > frame + 3 { hi = std.num.min(hi, f - 3) }
+        if f < e.frame { lo = std.num.max(lo, std.num.min(f + 3, std.num.max(e.frame - e.tolerance, f + 1))) }
+        if f > e.frame { hi = std.num.min(hi, std.num.max(f - 3, std.num.min(e.frame + e.tolerance, f - 1))) }
     }
     (lo, hi)
+}
+
+/// The loudest frame of `curve` from `lo` to `hi` that is a crest: quieter on both sides, and risen to from
+/// something quieter, which the tail of an earlier sound never is.
+priv fn crest(curve: [f64], lo: i64, hi: i64) -> Option<i64> {
+    let best: Option<i64> = .None
+    let most = 1e-4
+    let least = 1e30
+    for f in lo..hi + 1 {
+        let v = curve[f.to_u64()]
+        least = std.f64.min(least, v)
+        let before = if f > 0 { curve[(f - 1).to_u64()] } else { 0.0 }
+        let after = if f + 1 < curve.len().to_i64() { curve[(f + 1).to_u64()] } else { 0.0 }
+        if v > most && v >= before && v >= after && (f == 0 || v > least * 1.3) { most = v; best = .Some(f) }
+    }
+    best
 }
 
 /// A verdict being built.
@@ -174,11 +192,8 @@ priv fn stem_attack(ear: Ear, e: Film.Event, speech: bool) -> Attack {
     if e.lead && ear.foley.is_some() {
         // A whoosh or riser is judged by its crest, which lands on the frame.
         let .Some(foley) = ear.foley else { return NONE }
-        let (lo, hi) = ear.alone(e.frame)
-        let w = span(std.num.max(0, std.num.max(lo, e.frame - 14)), std.num.min(ear.n.to_i64() - 1, std.num.min(hi, e.frame + 14)) + 1, ear.n)
-        let near = foley.rms[w.0..w.1]
-        if near.len() == 0 || peak(near) <= 1e-4 { return NONE }
-        let at = (w.0 + arg_max(near)).to_i64()
+        let (lo, hi) = ear.alone(e)
+        let .Some(at) = crest(foley.rms, std.num.max(0, std.num.max(lo, e.frame - 14)), std.num.min(ear.n.to_i64() - 1, std.num.min(hi, e.frame + 14))) else { return NONE }
         return Attack { frame: .Some(at), delta: at - e.frame }
     }
     if speech && ear.voice.is_some() {
@@ -196,7 +211,7 @@ priv fn stem_attack(ear: Ear, e: Film.Event, speech: bool) -> Attack {
         }
         return NONE
     }
-    if ear.foley is .Some(foley) { return nearest_attack(foley.onset, e.frame, 0.025, .Some(ear.alone(e.frame))) }
+    if ear.foley is .Some(foley) { return nearest_attack(foley.onset, e.frame, 0.025, .Some(ear.alone(e))) }
     NONE
 }
 
@@ -275,7 +290,11 @@ priv fn judge_audio(mut v: Verdict, ear: Ear, tracks: Tracks, e: Film.Event) {
     if v.fail { return }
     let own = if speech { tracks.voice } else { tracks.foley }
     let .Some(stem_audio) = own else { return }
-    let .Some(g) = carried(stem_audio, tracks.mix, stem.frame ?? e.frame, ear.per_frame, ear.rate) else { return }
+    let at = stem.frame ?? e.frame
+    // Up to the next sound: that one being there proves nothing about this one
+    let next = at + 10
+    if !speech { for f in ear.struck { if f > at { next = std.num.min(next, f) } } }
+    let .Some(g) = carried(stem_audio, tracks.mix, at, ear.per_frame, ear.rate, (next - at).to_u64()) else { return }
     if g < 0.15 {
         v.fail = true
         note(mut v, "absent from the MP4 mix (stem present, mix carries ${fix(g, 2)}x of it) — something else is passing for it", "mix again: the shipped audio is not the stems' audio")
