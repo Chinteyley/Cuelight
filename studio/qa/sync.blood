@@ -61,10 +61,12 @@ const NONE: Attack = Attack { frame: .None, delta: 0 }
 /// The attack nearest `target` within 18 frames. It must beat the film (`ratio` of the global
 /// peak) and its own neighbourhood, so a quiet act still resolves; then it is walked back to where
 /// the rise began.
-priv fn nearest_attack(curve: [f64], target: i64, ratio: f64) -> Attack {
+/// `only` keeps it to a few frames when a neighbour is known to sound in the others.
+priv fn nearest_attack(curve: [f64], target: i64, ratio: f64, only: Option<(i64, i64)> = .None) -> Attack {
     let n = curve.len().to_i64()
-    let lo = std.num.max(0, target - 18)
-    let hi = std.num.min(n - 1, target + 18)
+    let (from, to) = only ?? (target - 18, target + 18)
+    let lo = std.num.max(0, std.num.max(from, target - 18))
+    let hi = std.num.min(n - 1, std.num.min(to, target + 18))
     if hi < lo { return NONE }
     let around = span(target - 45, target + 45, curve.len())
     let floor = median(curve[around.0..around.1]) + 1e-6
@@ -140,6 +142,18 @@ priv struct Ear {
     voice: Option<Envelopes>
     /// Frames each spoken line covers.
     lines: Vec<(i64, i64)>
+    /// The frames other sounds are put on.
+    struck: Vec<i64>
+}
+
+/// The frames round a cue in which no other cue sounds: a loud neighbour must not pass for it.
+priv fn Ear.alone(ear: Ear, frame: i64) -> (i64, i64) {
+    let (lo, hi) = (frame - 18, frame + 18)
+    for f in ear.struck {
+        if f < frame - 3 { lo = std.num.max(lo, f + 3) }
+        if f > frame + 3 { hi = std.num.min(hi, f - 3) }
+    }
+    (lo, hi)
 }
 
 /// A verdict being built.
@@ -160,7 +174,8 @@ priv fn stem_attack(ear: Ear, e: Film.Event, speech: bool) -> Attack {
     if e.lead && ear.foley.is_some() {
         // A whoosh or riser is judged by its crest, which lands on the frame.
         let .Some(foley) = ear.foley else { return NONE }
-        let w = span(std.num.max(0, e.frame - 14), std.num.min(ear.n.to_i64() - 1, e.frame + 14) + 1, ear.n)
+        let (lo, hi) = ear.alone(e.frame)
+        let w = span(std.num.max(0, std.num.max(lo, e.frame - 14)), std.num.min(ear.n.to_i64() - 1, std.num.min(hi, e.frame + 14)) + 1, ear.n)
         let near = foley.rms[w.0..w.1]
         if near.len() == 0 || peak(near) <= 1e-4 { return NONE }
         let at = (w.0 + arg_max(near)).to_i64()
@@ -181,7 +196,7 @@ priv fn stem_attack(ear: Ear, e: Film.Event, speech: bool) -> Attack {
         }
         return NONE
     }
-    if ear.foley is .Some(foley) { return nearest_attack(foley.onset, e.frame, 0.025) }
+    if ear.foley is .Some(foley) { return nearest_attack(foley.onset, e.frame, 0.025, .Some(ear.alone(e.frame))) }
     NONE
 }
 
@@ -310,7 +325,8 @@ pub fn Sync.check(film: Film, motion: Motion, tracks: Tracks, frames: u64, audio
     requires motion.level.len() == frames && motion.mean.len() == frames && motion.boxes.len() == film.events.len() {
     let fps = film.fps.to_f64()
     let lines: Vec<(i64, i64)> = []
-    for e in film.events { if e.audio is .Some(a) { if a.speech { lines.push((e.frame, e.end_frame)) } } }
+    let struck: Vec<i64> = []
+    for e in film.events { if e.audio is .Some(a) { if a.speech { lines.push((e.frame, e.end_frame)) } else { struck.push(e.frame) } } }
     let voice: Option<Envelopes> = .None
     if tracks.voice is .Some(y) { if lines.len() > 0 { voice = .Some(Envelopes.of(y, film.rate, film.fps, frames)) } }
     let foley: Option<Envelopes> = .None
@@ -318,7 +334,7 @@ pub fn Sync.check(film: Film, motion: Motion, tracks: Tracks, frames: u64, audio
     let ear = Ear {
         n: frames, fps, per_frame: film.rate / film.fps, rate: film.rate,
         mix: Envelopes.of(tracks.mix, film.rate, film.fps, frames),
-        foley: move foley, voice: move voice, lines: move lines,
+        foley: move foley, voice: move voice, lines: move lines, struck: move struck,
     }
     let moved = normalized(motion.level)
     let jump = Vec.filled<f64>(frames, 0.0)

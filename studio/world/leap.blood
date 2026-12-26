@@ -66,7 +66,7 @@ pub fn Leap.height(h: Leap, t: f64) -> f64 { if t <= h.leaves() || t >= h.lands 
 fn Leap.length(h: Leap, t: f64) -> f64 {
     let (y, v) = h.weight(t)
     let quick = if t < h.leaves() - h.push { 0.0 } else { v / h.v }
-    1.0 - 0.72 * std.f64.max(-y, 0.0) / h.who.stands + 0.10 * quick * quick + if t > h.lands { std.f64.max(y, 0.0) / h.who.stands } else { 0.0 }
+    1.0 - 0.72 * std.f64.max(-y, 0.0) / h.who.stands + std.f64.min(0.10, 0.5 * h.high / h.who.stands) * quick * quick + if t > h.lands { std.f64.max(y, 0.0) / h.who.stands } else { 0.0 }
 }
 
 /// How high the top of it gets, in metres, for something to touch.
@@ -90,7 +90,7 @@ pub fn Leap.pose(h: Leap, t: f64) -> Pose {
     let a = h.who
     let s = t - h.leaves()
     let r = t - h.lands
-    // Until it begins, and once it is over, the feet are whoever's they were
+    // Until it begins, and once it is over, the feet are whoever's they were; it takes them over gently
     if t <= h.starts() || r > 1.6 { return Pose.new() }
     let (y, _) = h.weight(t)
     let k = h.length(t)
@@ -121,7 +121,7 @@ pub fn Leap.pose(h: Leap, t: f64) -> Pose {
         let x = match side { .Left => 1.0, .Right => -1.0 }
         p = p.aim(arm, (upper.0 * x, upper.1, upper.2), held).aim(elbow, (lower.0 * x, lower.1, lower.2), held)
     }
-    p
+    p.lightly(soft((t - h.starts()) / 0.12) * (1.0 - soft((r - 1.2) / 0.4)))
 }
 
 @derive(Copy)
@@ -155,6 +155,7 @@ pub fn Actor.spin(a: Actor, t: f64, how: Spinning = Spinning {}) -> Pose {
     let up = (0.35 + 0.65 * wide, -0.75 + 0.55 * wide, 0.45 - 0.35 * wide)
     let low_ = (0.9 * wide - 0.1, -0.1 + 0.1 * wide, 0.9 - 0.75 * wide)
     p.aim(a.arms.0, up, held).aim(a.elbows.0, low_, held).aim(a.arms.1, (-up.0, up.1 + 0.12, up.2), held).aim(a.elbows.1, (-low_.0, low_.1 + 0.15, low_.2), held)
+        .lightly(soft(t / (0.12 * q)) * (1.0 - soft((t - long - 0.4) / 0.3)))
 }
 
 /// Any number between -0.5 and 0.5, always the same for `n`.
