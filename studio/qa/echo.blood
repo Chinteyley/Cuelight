@@ -1,4 +1,4 @@
-/// A voice that reads out copy already on screen. The rule is `launch lint`'s (`engine/cues/realism.ts`).
+/// A voice that reads out copy already on screen. The rule is `cue lint`'s (`engine/cues/realism.ts`).
 namespace studio.qa
 
 pub struct Echo {

@@ -59,7 +59,7 @@ priv fn looped(xs: [f32], want: u64) -> Vec<f32> {
 priv fn place(mut bus: Vec<f32>, e: Event, sounds: [Sound]) fails { Error } {
     let file = if e.is_voice { e.voice_file.clone() } else { e.file.clone() }
     let .Some(path) = file else {
-        fail Error { at: "events.${e.id}.audio.voice", message: "no generated take for this line. Run `launch voice <film>`" }
+        fail Error { at: "events.${e.id}.audio.voice", message: "no generated take for this line. Run `cue voice <film>`" }
     }
     let xs: [f32] = sounds[find_sound(sounds, path)?].buf.samples
     let hit: Option<f64> = if e.is_voice { .Some(e.voice_lead_sec) } else { e.hit_sec }

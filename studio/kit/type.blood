@@ -5,7 +5,7 @@
 /// let claim = lay("Every order on one screen", rect(90.0, 300.0, 900.0, 400.0), font("system", 132.0, weight: 700.0))
 /// highlight(mut c, claim, "one screen", hex(0xFFE27A), cue.since(at, mark))
 /// reveal(mut c, claim, ink(INK), cue.since(at, line), times: voice_times(cue, line))
-/// type_on(mut c, "launch render orders", rect(120.0, 900.0, 0.0, 0.0), font("mono", 44.0), ink(INK), t)
+/// type_on(mut c, "cue render orders", rect(120.0, 900.0, 0.0, 0.0), font("mono", 44.0), ink(INK), t)
 /// counter(mut c, count_to(t, 0.0, 1284.0), 540.0, 1200.0, font("system", 220.0, weight: 700.0), ink(INK), align: .Center)
 /// ```
 namespace kit

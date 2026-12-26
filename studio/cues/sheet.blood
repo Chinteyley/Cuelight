@@ -96,7 +96,7 @@ pub struct Sheet.Sync {
 /// A voice line's cache key, and its take when there is one for that exact text, voice and settings.
 pub struct Sheet.Voice {
     pub key: str
-    /// `.None` when the line has no current take: run `launch voice`.
+    /// `.None` when the line has no current take: run `cue voice`.
     pub take: Option<Sheet.Take>
 }
 

@@ -1,4 +1,4 @@
-/// What `launch lint` knows about talk and light: copy that isn't up long enough, a voice that
+/// What `cue lint` knows about talk and light: copy that isn't up long enough, a voice that
 /// repeats the screen or announces itself, and bloom past its limits. `references/sound.md` and
 /// `baku-3d.md` say why.
 namespace studio.cli

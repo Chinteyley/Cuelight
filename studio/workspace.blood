@@ -1,4 +1,4 @@
-/// Launch Studio's native engine. One package per job; `cli` is the only one that touches the host.
+/// Cuelight's native engine. One package per job; `cli` is the only one that touches the host.
 Workspace {
     toolchain: "0.0.23"
     members: ["cues", "audio", "qa", "draw", "film", "world", "kit", "cli"]

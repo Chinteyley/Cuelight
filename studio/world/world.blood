@@ -27,13 +27,13 @@ pub struct Shot {
     /// How many times light may bounce before the rest is estimated. Glass needs more.
     pub bounces: u32 = 3
     /// 0 leaves the grain in. Open Image Denoise does the work when this Mac has it (Blender brings it
-    /// along), else the studio's own, which is a little rougher in dim light; `launch` says which one ran.
+    /// along), else the studio's own, which is a little rougher in dim light; `cue` says which one ran.
     /// `LAUNCH_DENOISER=own` keeps to the studio's own, for the same pixels on every machine.
     pub denoise: f64 = 1.0
 }
 
 /// The frame at `seconds` of a shot made with Bloodshot, for smoke and steam that need a real
-/// simulation: `bloodshot/smoke.blood` in the film's folder is `"smoke"`. `launch` makes the clip.
+/// simulation: `bloodshot/smoke.blood` in the film's folder is `"smoke"`. `cue` makes the clip.
 pub fn bloodshot(name: str, seconds: f64) -> draw.Image needs { draw.Stage } {
     draw.Stage.footage(".build/bloodshot/$name.mov", seconds)
 }
@@ -139,7 +139,7 @@ pub fn screen(name: str, w: f64, h: f64, paint: (mut draw.Canvas) -> () fails E)
 ///
 /// `Look` has `color` (linear light), `rough`, `metal`, `coat` and `glow`. `Spot` has `p` and `n` (place
 /// and facing in the thing's own space, metres), `world`, `uv`, `size` (a pixel's width there), `t` and
-/// `u`. Helpers: `hex`, `chance`, `noise`, `fbm`, `cells`, `stripe`. A mistake stops `launch check` with
+/// `u`. Helpers: `hex`, `chance`, `noise`, `fbm`, `cells`, `stripe`. A mistake stops `cue check` with
 /// the file's own line. Something that glows only in its shader is noisy as a light: give the material
 /// about that much `glow` too.
 pub fn shader(path: str, t: f64 = 0.0, u: Vec<f64> = []) -> Shader needs { World } {

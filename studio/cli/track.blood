@@ -1,4 +1,4 @@
-/// `launch track`: fits a music file to the film's grid. It measures the tempo and first bar,
+/// `cue track`: fits a music file to the film's grid. It measures the tempo and first bar,
 /// stretches by 8% at most, trims so that the first downbeat is frame 0, and sets `score.track`.
 namespace studio.cli
 
@@ -55,7 +55,7 @@ fn Fit.filters(f: Fit) -> str {
 struct Wish { gain: Option<f64> = .None, trim: Trim = .Bar, layer: bool = false, free: bool = false }
 
 pub fn track(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
-    let usage = "launch track <film> <music-file> [--gain 0.9] [--trim bar1|onset] [--layer] [--free]"
+    let usage = "cue track <film> <music-file> [--gain 0.9] [--trim bar1|onset] [--layer] [--free]"
     let w = Words { list: args }
     let gain = w.number("--gain", usage)?
     let trim = match w.value("--trim", usage)? ?? "bar1" {

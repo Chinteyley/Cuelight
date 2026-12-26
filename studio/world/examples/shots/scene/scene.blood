@@ -1,4 +1,4 @@
-/// Seven 3D shots to copy from: `launch sheet world/examples/shots`.
+/// Seven 3D shots to copy from: `cue sheet world/examples/shots`.
 namespace scene
 
 pub fn main() -> u8 { provide { film.Live } { film.run({ move f => try world.shots_setup(move f) }, world.shots) } }

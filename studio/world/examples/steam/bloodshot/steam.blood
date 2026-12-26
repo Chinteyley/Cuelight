@@ -1,6 +1,6 @@
 /// Steam rising from something hot, simulated, with nothing behind it.
 ///
-/// `ground` is what `launch` asks a shot for to cut it out: the wall behind it is black at 0 and
+/// `ground` is what `cue` asks a shot for to cut it out: the wall behind it is black at 0 and
 /// white at 1, seen by the camera only, so the light on the steam is the same in both.
 namespace bloodshot.steam
 

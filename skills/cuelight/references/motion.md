@@ -18,7 +18,7 @@ Every act in `cues.json` declares `timeMode`. Any mode but `real` also needs `ti
 - One mode per act. When time changes partway, split the act there.
 - A scene reads both fields from its act in `f.sheet.acts` (`time_mode`, `time_cue`).
 
-`launch lint` fails a new film with an act that has no `timeMode`, or no `timeCue` when the mode isn't `real`.
+`cue lint` fails a new film with an act that has no `timeMode`, or no `timeCue` when the mode isn't `real`.
 
 ## Duration comes from distance and weight
 
@@ -97,5 +97,5 @@ Aggressive camera zooms over screen recordings make viewers dizzy (`1× → 5×`
 2. **Zoom caps:** at most **`2.0×`** while the camera moves; at most **`3.0×`** for a static close-up reached by a clean cut and held steady. Never animate past `3.0×`.
 3. **Cut for big scale jumps:** any wide-to-close change larger than `1.5×` is a **hard cut on a beat**, not a whip-zoom across UI text.
 4. **Log-space zoom interpolation:** the kit's `camera` does this; by hand, interpolate scale in log space (`a * Math.pow(b / a, p)`) around the shared anchor point so the frame never swims.
-5. **Held camera, changing UI:** hold the camera steady (`≥ 1.0 s` on a click's result, `1.5–2.5 s` on a payoff; `70%+` of frames held camera / `< 3%/s` drift) while the **UI itself** stays active with real clicks, streaming text, and updating state. Keeping the UI alive also keeps `launch qa` from flagging a loud score over a near-static picture.
-6. **Diagnostic audit:** run `launch qa motion <out.mp4>` on screen-recording demos (target `< 2%` of frames above `12 px/frame` 60 fps-equivalent, `> 70%` held camera). Do not use optical-flow caps to reject intentional Canvas particle or transition scenes.
+5. **Held camera, changing UI:** hold the camera steady (`≥ 1.0 s` on a click's result, `1.5–2.5 s` on a payoff; `70%+` of frames held camera / `< 3%/s` drift) while the **UI itself** stays active with real clicks, streaming text, and updating state. Keeping the UI alive also keeps `cue qa` from flagging a loud score over a near-static picture.
+6. **Diagnostic audit:** run `cue qa motion <out.mp4>` on screen-recording demos (target `< 2%` of frames above `12 px/frame` 60 fps-equivalent, `> 70%` held camera). Do not use optical-flow caps to reject intentional Canvas particle or transition scenes.

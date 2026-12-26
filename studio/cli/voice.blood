@@ -1,4 +1,4 @@
-/// `launch voice`: one take for every `audio.voice` line, bought once and kept.
+/// `cue voice`: one take for every `audio.voice` line, bought once and kept.
 namespace studio.cli
 
 priv const TAKES: str = "assets/voice"
@@ -7,7 +7,7 @@ pub fn voice(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proce
     let w = Words { list: args }
     let force = w.has("--force")
     let dir = w.film()?
-    w.done("launch voice <film> [--force]")?
+    w.done("cue voice <film> [--force]")?
     // Compiled first: a mistake in the sheet should stop here, not after the takes are paid for
     let s = load_script(dir)?
     let lines = [i for i in 0..s.sheet.events.len() if s.sheet.events[i].voice.is_some()]

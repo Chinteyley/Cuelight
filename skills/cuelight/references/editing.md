@@ -1,6 +1,6 @@
 # Editing: cuts, carries, and sound across the join
 
-A film can have great shots and still feel like slides. The usual cause is that nothing carries the eye or the ear from one shot into the next. This file covers the joins: when to cut, what holds attention across a cut, and what the sound does there. Each rule has a test you can run (`launch qa` → `qa-seams.png` and the `SEAMS` table) or a cue field that implements it.
+A film can have great shots and still feel like slides. The usual cause is that nothing carries the eye or the ear from one shot into the next. This file covers the joins: when to cut, what holds attention across a cut, and what the sound does there. Each rule has a test you can run (`cue qa` → `qa-seams.png` and the `SEAMS` table) or a cue field that implements it.
 
 ## 1. Script the joins before the shots
 
@@ -14,7 +14,7 @@ A film can have great shots and still feel like slides. The usual cause is that 
 - **Cut early so the action lands on the beat.** Put the cut a few frames before the downbeat so the impact *after* the cut hits the beat. Use two events: a visual `cut` with `"nudgeFrames": -4` (range −2 to −8 at 60 fps), and the impact (visual + sfx) on the beat with no nudge. In the measured reference below, about half the cuts landed 0–130 ms before the beat and only 3% landed exactly on it.
 - **Keep the pace steady, then break it once.** A regular cut rhythm earns one break: the twist or the punchline lands off the pattern, or after a held breath (`x-launch.md`, "protect a 0.5–1.0 s breath").
 - **Cut every pause, then restore one.** Remove all dead air first. Put back only the pause that changes what the next line means.
-- **Slow down when words need reading.** Typography sets the cut rate, not the music. `launch lint` warns when a line in `visual.text` gets less time than the reading floor in `type.md` (the longest of 0.83 s, 0.33 s per word, and 1 s per 20 characters).
+- **Slow down when words need reading.** Typography sets the cut rate, not the music. `cue lint` warns when a line in `visual.text` gets less time than the reading floor in `type.md` (the longest of 0.83 s, 0.33 s per word, and 1 s per 20 characters).
 - **Hold the big figure.** Only when a number IS the story: round 1 films all reached for a ticking counter or clock by reflex, and a blind judge called it a template tell. Then start a counter just before the milestone, climb into it, then hold the final number dead still for at least 1 s (`count_to` and `counter` from the kit). The hold is the payoff. Light and glow may breathe around it; the digits do not move.
 - **Lock the line, swap one word.** A repeated sentence frame with one changing word ("in *my market*" → "in *fitness*") reads instantly. Hold the shared prefix and baseline, and change only the ending, over 4–8 frames.
 - **A three-second stretch with only a cursor, a slow reveal, or a camera drift** needs another cut, a visible consequence, or a shorter stay. If the camera is the only thing moving, lock it.
@@ -60,7 +60,7 @@ X re-encodes uploads. A 4:5 upload plays at 320×400 (632 kbps), 480×600 (950 k
 To learn an editor's choices from a film you admire:
 
 ```bash
-launch study ref.mp4 [--bpm 120] [--crop 0,0,1,0.5]   # → $LAUNCH_HOME/studies/<name>/{seams.png,seams.json,contact.png}
+cue study ref.mp4 [--bpm 120] [--crop 0,0,1,0.5]   # → $LAUNCH_HOME/studies/<name>/{seams.png,seams.json,contact.png}
 ```
 
 `--crop x,y,w,h` (fractions) limits the analysis to the picture when a reference has an overlay or a caption bar. Without `--bpm`, the beat grid is estimated from the audio. Treat the `beat` offsets as relative: a consistent cluster (for example −2 to −4 f) is a real habit, and a uniform spread means the grid estimate is wrong.
@@ -74,7 +74,7 @@ When a model that can watch video with sound is available (`delegate_task` to a 
 
 ### Measured reference (Dec 20 2026)
 
-The thread's own example edit (the gethookd launch, 57.5 s, 30 fps, picture region cropped from its editor overlay), measured by `launch study`:
+The thread's own example edit (the gethookd launch, 57.5 s, 30 fps, picture region cropped from its editor overlay), measured by `cue study`:
 
 | Measure | Reference | will-it-pivot-v3 (ours) |
 | --- | --- | --- |

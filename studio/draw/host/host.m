@@ -584,7 +584,7 @@ typedef struct { id<MTLTexture> target; float w, h; } Target;
 }
 
 // A new frame is about to be described. Pictures replaced while describing the last one can go, once
-// the GPU has finished what it was already given; `launch check` describes frames and draws none.
+// the GPU has finished what it was already given; `cue check` describes frames and draws none.
 - (void)turn {
     _epoch++;
     [self forget];

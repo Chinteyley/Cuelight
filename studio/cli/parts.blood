@@ -1,4 +1,4 @@
-/// `launch parts`: what a scene can use, read from the engine itself.
+/// `cue parts`: what a scene can use, read from the engine itself.
 namespace studio.cli
 
 priv const SHELVES: str = "kit    moving type, windows, phones, cursor, camera, paper, charts, clocks, cuts, end cards,
@@ -8,10 +8,10 @@ world  3D: objects, materials, lights and lenses, path traced
 cues   when things happen: events, beats, how long since
 film   the program around a scene
 
-launch parts kit          every part on a shelf, one line each
-launch parts kit.window   one part in full: its options, defaults and source"
+cue parts kit          every part on a shelf, one line each
+cue parts kit.window   one part in full: its options, defaults and source"
 
-/// `launch parts`, `launch parts kit`, `launch parts kit.window kit.Chart`.
+/// `cue parts`, `cue parts kit`, `cue parts kit.window kit.Chart`.
 pub fn parts(move args: Vec<str>) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
     if args.is_empty() { return say(SHELVES)? }
     let studio = "${home()?}/studio"

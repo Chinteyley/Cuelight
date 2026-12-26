@@ -1,4 +1,4 @@
-/// `launch cues`, `audio`, `qa-audio` and `audition`: a film's cue sheet and its soundtrack.
+/// `cue cues`, `audio`, `qa-audio` and `audition`: a film's cue sheet and its soundtrack.
 namespace studio.cli
 
 /// A film's cue sheet: as written, and compiled with the voice takes and music it has right now.
@@ -67,7 +67,7 @@ priv fn with_duration(duration: regex.Matcher, tag: str, sec: f64) -> str {
 pub fn cues(move args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
     let w = Words { list: args }
     let dir = w.film()?
-    w.done("launch cues <film>")?
+    w.done("cue cues <film>")?
     let s = compile_script(dir)?.sheet
     sync_html(dir, s)?
     say("cues OK: ${s.events.len()} events, ${s.acts.len()} acts (${plain(s.duration_sec)}s @ ${s.fps}fps, ${plain(s.bpm)} BPM)")?
@@ -76,7 +76,7 @@ pub fn cues(move args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio 
 pub fn audio(move args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
     let w = Words { list: args }
     let dir = w.film()?
-    w.done("launch audio <film>")?
+    w.done("cue audio <film>")?
     make_soundtrack(dir)?
 }
 
@@ -175,7 +175,7 @@ fn telemetry_json(js: str) -> str {
 pub fn qa_audio(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
     let w = Words { list: args }
     let dir = w.film()?
-    w.done("launch qa-audio <film>")?
+    w.done("cue qa-audio <film>")?
     make_soundtrack(dir)?
     judge(["audio", dir])?
 }
@@ -185,9 +185,9 @@ pub fn qa_audio(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Pr
 pub fn audition(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
     let w = Words { list: args }
     let dir = w.film()?
-    w.done("launch audition <film>")?
+    w.done("cue audition <film>")?
     let video = "$dir/out.mp4"
-    if !std.sys.Fs.exists(video)? { fail Stop { why: "audition needs a render: run `launch render` first" } }
+    if !std.sys.Fs.exists(video)? { fail Stop { why: "audition needs a render: run `cue render` first" } }
     let out = "$dir/.build/audition"
     std.sys.Fs.make_dir_all(out)?
     std.sys.Fs.write("$out/0-current.mp4", std.sys.Fs.read(video)?)?

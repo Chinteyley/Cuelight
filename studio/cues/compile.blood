@@ -221,7 +221,7 @@ priv fn read_acts(g: Grid, raw: std.json.Value) -> Vec<ActIn> fails { Error } {
     out
 }
 
-/// `""` counts as left out: `launch new` writes the field empty to be filled in.
+/// `""` counts as left out: `cue new` writes the field empty to be filled in.
 priv fn read_time_mode(act: std.json.Value, at: str) -> Option<TimeMode> fails { Error } {
     if !truthy(act, "timeMode") { return .None }
     match choice(act, "timeMode", at, ["real", "fast", "slow", "skip"])? ?? "" {
@@ -431,7 +431,7 @@ priv fn tune_cues(mut events: Vec<Sheet.Event>, chords: Vec<Sheet.Chord>) {
     }
 }
 
-/// A voice line's cache key: its text, voice, model and settings. `launch voice` names takes by it.
+/// A voice line's cache key: its text, voice, model and settings. `cue voice` names takes by it.
 pub fn voice_key(line: str, voice_id: str, voice: std.json.Value) -> str fails { Error } {
     let model = text(voice, "model", "voice")? ?? DEFAULT_VOICE_MODEL
     let speed = num(voice, "speed", "voice")? ?? 1.0
@@ -508,5 +508,5 @@ priv fn read_take(g: Grid, e: Sheet.Event, m: std.json.Value, key: str, inputs: 
 
 priv fn needed(obj: std.json.Value, key: str, path: str) -> f64 fails { Error } {
     if num(obj, key, path)? is .Some(n) { return n }
-    fail Error { at: at_key(path, key), message: "the take has no \"$key\"; run `launch voice` again" }
+    fail Error { at: at_key(path, key), message: "the take has no \"$key\"; run `cue voice` again" }
 }

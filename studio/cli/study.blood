@@ -1,9 +1,9 @@
-/// `launch study`: how someone else's edit carries the eye and ear across its cuts
+/// `cue study`: how someone else's edit carries the eye and ear across its cuts
 /// (`references/editing.md`, "Study a reference").
 namespace studio.cli
 
 pub fn study(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
-    let usage = "launch study <reference.mp4> [--out <folder>] [--bpm N] [--crop x,y,w,h]"
+    let usage = "cue study <reference.mp4> [--out <folder>] [--bpm N] [--crop x,y,w,h]"
     let w = Words { list: args }
     let named = w.value("--out", usage)?
     let bpm = w.number("--bpm", usage)?

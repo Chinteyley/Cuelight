@@ -16,4 +16,4 @@ ffmpeg -i out.mp4 -vf "crop=886:1920:97:0,fps=30" -c:v libx264 -profile:v high -
   -c:a aac -b:a 256k -ar 48000 -movflags +faststart appstore-preview.mp4
 ```
 
-Quiet, slow films (sleep, wellness, luxury) can master quieter than X's −13.5 LUFS. `masterTargetLufs: -15` is fine, and `launch qa` accepts down to −16. Mastering keeps the dynamics: when the gain needed would push the peaks over, it limits only the peaks and says so, never levels the whole mix.
+Quiet, slow films (sleep, wellness, luxury) can master quieter than X's −13.5 LUFS. `masterTargetLufs: -15` is fine, and `cue qa` accepts down to −16. Mastering keeps the dynamics: when the gain needed would push the peaks over, it limits only the peaks and says so, never levels the whole mix.

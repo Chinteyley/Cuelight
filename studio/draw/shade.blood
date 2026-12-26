@@ -39,7 +39,7 @@
 /// - The rest: `turn(p, angle)`, `ramp`, `ease`, `bayer(cell)`, `grain(s.pixel)`, `dither(s.pixel)`,
 ///   `PI`, `TAU`.
 ///
-/// `launch check` compiles every shader a scene uses and prints mistakes with the scene's own file and
+/// `cue check` compiles every shader a scene uses and prints mistakes with the scene's own file and
 /// line. Write the source as a `"""` string on lines of its own, or it can't find them.
 namespace draw
 

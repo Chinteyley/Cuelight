@@ -14,7 +14,7 @@ A phone shows the frame about 393 pt wide. One point is `canvas width ÷ 393` px
 | `ui` | Product UI the viewer must read: names, numbers, links | 11 pt | 31 px | 54 px | 4.5 : 1 |
 
 - **Any text that carries an idea is copy,** whatever draws it: a headline, a card label, or a field in captured UI. Text the viewer doesn't need to read (ghosted lists, UI texture) can go smaller. Name its size constant `GHOST_*` in the scene so a reviewer knows it's meant to be smaller.
-- **Text inside a capture** (screen recordings and screenshots) is measured by hand. Take `launch still` at the shot's first and last held frames, and check that the decisive value's capitals stand at least 0.7 × the `ui` px (21.2 px at 1080 wide, 37.7 px at 1920). Size it at capture (`capture.md`), not with a camera push past 1.5×.
+- **Text inside a capture** (screen recordings and screenshots) is measured by hand. Take `cue still` at the shot's first and last held frames, and check that the decisive value's capitals stand at least 0.7 × the `ui` px (21.2 px at 1080 wide, 37.7 px at 1920). Size it at capture (`capture.md`), not with a camera push past 1.5×.
 - **A hero is at rest by 1.0 s.** A hero need not be type: an object, a numeral, or the product can take the role when it spans 60% of the frame's width.
 - **A line that won't fit at its floor has too many words.** Cut words or push the camera in. Never shrink it.
 - **Contrast is measured on the rendered frame,** not on swatches. A gradient, footage, particles, or `tel.*` light pools that pass behind the type can drop it below the floor. Check the dimmest frame of every hold on a snapshot. If it's close, add a plate, a scrim, or a text shadow (`0 2px 24px rgba(0,0,0,.55)` on dark grounds), or change the ink.
@@ -29,7 +29,7 @@ Put the line on the event that brings it on screen:
 { "id": "claim.fit", "at": "9:1", "durBeats": 4, "visual": { "kind": "type", "text": "Fits with 2 mm to spare." } }
 ```
 
-`launch lint` warns when a line's hold (the time until the next `visual.text` event, or `visual.holdBeats` when the line leaves earlier, or stays up while the next one joins it) is shorter than the hold floor below. `durBeats` is the entrance, not the hold. Keeping the words in data also lets you swap a price or a translation without touching the drawing code (`editing.md` §5). Read the text in the scene with `f.words(id)` instead of retyping it.
+`cue lint` warns when a line's hold (the time until the next `visual.text` event, or `visual.holdBeats` when the line leaves earlier, or stays up while the next one joins it) is shorter than the hold floor below. `durBeats` is the entrance, not the hold. Keeping the words in data also lets you swap a price or a translation without touching the drawing code (`editing.md` §5). Read the text in the scene with `f.words(id)` instead of retyping it.
 
 ## Hold floor
 
@@ -59,6 +59,6 @@ The brand's own family comes first, from its site's CSS. Without one, the treatm
 
 ## Drawing text
 
-- **Entrances:** `lay` sets a block inside a rectangle with balanced lines, and `reveal` brings it in by word, letter or line. `highlight`, `underline`, `swap` and `type_on` cover the rest (`launch parts kit`).
+- **Entrances:** `lay` sets a block inside a rectangle with balanced lines, and `reveal` brings it in by word, letter or line. `highlight`, `underline`, `swap` and `type_on` cover the rest (`cue parts kit`).
 - **By hand:** `c.text(...)` draws one line on its baseline and returns its width.
 - **Captions for voiceover** are copy: same floors, same contrast, and a plate when they sit over footage. Drive them from the voice line's word timings (`sound.md`, "Voiceover").

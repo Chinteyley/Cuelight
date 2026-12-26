@@ -168,7 +168,7 @@ priv fn stem_attack(ear: Ear, e: Film.Event, speech: bool) -> Attack {
     }
     if speech && ear.voice.is_some() {
         // A line often opens on a soft consonant: time it by where its energy first rises, after
-        // the line before it, with the rule `launch voice` placed it by.
+        // the line before it, with the rule `cue voice` placed it by.
         let .Some(voice) = ear.voice else { return NONE }
         let before: i64 = 0
         for l in ear.lines { if l.0 < e.frame && l.1 > before { before = l.1 } }
@@ -199,7 +199,7 @@ priv fn judge_audio(mut v: Verdict, ear: Ear, tracks: Tracks, e: Film.Event) {
             let level = mean(ear.mix.rms[w.0..w.1])
             if gap(stem.delta) > std.num.max(tol, 2) {
                 v.fail = true
-                note(mut v, "voice starts ${signed_int(stem.delta)}f off its frame", "re-run `launch voice` so the take's lead-in is trimmed, or move the event")
+                note(mut v, "voice starts ${signed_int(stem.delta)}f off its frame", "re-run `cue voice` so the take's lead-in is trimmed, or move the event")
             } else if w.1 <= w.0 || level < 0.05 * peak(ear.mix.rms) {
                 v.fail = true
                 note(mut v, "voice not audible in the MP4 mix", "raise the line's gain or duck the score under it")
@@ -207,7 +207,7 @@ priv fn judge_audio(mut v: Verdict, ear: Ear, tracks: Tracks, e: Film.Event) {
         } else {
             v.audio = "MISS"
             v.fail = true
-            note(mut v, "voice line silent in its stem", "run `launch voice`, then mix again")
+            note(mut v, "voice line silent in its stem", "run `cue voice`, then mix again")
         }
     } else if e.lead && on_stem {
         // Its crest is on the cue; whether the mix still holds it is asked below. The nearest attack

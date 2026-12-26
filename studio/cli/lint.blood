@@ -1,11 +1,11 @@
-/// `launch lint`: what must hold before a film is rendered (failures), and what a good film
+/// `cue lint`: what must hold before a film is rendered (failures), and what a good film
 /// wouldn't do (warnings).
 namespace studio.cli
 
 pub fn lint(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
     let w = Words { list: args }
     let dir = w.film()?
-    w.done("launch lint <film>")?
+    w.done("cue lint <film>")?
     lint_film(dir)?
 }
 
@@ -134,7 +134,7 @@ fn treatment_rules(mut r: Report, s: Script) {
     let music = text_at(tr, "musicSource")
     let source = opening(music, ":,(—-")
     if music != "" && !one_of(["synth", "track", "generated"], source) { r.fails("treatment.musicSource must start with synth, track or generated (got \"$music\")") }
-    if (source == "track" || source == "generated") && !has_track { r.fails("treatment.musicSource names a track, but score.track is not set (`launch track` / `launch gen music`)") }
+    if (source == "track" || source == "generated") && !has_track { r.fails("treatment.musicSource names a track, but score.track is not set (`cue track` / `cue gen music`)") }
     if source == "synth" && has_track { r.fails("treatment.musicSource says synth, but score.track is set") }
     let shape = text_at(tr, "payoffShape")
     if shape != "" && !one_of(["lift", "release", "hold"], shape) { r.fails("treatment.payoffShape must be lift, release or hold") }
@@ -232,7 +232,7 @@ fn voice_rules(mut r: Report, sheet: cues.Sheet, dir: str) fails { Stop } {
             }
             if take.words.is_empty() { r.warns("voice \"${e.id}\" has no word timings (no alignment came back) — captions for it will be empty") }
         } else {
-            r.warns("voice \"${e.id}\": no take for the current text/voice — run `launch voice $dir`")
+            r.warns("voice \"${e.id}\": no take for the current text/voice — run `cue voice $dir`")
         }
         if announcer_opener(line)? is .Some(opener) {
             r.warns("voice announcer \"${e.id}\" opens with \"$opener\": \"$line\" — let someone with a stake speak instead (sound.md, \"What a line says\")")

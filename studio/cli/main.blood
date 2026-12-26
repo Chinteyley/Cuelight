@@ -1,4 +1,4 @@
-/// `launch <command>`: one program for a whole film, from cue sheet to finished video.
+/// `cue <command>`: one program for a whole film, from cue sheet to finished video.
 namespace studio.cli
 
 /// Why a command stopped. `code` 2 means it was asked wrongly.
@@ -36,7 +36,7 @@ pub fn main() -> u8 {
                 "doctor" => doctor(move rest)?,
                 "audition" => provide { std.tasks.PoolTasks } { audition(move rest)? },
                 "help" | "--help" | "-h" => std.sys.Stdio.write_out("$HELP\n")?,
-                other => fail Stop { why: "there is no \"launch $other\"\n\n$HELP", code: 2 },
+                other => fail Stop { why: "there is no \"cue $other\"\n\n$HELP", code: 2 },
             }
             0
         } catch {
@@ -46,7 +46,7 @@ pub fn main() -> u8 {
     }
 }
 
-priv const HELP: str = "launch <command> <film folder>
+priv const HELP: str = "cue <command> <film folder>
 
   new <slug> --bpm N --style S [--size 1080x1350 | --aspect 4:5] [--seconds 24]
   check  <film>                 compile the scene and draw every frame's list; names each mistake
