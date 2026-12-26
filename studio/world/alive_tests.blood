@@ -198,5 +198,6 @@ test "the top of a leap is as high as it says, however small" {
     for high in [0.0f64, 0.05, 0.1, 0.36, 0.7] {
         let h = teddy().leap(2.0, high: high)
         assert h.meets(h.top()).is_some() && h.meets(h.top() + 0.001).is_none()
+        for i in 0..4000u64 { let t = i.to_f64() / 1000.0; assert h.length(t) * 0.44 + h.height(t) <= h.top() + 1e-6 }
     }
 }

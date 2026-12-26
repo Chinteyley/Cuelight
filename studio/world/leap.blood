@@ -33,7 +33,7 @@ pub fn Actor.leap(a: Actor, lands: f64, how: Leaping = Leaping {}) -> Leap {
     let high = share * a.stands
     let v = std.f64.sqrt(2.0 * g * high)
     // A small hop needs no deep knees
-    let deep = 0.15 * a.stands * std.f64.clamp(std.f64.sqrt(share / 0.36), 0.45, 1.0)
+    let deep = 0.15 * a.stands * std.f64.min(std.f64.sqrt(share / 0.36), 1.0)
     Leap { lands, high, g, v, deep, push: 2.0 * deep / v, air: 2.0 * v / g, who: a.clone() }
 }
 

@@ -43,16 +43,38 @@ test "a whoosh is judged by its crest, a tap by its start" {
     }
 }
 
+/// Two cues, `a` with its sound `sfx` on 90 and another with a click on `b`; what the foley stem and the mix really hold.
+priv fn two(sfx: str, b: u64, foley: [f32], mix: [f32]) -> Sync fails { std.json.Bad } {
+    let film = Film.parse(SHEET.replace("\"click\"}", "\"$sfx\"}").replace("\"visual\": {\"kind\": \"cut\"}}", "\"visual\": {\"kind\": \"cut\"}}, {\"id\": \"other\", \"frame\": $b, \"t\": 1.6, \"audio\": {\"sfx\": \"click\"}, \"visual\": {\"kind\": \"cut\"}}"))?
+    let still = Vec.filled<f64>(180, 0.0)
+    Sync.check(film, Motion { level: still.clone(), mean: still, boxes: [[], []] }, Tracks { foley: .Some([x for x in foley]), mix: [x for x in mix], voice: .None, score: .None }, 180, true)
+}
+priv fn hits(at: [(u64, f64)], pitch: f64 = 0.26) -> Vec<f32> {
+    let y = Vec.filled<f32>(144000, 0.0)
+    for (f, level) in at { for i in 0..2400u64 { y[f * 800 + i] += (level * std.f64.sin(i.to_f64() * pitch) * std.f64.exp(-i.to_f64() / 400.0)).to_f32() } }
+    y
+}
+
 test "a louder sound soon after isn't taken for a quiet one, or for the crest of a whoosh" {
-    for sfx in ["click", "whoosh.short"] {
-        let sheet = SHEET.replace("\"click\"}", "\"$sfx\"}").replace("\"visual\": {\"kind\": \"cut\"}}", "\"visual\": {\"kind\": \"cut\"}}, {\"id\": \"boom\", \"frame\": 100, \"t\": 1.667, \"audio\": {\"sfx\": \"click\"}, \"visual\": {\"kind\": \"cut\"}}")
-        let film = Film.parse(sheet)?
-        let mix = Vec.filled<f32>(144000, 0.0)
-        for (at, level) in [(90u64, 0.08f64), (100, 0.8)] { for i in 0..2400u64 { mix[at * 800 + i] = (level * std.f64.sin(i.to_f64() * 0.26) * std.f64.exp(-i.to_f64() / 400.0)).to_f32() } }
-        let still = Vec.filled<f64>(180, 0.0)
-        let got = Sync.check(film, Motion { level: still.clone(), mean: still, boxes: [[], []] }, Tracks { foley: .Some(mix.clone()), mix, voice: .None, score: .None }, 180, true)
-        assert got.fails == 0
-    }
+    let y = hits([(90, 0.08), (100, 0.8)])
+    for sfx in ["click", "whoosh.short"] { assert two(sfx, 100, y, y)?.fails == 0 }
+    // Both a little off and close together, but each within its two frames
+    let near = hits([(91, 0.5), (94, 0.5)])
+    assert two("click", 94, near, near)?.fails == 0
+}
+
+test "a sound that is missing or late fails with a neighbour close by, too" {
+    // Only the click before it, dying away
+    let before = hits([(86, 0.8)])
+    assert two("whoosh.short", 86, before, before)?.rows[0].status == .Fail
+    // Its crest comes after the next cue
+    let late = [(0.5 * std.f64.sin(i.to_f64() * 0.2) * std.f64.clamp((i.to_f64() / 800.0 - 70.0) / 34.0, 0.0, 1.0) * if i < 104 * 800 { 1.0 } else { 0.0 }).to_f32() for i in 0..144000]
+    assert two("whoosh.short", 94, late, late)?.rows[0].status == .Fail
+    // In the stem but not in the mix, where a drum plays instead and the neighbour is there
+    let mix = hits([(96, 0.8)])
+    let drum = hits([(90, 0.3)], 0.03)
+    for i in 0..mix.len() { mix[i] += drum[i] }
+    assert two("click", 96, hits([(90, 0.1), (96, 0.8)]), mix)?.rows[0].status == .Fail
 }
 
 test "a spoken line whose voice stem is silent fails, whatever else is in the mix" {
