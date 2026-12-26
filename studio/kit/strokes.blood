@@ -1,0 +1,135 @@
+/// Words as single lines, the way a pen would write them: the skeleton of a letter instead of its
+/// outline. Neon tubes, a rail to run something along, lights set in rows, a word that draws itself.
+///
+/// ```blood
+/// let word = strokes("Cuelight", 90.0, 700.0, 300.0)?
+/// for s in word { c.stroke(s.path, ink(AMBER), 24.0, round: true) }       // a monoline word
+/// for p in dotted(word[0], 12) { c.circle(p.x, p.y, 9.0, ink(WHITE)) }    // twelve lights along the first line
+/// ```
+///
+/// Each stroke runs the way a hand would draw it, and comes in writing order.
+namespace kit
+
+/// One line of a letter, without a lift of the pen.
+pub struct Stroke {
+    /// Which letter of the text it belongs to, counted from 0 without the spaces.
+    pub letter: u64
+    pub path: draw.Path
+    /// The dot of an i, a full stop: a place, not a line.
+    pub dot: bool = false
+}
+
+@derive(Copy)
+pub struct Penned {
+    /// Between letters, as a share of `size`. The lines are thin: thick strokes want more.
+    pub gap: f64 = 0.42
+}
+
+/// The lines of `text` with its left end at `x` and its foot at `y`. `size` is the height of a small
+/// x; capitals are 1.45 times that. Latin letters, digits and common marks; any other is an error.
+pub fn strokes(text: str, x: f64, y: f64, size: f64, how: Penned = Penned {}) -> Vec<Stroke> fails { cues.Error } {
+    let out: Vec<Stroke> = []
+    let pen: f64 = 0.0
+    let n: u64 = 0
+    for ch in text.chars() {
+        if ch == ' ' { pen += 0.55; continue }
+        let .Some((wide, lines)) = skeleton(ch) else {
+            let which = ""
+            which.push_char(ch)
+            fail cues.Error { at: "strokes(\"$text\")", message: "there is no single line for \"$which\"; it knows a to z, A to Z, 0 to 9 and . , - + / : ! ? '" }
+        }
+        for d in lines.split("|") {
+            let path = draw.Path.svg(d)
+            let dot = d.ends_with("h.001")
+            out.push(Stroke { letter: n, dot, path: path.moved(draw.Mat.shift(x + pen * size, y).mul(draw.Mat.scale(size, size))) })
+        }
+        pen += wide + how.gap
+        n += 1
+    }
+    out
+}
+
+/// `n` places spaced evenly along a stroke, its two ends included; a closed one has no end to repeat.
+pub fn dotted(s: Stroke, n: u64) -> Vec<draw.Place> {
+    let r = s.path.route()
+    let gaps = if r.is_closed() { n } else { std.num.max(n, 2) - 1 }
+    [r.at(r.length * i.to_f64() / gaps.to_f64()) for i in 0..n]
+}
+
+/// How wide a letter is and its strokes, an x-height tall, its foot at 0 and y growing downwards.
+priv fn skeleton(ch: u32) -> Option<(f64, str)> {
+    .Some(match ch {
+        'a' => (1.0, "M1-.5A.5.5 0 0 0 0-.5A.5.5 0 0 0 1-.5|M1-1V0")
+        'b' => (1.0, "M0-1.5V0|M0-.5A.5.5 0 0 1 1-.5A.5.5 0 0 1 0-.5")
+        'c' => (0.86, "M.854-.854A.5.5 0 1 0 .854-.146")
+        'd' => (1.0, "M1-.5A.5.5 0 0 0 0-.5A.5.5 0 0 0 1-.5|M1-1.5V0")
+        'e' => (1.0, "M0-.5H1A.5.5 0 1 0 .854-.146")
+        'f' => (0.68, "M.68-1.5A.42.42 0 0 0 .26-1.08V0|M0-1H.62")
+        'g' => (1.0, "M1-.5A.5.5 0 0 0 0-.5A.5.5 0 0 0 1-.5|M1-1V0A.5.5 0 0 1 .067.25")
+        'h' => (1.0, "M0-1.5V0|M0-.5A.5.5 0 0 1 1-.5V0")
+        'i' => (0.0, "M0-1V0|M0-1.42h.001")
+        'j' => (0.4, "M.4-1V.1A.4.4 0 0 1 0 .5|M.4-1.42h.001")
+        'k' => (0.82, "M0-1.5V0|M.78-1L0-.38|M.27-.6L.82 0")
+        'l' => (0.0, "M0-1.5V0")
+        'm' => (1.7, "M0-1V0|M0-.575A.425.425 0 0 1 .85-.575V0|M.85-.575A.425.425 0 0 1 1.7-.575V0")
+        'n' => (1.0, "M0-1V0|M0-.5A.5.5 0 0 1 1-.5V0")
+        'o' => (1.0, "M.5-1A.5.5 0 0 0 .5 0A.5.5 0 0 0 .5-1Z")
+        'p' => (1.0, "M0-1V.5|M0-.5A.5.5 0 0 1 1-.5A.5.5 0 0 1 0-.5")
+        'q' => (1.0, "M1-.5A.5.5 0 0 0 0-.5A.5.5 0 0 0 1-.5|M1-1V.5")
+        'r' => (0.6, "M0-1V0|M0-.5A.5.5 0 0 1 .6-.99")
+        's' => (0.73, "M.7-.82C.62-.95.5-1 .37-1C.16-1 .03-.9 .03-.75C.03-.6 .17-.55 .37-.5C.58-.45 .73-.4 .73-.25C.73-.09 .58 0 .37 0C.2 0 .07-.07 0-.2")
+        't' => (0.72, "M.28-1.4V-.38A.38.38 0 0 0 .66 0H.72|M0-1H.7")
+        'u' => (1.0, "M0-1V-.5A.5.5 0 0 0 1-.5|M1-1V0")
+        'v' => (0.9, "M0-1L.45 0L.9-1")
+        'w' => (1.4, "M0-1L.35 0L.7-1L1.05 0L1.4-1")
+        'x' => (0.8, "M0-1L.8 0|M.8-1L0 0")
+        'y' => (0.9, "M0-1L.45 0|M.9-1L.225.5")
+        'z' => (0.82, "M0-1H.8L0 0H.82")
+        'A' => (1.2, "M0 0L.6-1.45L1.2 0|M.2-.48H1")
+        'B' => (0.88, "M0-1.45V0|M0-1.45H.48A.36.36 0 0 1 .48-.73H0|M.48-.73A.365.365 0 0 1 .48 0H0")
+        'C' => (1.24, "M1.238-1.238A.725.725 0 1 0 1.238-.212")
+        'D' => (1.18, "M0-1.45V0|M0-1.45H.45A.725.725 0 0 1 .45 0H0")
+        'E' => (0.85, "M.85-1.45H0V0H.85|M0-.75H.75")
+        'F' => (0.82, "M.82-1.45H0V0|M0-.72H.72")
+        'G' => (1.45, "M1.238-1.238A.725.725 0 1 0 1.45-.725H.85")
+        'H' => (1.05, "M0-1.45V0|M1.05-1.45V0|M0-.73H1.05")
+        'I' => (0.0, "M0-1.45V0")
+        'J' => (0.72, "M.72-1.45V-.36A.36.36 0 0 1 0-.36")
+        'K' => (0.98, "M0-1.45V0|M.94-1.45L0-.6|M.35-.92L.98 0")
+        'L' => (0.8, "M0-1.45V0H.8")
+        'M' => (1.3, "M0 0V-1.45L.65-.5L1.3-1.45V0")
+        'N' => (1.05, "M0 0V-1.45L1.05 0V-1.45")
+        'O' => (1.45, "M.725-1.45A.725.725 0 0 0 .725 0A.725.725 0 0 0 .725-1.45Z")
+        'P' => (0.9, "M0-1.45V0|M0-1.45H.5A.4.4 0 0 1 .5-.65H0")
+        'Q' => (1.45, "M.725-1.45A.725.725 0 0 0 .725 0A.725.725 0 0 0 .725-1.45Z|M.92-.45L1.4.05")
+        'R' => (0.95, "M0-1.45V0|M0-1.45H.5A.4.4 0 0 1 .5-.65H0|M.48-.65L.95 0")
+        'S' => (1.0, "M.95-1.2C.85-1.37 .7-1.45 .5-1.45C.22-1.45 .04-1.3 .04-1.08C.04-.86 .25-.79 .5-.73C.78-.66 1-.58 1-.36C1-.13 .8 0 .5 0C.26 0 .09-.1 0-.28")
+        'T' => (1.1, "M0-1.45H1.1|M.55-1.45V0")
+        'U' => (1.05, "M0-1.45V-.525A.525.525 0 0 0 1.05-.525V-1.45")
+        'V' => (1.2, "M0-1.45L.6 0L1.2-1.45")
+        'W' => (1.8, "M0-1.45L.45 0L.9-1.45L1.35 0L1.8-1.45")
+        'X' => (1.05, "M0-1.45L1.05 0|M1.05-1.45L0 0")
+        'Y' => (1.1, "M0-1.45L.55-.7L1.1-1.45|M.55-.7V0")
+        'Z' => (1.03, "M0-1.45H1L0 0H1.03")
+        '0' => (0.9, "M.45-1.45A.45.725 0 0 0 .45 0A.45.725 0 0 0 .45-1.45Z")
+        '1' => (0.4, "M0-1.15L.4-1.45V0")
+        '2' => (0.88, "M.02-1.04A.42.42 0 1 1 .78-.76L0 0H.88")
+        '3' => (0.84, "M.05-1.2A.38.36 0 1 1 .42-.77A.42.385 0 1 1 .01-.28")
+        '4' => (0.95, "M.7 0V-1.45L0-.4H.95")
+        '5' => (0.92, "M.8-1.45H.16L.08-.8A.47.47 0 1 1 .02-.22")
+        '6' => (0.9, "M.68-1.45L.06-.67A.45.45 0 0 0 .84-.23A.45.45 0 0 0 .06-.67")
+        '7' => (0.9, "M0-1.45H.9L.3 0")
+        '8' => (0.86, "M.43-.78A.335.335 0 0 1 .43-1.45A.335.335 0 0 1 .43-.78Z|M.43-.78A.43.39 0 0 0 .43 0A.43.39 0 0 0 .43-.78Z")
+        '9' => (0.9, "M.22 0L.84-.78A.45.45 0 0 0 .06-1.22A.45.45 0 0 0 .84-.78")
+        '.' => (0.0, "M0 0h.001")
+        ',' => (0.12, "M.12-.05L0 .25")
+        '-' => (0.55, "M0-.55H.55")
+        '+' => (0.8, "M0-.65H.8|M.4-1.05V-.25")
+        '/' => (0.7, "M.7-1.5L0 .15")
+        ':' => (0.0, "M0-.85h.001|M0-.1h.001")
+        '!' => (0.0, "M0-1.45V-.45|M0 0h.001")
+        '?' => (0.8, "M0-1.08A.4.37 0 1 1 .5-.72C.41-.66 .4-.6 .4-.42|M.4 0h.001")
+        '\'' => (0.0, "M0-1.5V-1.15")
+        _ => return .None
+    })
+}

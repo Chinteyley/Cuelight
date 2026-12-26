@@ -1,0 +1,65 @@
+namespace world
+
+priv fn same(a: f64, b: f64, by: f64 = 1e-9) -> bool { std.f64.abs(a - b) <= by }
+priv fn run3() -> Hops { hops([landing(1.0, (0.0, 0.0, 0.0)), landing(1.5, (1.0, 0.2, 0.0)), landing(2.5, (1.0, 0.0, 2.0))]) }
+
+test "a hop touches down exactly where and when it is told to, and a longer one goes higher" {
+    let h = run3()
+    for m in h.marks { let p = h.at(m.at); assert same(p.0, m.to.0) && same(p.1, m.to.1) && same(p.2, m.to.2) }
+    // g t^2 / 8 above the middle of the line between them
+    assert same(h.at(1.25).1, 0.1 + 9.81 * 0.25 / 8.0)
+    assert same(h.at(2.0).1, 0.1 + 9.81 / 8.0)
+    // It falls onto the first and lies on the last
+    assert h.at(0.9).1 > 0.0 && h.at(0.5).1 > h.at(0.9).1
+    assert same(h.at(9.0).1, 0.0) && same(h.at(9.0).2, 2.0)
+}
+
+test "a hop knows the last landing and how hard it was" {
+    let h = run3()
+    assert h.last(0.5) is .None
+    let .Some((i, s)) = h.last(1.75) else { assert false; return }
+    assert i == 1 && same(s, 0.25) && same(h.since(2, 1.75), -0.75)
+    assert h.force(2) > h.force(1)
+}
+
+test "a landed ball is never in the ground or off it, however flat it is" {
+    let h = run3()
+    for t in [1.0f64, 1.005, 1.5, 2.5, 2.51, 2.6, 4.0] {
+        let low = h.place(t, 0.05).point(0.0, -0.05, 0.0)
+        assert same(low.1, h.at(t).1, 1e-6)
+    }
+    assert h.place(1.5, 0.05).point(0.0, 0.05, 0.0).1 - 0.2 < 0.1
+}
+
+test "the camera's path has no bounce, no jump, and arrives" {
+    let h = run3()
+    let last = h.calm(0.0)
+    for i in 1..300 {
+        let p = h.calm(i.to_f64() * 0.01)
+        assert std.f64.hypot(p.0 - last.0, p.2 - last.2) < 0.03 && p.1 <= 0.2
+        last = p
+    }
+    assert same(h.calm(9.0).2, 2.0, 1e-6)
+}
+
+test "a ring starts at the landing, goes out at its speed, and never jumps" {
+    let h = hops([landing(1.0, (0.0, 0.0, 0.0))])
+    let how = Ripple { speed: 2.0, wave: 0.2 }
+    assert h.ripple(0.3, 0.0, 0.99, how) == 0.0
+    assert h.ripple(1.0, 0.0, 1.2, how) == 0.0
+    assert h.ripple(0.4, 0.0, 1.2, how) > 0.0
+    let last = 0.0
+    for i in 0..2000 { let y = h.ripple(0.5, 0.0, 1.0 + i.to_f64() * 0.001, how); assert std.f64.abs(y - last) < 0.002; last = y }
+}
+
+test "two landings on one second are one: the ball lands on the first, as hard as it fell" {
+    let h = hops([landing(0.5, (0.0, 0.0, 0.0)), landing(1.0, (1.0, 0.0, 0.0)), landing(1.0, (2.0, 0.0, 0.0)), landing(1.5, (3.0, 0.0, 0.0))])
+    let one = hops([landing(0.5, (0.0, 0.0, 0.0)), landing(1.0, (1.0, 0.0, 0.0)), landing(1.5, (3.0, 0.0, 0.0))])
+    for i in 0..200u64 {
+        let t = i.to_f64() / 100.0
+        assert h.at(t) == one.at(t) && h.ripple(1.2, 0.0, t) == one.ripple(1.2, 0.0, t)
+        assert h.place(t, 0.05).point(0.0, 0.05, 0.0) == one.place(t, 0.05).point(0.0, 0.05, 0.0)
+    }
+    let .Some((i, _)) = h.last(1.01) else { assert false; return }
+    assert i == 1 && h.force(2) == h.force(1) && same(h.since(2, 1.2), 0.2)
+}

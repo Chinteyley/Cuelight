@@ -350,3 +350,41 @@ test "copy that has risen is whole, also where lines are set close" {
         assert seen[0].any({ x => x > 250.0 })
     }
 }
+
+test "a word in single lines keeps writing order, stands on its foot and is as wide as its letters" {
+    let word = try { strokes("hi l", 100.0, 500.0, 200.0)? } catch { _ => [] }
+    // h has two lines, i a stem and a dot, l one
+    assert [s.letter for s in word] == [0, 0, 1, 1, 2]
+    assert [s.dot for s in word] == [false, false, false, true, false]
+    let h = word[0].path.bounds()
+    assert near(h.x, 100.0) && near(h.y, 200.0) && near(h.bottom(), 500.0)
+    // h is 1 wide, then 0.42 of air; a space is 0.55 more
+    assert near(word[2].path.bounds().x, 100.0 + 1.42 * 200.0)
+    assert near(word[4].path.bounds().x, 100.0 + (1.42 + 0.42 + 0.55) * 200.0)
+}
+
+test "every letter it says it knows has lines that stay inside its width" {
+    for ch in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,-+/:!?'".chars() {
+        let one = ""
+        one.push_char(ch)
+        let lines = try { strokes(one, 0.0, 0.0, 1.0)? } catch { _ => [] }
+        assert !lines.is_empty()
+        let .Some((wide, _)) = skeleton(ch) else { assert false; continue }
+        for s in lines {
+            let b = s.path.bounds()
+            assert b.x > -0.03 && b.right() < wide + 0.03
+            assert b.y >= -1.51 && b.bottom() <= 0.51
+        }
+    }
+    let said = try { let _ = strokes("né", 0.0, 0.0, 1.0)?; "" } catch { e => e.message }
+    assert said.contains("\"é\"")
+}
+
+test "places along a line are evenly spaced and include both ends, and a ring has none twice" {
+    let l = try { strokes("l", 0.0, 0.0, 100.0)? } catch { _ => [] }
+    let p = dotted(l[0], 4)
+    assert p.len() == 4 && near(p[0].y, -150.0) && near(p[1].y, -100.0) && near(p[3].y, 0.0)
+    let o = try { strokes("o", 0.0, 0.0, 100.0)? } catch { _ => [] }
+    let q = dotted(o[0], 4)
+    assert near(q[0].y, -100.0, 0.1) && near(q[2].y, 0.0, 0.1) && near(q[1].x, 0.0, 0.1) && near(q[3].x, 100.0, 0.1)
+}

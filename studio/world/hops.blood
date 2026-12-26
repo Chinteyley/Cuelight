@@ -1,0 +1,156 @@
+/// A ball that lands on every beat. Say where it lands and when; the way there follows from gravity,
+/// so a long wait is a high leap and a quick run stays low, and nothing has to be drawn by hand.
+///
+/// ```blood
+/// // Once, in the film's setup: one landing for each note of the tune
+/// let run = hops([landing(cue.t(note), (x, 0.05, z)) for ...])
+/// // Then on every frame
+/// q.add(ball(0.04), steel(), run.place(t, 0.04))
+/// let struck = run.since(i, t)                                  // for what it landed on: light it, let it ring
+/// q.crowd(pill(0.01, 0.05), rubber(), n) { i => One { place: at(x(i), run.ripple(x(i), z(i), t), z(i)) } }
+/// let (x, _, z) = run.calm(t)                                   // for the camera to follow without bouncing
+/// ```
+namespace world
+
+/// Where something touches down, in metres, and when, in seconds.
+@derive(Copy)
+pub struct Landing { pub at: f64, pub to: (f64, f64, f64) }
+pub fn landing(at: f64, to: (f64, f64, f64)) -> Landing { Landing { at, to } }
+
+@derive(Copy)
+pub struct Hopping {
+    /// How strong gravity is: 1 is the real thing. More makes the quick hops easier to see, less
+    /// keeps the long ones low.
+    pub gravity: f64 = 1.0
+}
+
+pub struct Hops { marks: Vec<Landing>, g: f64 }
+
+/// In the order they happen. Before the first it falls onto it, and after the last it stays there. Of
+/// several on the same second, such as a chord, it lands on the first.
+pub fn hops(move marks: Vec<Landing>, how: Hopping = Hopping {}) -> Hops {
+    marks.sort_by_key({ m => m.at })
+    for i in 1..std.num.max(marks.len(), 1) { if marks[i].at == marks[i - 1].at { marks[i].to = marks[i - 1].to } }
+    Hops { marks: move marks, g: 9.81 * how.gravity }
+}
+
+/// How many landings came before `t`.
+priv fn Hops.count(h: Hops, t: f64) -> u64 {
+    let (lo, hi) = (0u64, h.marks.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if h.marks[mid].at <= t { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// Where its foot is.
+pub fn Hops.at(h: Hops, t: f64) -> (f64, f64, f64) {
+    let n = h.marks.len()
+    if n == 0 { return (0.0, 0.0, 0.0) }
+    let i = h.count(t)
+    if i == n { return h.marks[n - 1].to }
+    let b = h.marks[i]
+    if i == 0 { let s = b.at - t; return (b.to.0, b.to.1 + 0.5 * h.g * s * s, b.to.2) }
+    let a = h.marks[i - 1]
+    let (s, all) = (t - a.at, b.at - a.at)
+    let k = s / all
+    (a.to.0 + (b.to.0 - a.to.0) * k, a.to.1 + (b.to.1 - a.to.1) * k + 0.5 * h.g * s * (all - s), a.to.2 + (b.to.2 - a.to.2) * k)
+}
+
+/// The latest landing: which one and how long ago. Of several on one second, the one it lands on.
+pub fn Hops.last(h: Hops, t: f64) -> Option<(u64, f64)> {
+    let i = h.count(t)
+    if i == 0 { return .None }
+    let k = i - 1
+    while k > 0 && h.marks[k - 1].at == h.marks[k].at { k -= 1 }
+    .Some((k, t - h.marks[k].at))
+}
+
+/// Seconds since landing `i`; below 0 before it.
+pub fn Hops.since(h: Hops, i: u64, t: f64) -> f64 { t - h.marks[i].at }
+
+/// How fast it hits, in metres a second: the longer it was in the air, the harder.
+pub fn Hops.force(h: Hops, i: u64) -> f64 {
+    let k = i
+    while k > 0 && h.marks[k - 1].at == h.marks[i].at { k -= 1 }
+    if k == 0 { return h.g * 0.25 }
+    h.g * 0.5 * (h.marks[i].at - h.marks[k - 1].at)
+}
+
+/// Puts a ball of radius `r` there, a little flat as it lands and a little long in flight.
+pub fn Hops.place(h: Hops, t: f64, r: f64, soft: f64 = 1.0) -> Place {
+    let p = h.at(t)
+    let (a, b) = (h.at(t - 0.002), h.at(t + 0.002))
+    let speed = std.f64.hypot(b.1 - a.1, std.f64.hypot(b.0 - a.0, b.2 - a.2)) / 0.004
+    // Flat for some 50 ms round the landing, and no further off the ground for it
+    let near = match h.last(t) { .Some((i, s)) => std.f64.exp(-s / 0.028) * std.f64.min(h.force(i) / 4.0, 1.0), .None => 0.0 }
+    let flat = 0.30 * soft * near
+    let long = 0.10 * soft * std.f64.min(speed / 6.0, 1.0) * (1.0 - near)
+    let up = 1.0 - flat + long
+    let wide = 1.0 / std.f64.sqrt(up)
+    at(p.0, p.1 + r * up, p.2).stretch(wide, up, wide)
+}
+
+/// Where it is along the ground, smoothed over some `over` seconds either side: for a camera, which
+/// should follow the run and not the bounce. The height is that of the landings.
+pub fn Hops.calm(h: Hops, t: f64, over: f64 = 0.6) -> (f64, f64, f64) {
+    let n = h.marks.len()
+    if n == 0 { return (0.0, 0.0, 0.0) }
+    let sum: (f64, f64, f64) = (0.0, 0.0, 0.0)
+    let all: f64 = 0.0
+    for k in 0..33 {
+        let u = (k.to_f64() - 16.0) / 16.0
+        let w = (1.0 - u * u) * (1.0 - u * u)
+        let s = std.f64.clamp(t + u * over, h.marks[0].at, h.marks[n - 1].at)
+        let i = std.num.max(h.count(s), 1)
+        let a = h.marks[i - 1]
+        let b = h.marks[std.num.min(i, n - 1)]
+        let m = if b.at > a.at { (s - a.at) / (b.at - a.at) } else { 0.0 }
+        sum = (sum.0 + w * (a.to.0 + (b.to.0 - a.to.0) * m), sum.1 + w * (a.to.1 + (b.to.1 - a.to.1) * m), sum.2 + w * (a.to.2 + (b.to.2 - a.to.2) * m))
+        all += w
+    }
+    (sum.0 / all, sum.1 / all, sum.2 / all)
+}
+
+@derive(Copy)
+pub struct Ripple {
+    /// How high the first ring of a landing at 4 metres a second stands.
+    pub high: f64 = 0.03
+    /// Metres a second.
+    pub speed: f64 = 1.6
+    /// From crest to crest.
+    pub wave: f64 = 0.28
+    /// How far a ring gets before most of it is gone.
+    pub reach: f64 = 0.8
+}
+
+/// How far the ground beside the run is pushed up at (`x`, `z`) by the rings going out from every
+/// landing, like rain on water.
+pub fn Hops.ripple(h: Hops, x: f64, z: f64, t: f64, how: Ripple = Ripple {}) -> f64 {
+    let sum: f64 = 0.0
+    let i = h.count(t)
+    // Later ones are older; past four reaches nothing is left to see
+    let oldest = 4.0 * how.reach / how.speed
+    while i > 0 {
+        i -= 1
+        let m = h.marks[i]
+        let s = t - m.at
+        if s > oldest { break }
+        if i > 0 && h.marks[i - 1].at == m.at { continue }
+        let far = std.f64.hypot(x - m.to.0, z - m.to.2)
+        sum += ring_wave(far, s, how) * std.f64.min(h.force(i) / 4.0, 2.0)
+    }
+    sum
+}
+
+/// One ring `s` seconds after its middle was struck: a crest at the front with a few smaller ones behind.
+pub fn ring_wave(far: f64, s: f64, how: Ripple = Ripple {}) -> f64 {
+    if s <= 0.0 { return 0.0 }
+    let behind = how.speed * s - far
+    if behind < -how.wave * 0.5 || behind > how.wave * 4.0 { return 0.0 }
+    // It rises over half a wave ahead of the front, so nothing jumps
+    let front = kit.ease((behind + how.wave * 0.5) / (how.wave * 0.5))
+    let tail = 1.0 - kit.ease(behind / (how.wave * 4.0))
+    how.high * front * tail * std.f64.cos(behind / how.wave * std.f64.TAU) * std.f64.exp(-far / how.reach)
+}
