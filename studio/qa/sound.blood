@@ -180,6 +180,20 @@ priv fn frame_rms(y: [f32], per_frame: u64, frames: u64) -> Vec<f64> {
     out
 }
 
+/// How many times a second [[loudness]] is measured.
+const GRAINS: u64 = 200
+/// How loud `sec` seconds are, every two hundredth of one by itself, for [[Loop]]. Silence once the signal ends.
+pub fn loudness(y: [f32], rate: u64, sec: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..std.f64.round(sec * GRAINS.to_f64()).to_u64() {
+        let (from, to) = (std.num.min(i * rate / GRAINS, y.len()), std.num.min((i + 1) * rate / GRAINS, y.len()))
+        let e = 0.0
+        for j in from..to { let v = y[j].to_f64(); e += v * v }
+        out.push(if to > from { std.f64.sqrt(e / (to - from).to_f64()) } else { 0.0 })
+    }
+    out
+}
+
 /// Loudness and attack strength on every film frame.
 pub fn Envelopes.of(y: [f32], rate: u64, fps: u64, frames: u64) -> Envelopes requires fps > 0 && rate >= fps {
     let hop = rate / fps

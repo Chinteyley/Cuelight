@@ -1,0 +1,137 @@
+/// A mess that is a word from one spot only. Hundreds of things hang in the air, near and far; the camera
+/// comes round, and for a moment they line up.
+///
+/// ```blood
+/// let spot = Camera { at: (0.0, 0.9, 4.0), to: (0.0, 0.9, 0.0), lens: 70.0 }
+/// let word = letters("HERE", face).tall(0.4)                                  // a logo does as well
+/// let seen = sight(spot, [(x, 0.9 + y, 0.0) for (x, y) in word.dots(0.03)])   // where each one seems to be
+/// let k = 1.0 - kit.dolly(t, 2.4)
+/// let s = Scene.new(spot.round(55.0 * k, 24.0 * k))
+/// s.crowd(ball(0.014), plastic(), seen.len()) { i => One { place: seen.place(i, t) } }
+/// ```
+///
+/// It reads within half a degree of the spot and is a cloud at eight. So come from far, at an angle to
+/// the rows, hold 1.5 to 3 seconds, and while it holds only zoom. Give it open air: shadows on a wall and a
+/// lens with an f-stop give it away.
+namespace world
+
+/// Brings what is put there nearer (below 1) or takes it away (above), sized to match, so that from this
+/// camera's place nothing has changed. Everything else sees it move.
+///
+/// ```blood
+/// s.add(ball(0.02), clay, spot.slid(1.6).then(at(0.1, 0.9, 0.0)))
+/// ```
+pub fn Camera.slid(c: Camera, by: f64) -> Place { at(c.at.0 * (1.0 - by), c.at.1 * (1.0 - by), c.at.2 * (1.0 - by)).size(by) }
+
+/// The same camera, so many degrees to the right round what it looks at, and up. From straight above, going round
+/// turns the picture.
+pub fn Camera.round(c: Camera, turn: f64, above: f64 = 0.0) -> Camera {
+    if turn == 0.0 && above == 0.0 { return c }
+    let back = p_sub(c.at, c.to)
+    let far = p_len(back)
+    if far <= 0.0 { return c }
+    // Not by its sine, which says next to nothing near the pole
+    let was = std.f64.atan2(back.1, std.f64.hypot(back.0, back.2))
+    // Past the pole the picture would turn over, so it stops short of it, unless it stands there already
+    let e = std.f64.clamp(was + above * std.f64.PI / 180.0, std.f64.min(was, -1.553), std.f64.max(was, 1.553))
+    let upright = plumb(p3(c.at).sub(p3(c.to)).normalize_or_zero())
+    if upright && std.f64.cos(e) < 0.0001 { return Camera { roll: c.roll + (if e > 0.0 { turn } else { -turn }), ..c } }
+    let a = (if upright { 0.0 } else { std.f64.atan2(back.0, back.2) }) + turn * std.f64.PI / 180.0
+    Camera { at: (c.to.0 + far * std.f64.sin(a) * std.f64.cos(e), c.to.1 + far * std.f64.sin(e), c.to.2 + far * std.f64.cos(a) * std.f64.cos(e)), ..c }
+}
+
+/// How far a [[sight]] is scattered.
+@derive(Copy)
+pub struct Scatter {
+    /// The nearest and the farthest, 1 being where the word seems to stand.
+    pub near: f64 = 0.55
+    pub far: f64 = 1.7
+    pub seed: u32 = 1
+}
+
+/// Things that make a picture from one spot. See [[sight]].
+pub struct Sight { spot: Camera, marks: Vec<(f64, f64, f64)>, by: Vec<f64> }
+
+/// `marks` is where each piece seems to be from `spot`, in metres. Do this once, in the film's setup.
+pub fn sight(spot: Camera, move marks: Vec<(f64, f64, f64)>, how: Scatter = Scatter {}) -> Sight {
+    let (lo, hi) = (std.f64.ln(how.near), std.f64.ln(how.far))
+    // Neighbours never get the same distance: the golden ratio spreads them, chance hides it
+    let by = [std.f64.exp(mix(lo, hi, std.f64.fract(i.to_f64() * 0.61803398875 + 0.35 * kit.dice(how.seed, i)))) for i in 0..marks.len()]
+    Sight { spot, marks: move marks, by: move by }
+}
+
+pub fn Sight.len(s: Sight) -> u64 { s.marks.len() }
+
+/// How far away piece `i` is, 1 being where the word seems to stand: to tint it, or to let it go in turn.
+pub fn Sight.depth(s: Sight, i: u64) -> f64 { s.by[i] }
+
+/// Where piece `i` hangs. Given a clock it floats to and fro along its own line of sight, by the share
+/// `float`: alive from everywhere, and still in place from the spot.
+pub fn Sight.place(s: Sight, i: u64, t: f64 = 0.0, float: f64 = 0.03) -> Place {
+    let p = s.marks[i]
+    let own = kit.dice(91, i)
+    s.spot.slid(s.by[i] * (1.0 + float * std.f64.sin((t * (0.12 + 0.1 * own) + own) * std.f64.TAU))).then(at(p.0, p.1, p.2))
+}
+
+/// Fills the outline with dots about `step` apart, a row along every edge first, so letters stay sharp with
+/// few of them. A stroke needs to be two steps wide.
+pub fn Outline.dots(o: Outline, step: f64) -> Vec<(f64, f64)> {
+    let b = o.bounds()
+    if b.2 <= b.0 || step <= 0.0 { return [] }
+    let put_ = Dots { step, x: b.0, y: b.1, n: ((b.2 - b.0) / step).to_u64() + 3, cells: [], all: [] }
+    for _i in 0..put_.n * (((b.3 - b.1) / step).to_u64() + 3) { put_.cells.push([]) }
+    for l in o.loops {
+        let long = 0.0
+        for i in 0..l.len() { long += gap_to(l[i], l[(i + 1) % l.len()]) }
+        // A whole number of them goes round
+        let apart = long / std.f64.max(std.f64.round(long / step), 1.0)
+        let next = apart * 0.5
+        for i in 0..l.len() {
+            let (p, q) = (l[i], l[(i + 1) % l.len()])
+            let d = gap_to(p, q)
+            while next < d {
+                let k = next / d
+                let (nx, ny) = ((p.1 - q.1) / d * step * 0.5, (q.0 - p.0) / d * step * 0.5)
+                for side in [1.0f64, -1.0] { put_.take(o, (p.0 + (q.0 - p.0) * k + nx * side, p.1 + (q.1 - p.1) * k + ny * side), 0.86) }
+                next += apart
+            }
+            next -= d
+        }
+    }
+    let fine = step / 4.0
+    for j in 0..((b.3 - b.1) / fine).to_u64() + 1 { for i in 0..((b.2 - b.0) / fine).to_u64() + 1 { put_.take(o, (b.0 + i.to_f64() * fine, b.1 + j.to_f64() * fine), 0.96) } }
+    move put_.all
+}
+
+/// Dots laid so far, sorted into squares one step wide so that neighbours are quick to find.
+struct Dots { step: f64, x: f64, y: f64, n: u64, cells: Vec<Vec<(f64, f64)>>, all: Vec<(f64, f64)> }
+
+/// Lays a dot if it is on the shape, not over its edge, and `clear` steps from every other.
+priv fn Dots.take(mut d: Dots, o: Outline, p: (f64, f64), clear: f64) {
+    if p.0 < d.x || p.1 < d.y { return }
+    let (cx, cy) = (((p.0 - d.x) / d.step).to_u64(), ((p.1 - d.y) / d.step).to_u64())
+    for y in (if cy == 0 { 0u64 } else { cy - 1 })..=cy + 1 { for x in (if cx == 0 { 0u64 } else { cx - 1 })..=cx + 1 {
+        let i = y * d.n + x
+        if i >= d.cells.len() { continue }
+        for q in d.cells[i] { if gap_to(p, q) < clear * d.step { return } }
+    } }
+    if !o.holds(p, d.step * 0.45) { return }
+    let i = cy * d.n + cx
+    if i < d.cells.len() { d.cells[i].push(p); d.all.push(p) }
+}
+
+/// Whether a point is on the sheet and at least `room` from its edge.
+fn Outline.holds(o: Outline, p: (f64, f64), room: f64) -> bool {
+    let inside = false
+    for l in o.loops {
+        for i in 0..l.len() {
+            let (a, b) = (l[i], l[(i + 1) % l.len()])
+            if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) { inside = !inside }
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+            let k = std.f64.clamp(((p.0 - a.0) * dx + (p.1 - a.1) * dy) / std.f64.max(dx * dx + dy * dy, 1e-18), 0.0, 1.0)
+            if gap_to(p, (a.0 + dx * k, a.1 + dy * k)) < room { return false }
+        }
+    }
+    inside
+}
+priv fn gap_to(a: (f64, f64), b: (f64, f64)) -> f64 { std.f64.hypot(a.0 - b.0, a.1 - b.1) }

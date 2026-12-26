@@ -68,11 +68,12 @@ priv fn mix(t: Take, kick: [f32], film: Film, pal: Palette, pool: [f32]) -> Vec<
         out.push((score_r * g + r + ar).to_f32())
     }
     let drive = pal.drive
+    // A 0.22 s fade so the tail never clicks. A film that loops only gets the 3 ms the master fades in by
+    let ending: u64 = if film.loops { 144 } else { 10560 }
     std.tasks.par_for_chunks_mut(mut out, TILE * 2) { tile, mut chunk =>
         for i in 0..chunk.len {
             let at = tile * TILE + i / 2
-            // A 0.22 s fade so the tail never clicks
-            let tail = if at + 10560 > n { (n - at).to_f64() / 10560.0 } else { 1.0 }
+            let tail = if at + ending > n { (n - at).to_f64() / ending.to_f64() } else { 1.0 }
             chunk[i] = ((if drive > 0.0 { soft(chunk[i].to_f64() * drive) } else { chunk[i].to_f64() }) * tail).to_f32()
         }
     }

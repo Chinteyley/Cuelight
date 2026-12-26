@@ -1,0 +1,115 @@
+namespace world
+
+priv fn three(round: bool) -> Dive fails { cues.Error } {
+    dive([
+        Door { at: (0.4, 0.6, -5.0), size: 0.16, yaw: 4.0, opening: arch(1.6, 2.6) }
+        Door { at: (0.1, 0.3, -6.0), size: 0.12, yaw: -7.0, opening: arch(1.6, 2.6) }
+        Door { at: (-0.6, 0.0, -5.5), size: 0.2, yaw: 3.0, opening: arch(1.6, 2.6) }
+    ], round: round, from: (0.3, 0.5, 6.0))?
+}
+
+test "a door is in the same place in the picture seen from either side of it, all the way there" {
+    let d = three(true)?
+    for i in 0..3u64 { for n in 0..40u64 {
+        let .Some((there, _, _)) = d.crossing(i) else { assert false; return }
+        let k = there - 0.02 - n.to_f64() * 0.02
+        let (a, b) = (d.camera(i, k), d.camera(i + 1, k))
+        for q in [(-0.8f64, 0.0f64), (0.8, 0.0), (0.0, 2.6)] {
+            let p = d.doors[i].place().point(q.0, q.1, 0.0)
+            let (u, v) = (a.project(p, 1080.0, 1350.0), b.project((q.0, q.1, 0.0), 1080.0, 1350.0))
+            if v.2 > 0.05 { assert std.f64.hypot(u.0 - v.0, u.1 - v.1) < 0.1 }
+        }
+    } }
+}
+
+test "going round, the last picture is the first" {
+    let d = three(true)?
+    assert p_len(p_sub(d.camera(3, 1.0).at, d.camera(0, 0.0).at)) < 1e-6 && p_len(p_sub(d.aims[3], d.aims[0])) < 1e-9
+    // Its doors come up again as they did
+    let (a, b) = (d.hole(0, 0.05, 1080.0, 1350.0), d.hole(3, 1.05, 1080.0, 1350.0))
+    assert a.len() == b.len() && std.f64.abs(a[0][0].0 - b[0][0].0) < 0.01 && std.f64.abs(a[0][0].1 - b[0][0].1) < 0.01
+}
+
+test "it goes through every opening, and says which one it would miss" {
+    assert three(true)?.misses() is .None && three(false)?.misses() is .None
+    let wide = dive([Door { at: (0.0, 0.5, -5.0), size: 0.1, opening: arch(0.3, 0.5) }], from: (3.0, 2.0, 6.0))?
+    assert wide.misses() == .Some(0)
+    // One further on that stands before the one it came by
+    let back = dive([Door { at: (0.0, 0.5, -5.0) }, Door { at: (0.0, 0.5, 0.2) }])?
+    assert back.misses() == .Some(1)
+}
+
+test "the hole opens until it is the whole frame, and by then the camera is not yet through" {
+    let d = three(false)?
+    let .Some((there, _, _)) = d.crossing(0) else { assert false; return }
+    let was = 0.0
+    for n in 0..200u64 {
+        let k = there * n.to_f64() / 200.0
+        let now = spread(d.hole(0, k, 1080.0, 1350.0), 1080.0, 1350.0)
+        assert now >= was - 1e-6
+        was = now
+    }
+    assert fills(d.hole(0, there * 0.999, 1080.0, 1350.0), 1080.0, 1350.0) && !fills(d.hole(0, 0.0, 1080.0, 1350.0), 1080.0, 1350.0)
+}
+
+test "a hole with a notch hanging into the picture doesn't fill it, whatever its corners say" {
+    let notched: Vec<(f64, f64)> = [(-1.0, 0.0), (1.0, 0.0), (1.0, 2.4), (0.1, 2.4), (0.1, 1.35), (-0.1, 1.35), (-0.1, 2.4), (-1.0, 2.4)]
+    // One metre across fills the frame's width, and it looks at the notch's end or well below it
+    for (y, all) in [(1.3f64, false), (0.65, true)] {
+        let hole: Vec<Vec<(f64, f64)>> = [[(540.0 + p.0 * 1080.0, 675.0 - (p.1 - y) * 1080.0) for p in notched]]
+        assert fills(hole, 1080.0, 1350.0) == all
+    }
+}
+
+priv fn refused(move doors: Vec<Door>, round: bool) -> str { try { dive(move doors, round: round)?; "" } catch { cues.Error { at: at_, message } => "$at_: $message" } }
+
+test "by the end it is through the last door, and a dive that can't be says why" {
+    let d = dive([Door { at: (0.0, 0.5, -5.0) }])?
+    let .Some((there, _, _)) = d.crossing(0) else { assert false; return }
+    assert there < 1.0 && d.camera(1, 1.0).at.2 < 0.0 && d.misses() is .None
+    let near_ = refused([Door { at: (0.0, 0.7, -3.0) }], true)
+    assert near_.starts_with("dive.doors[0]: the camera never gets there: at the end it is still 2.67 m in front of it")
+    // On the sill to the last bit is there, a hair in front of it isn't
+    assert dive([Door { at: (0.0, 0.7, -5.4) }], round: true)?.misses() is .None
+    assert refused([Door { at: (0.0, 0.7, -5.399) }], true).contains("still 0.01 m in front")
+    assert refused([], true).starts_with("dive: it has no doors") && refused([Door { at: (0.0, 0.5, -9.0), size: 1.0 }], true).contains("between 0 and 1")
+}
+
+test "every world in a world that shows at the start of a loop shows at its end" {
+    let d = dive([Door { at: (0.0, 0.7, -5.0), size: 0.2, opening: arch(3.0, 4.4) }], round: true)?
+    let n: u64 = 0
+    while spread(d.hole(n, 0.0, 1080.0, 1350.0), 1080.0, 1350.0) >= 1.5 {
+        assert n + 1 < d.doors.len()
+        assert std.f64.abs(spread(d.hole(n, 0.0, 1080.0, 1350.0), 1080.0, 1350.0) - spread(d.hole(n + 1, 1.0, 1080.0, 1350.0), 1080.0, 1350.0)) < 0.01
+        n += 1
+    }
+    assert n >= 2
+}
+
+test "what is cut out of a door hides what is behind it, and two dives in one frame are two pictures" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let path = "/tmp/studio-world-test-${std.sys.Clock.now()}.png"
+        let f = draw.Format { w: 64, h: 64, fps: 30, frames: 1 }
+        // Seen square on: half as wide as the frame, with a shut panel in the middle
+        let d = dive([Door { at: (0.0, -1.0, -4.0), size: 0.5, opening: plate(4.0, 4.0).cut(plate(2.0, 1.0)).shift(0.0, 2.0) }], from: (0.0, 0.0, 8.0), to: (0.0, 2.0, -9.0))?
+        f.still(0, path) { t, mut c =>
+            for side in 0..2u64 {
+                c.group { mut c =>
+                    if side == 1 { c.clip(draw.rect(32.0, 0.0, 32.0, 64.0)) }
+                    d.paint("dive$side", mut c, t, { _ => 0.0 }) { i, camera, _ =>
+                        let s = Scene.new(camera)
+                        s.behind = .Flat { color: if (i == 0) == (side == 0) { draw.hex(0xFF0000) } else { draw.hex(0x0000FF) } }
+                        s
+                    }
+                }
+            }
+        }?
+        let got = image.decode(std.sys.Fs.read(path)?.view_of(), image.Caps {})?
+        std.sys.Fs.remove(path)?
+        let bands = got.pixels.len() / (64 * 64)
+        for q in [(4u64, 4u64, true), (28, 22, false), (28, 32, true), (60, 4, false), (36, 22, true), (36, 32, false)] {
+            let k = (q.1 * 64 + q.0) * bands
+            assert (got.pixels[k] > got.pixels[k + 2]) == q.2
+        }
+    }
+}
