@@ -112,7 +112,8 @@ priv fn build_sim(home: str, s: Sim, program: str) needs { std.sys.Fs, std.sys.E
     let there = "$home/src/examples/flagship/${s.name}.blood"
     std.sys.Fs.make_dir_all(cache())?
     std.sys.Fs.with_lock("${cache()}/bloodshot.lock", .Exclusive) { =>
-        if std.sys.Fs.exists(there)? { fail Stop { why: "Bloodshot has a film called ${s.name} itself: call the shot something else" } }
+        // One of ours may still be there from a run that was stopped
+        if std.sys.Fs.exists(there)? && read_text(there)? != s.source { fail Stop { why: "Bloodshot has a film called ${s.name} itself: call the shot something else" } }
         std.sys.write_text(there, s.source)?
         let built = quiet("$home/scripts/bloodshot", ["build", s.name.clone()])
         delete(there)
