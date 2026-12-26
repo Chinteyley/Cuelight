@@ -1212,6 +1212,7 @@ static void add_samples(uint2 px, constant World &w, texture2d_array<float, acce
     float seen = 0;
     uint full = 0; // which of these, 32 at most, take more than a look
     for (uint n = 0; n < w.f.seed.z; n++) {
+        if (!(w.f.place.w >> round_of(w.f.seed.y + n) & 1)) continue; // another time, or never
         float before = looks(z.albedo, z.gloss, z.clean, z.normal);
         if (gathers(w.f, w.f.seed.y + n) || path<true>(w, px, w.f.seed.y + n, z)) full |= 1u << n;
         else seen += sq(looks(z.albedo, z.gloss, z.clean, z.normal) - before);
@@ -1226,7 +1227,7 @@ static void add_samples(uint2 px, constant World &w, texture2d_array<float, acce
         square += z.heft * float2(sq(luma(z.diff.rgb - d0)), sq(luma(z.spec.rgb - s0)));
     }
     z.diff.a = square.x; z.spec.a = square.y; z.albedo.a = seen;
-    bool start = w.f.seed.y == 0;
+    bool start = w.f.place.w & ROUND_START;
     float4 all_[8] = {z.diff, z.spec, z.clean, z.albedo, z.gloss, z.normal, z.lit_albedo, z.lit_gloss};
     for (uint k = 0; k < 8; k++) sums.write(start ? all_[k] : all_[k] + sums.read(px, k), px, k);
     if (FOG) fog.write(start ? z.fog : z.fog + fog.read(px), px);

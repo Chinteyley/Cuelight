@@ -23,7 +23,7 @@ kernel void doubt(uint2 px [[thread_position_in_grid]], constant More &m [[buffe
     out.write(float4(100 * x * x, y, 0, 0), px);
 }
 
-// Lists the pixels to go back to, by how many more they need: list `k` gets `first * (2^(k+1) - 1)` more.
+// Lists the pixels to go back to, by how many more they need: the first list gets as many again, the second three times as many.
 kernel void ask_more(uint2 px [[thread_position_in_grid]], constant More &m [[buffer(0)]],
                      device atomic_uint *counts [[buffer(2)]], device uint *lists [[buffer(3)]],
                      texture2d<float> in [[texture(0)]], texture2d<float, access::write> had [[texture(1)]]) {
