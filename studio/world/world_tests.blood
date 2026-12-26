@@ -509,6 +509,21 @@ test "fog looks the same through a pane that bends nothing" {
     }
 }
 
+test "clouds dim what is behind them as much seen straight as through a pane" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let pane = Material { ior: 1.0, thin: true, rough: 0.0, ..glass() }
+        let seen = [columns(64) { =>
+            let s = Scene.new(Camera { at: (0.0, 0.0, 1.0), to: (0.0, 0.0, 0.0) }, Sky { level: 0.0 })
+            s.add(poster(2.0, 2.0), light(1.0))
+            s.fog = .Some(Fog { color: draw.BLACK, reach: 1.5, density: 2.0, clouds: 1.0, size: 0.3 })
+            if on { s.add(poster(2.0, 2.0), pane.clone(), at(0.0, 0.0, 0.99)) }
+            s
+        }? for on in [false, true]]
+        assert mean(seen[0]) > 20.0 && mean(seen[0]) < 220.0
+        for i in 0u64..64 { assert std.f64.abs(seen[0][i] - seen[1][i]) < 8.0 }
+    }
+}
+
 test "a glowing thing throws a shadow on the shadow floor" {
     provide { std.sys.Host, draw.Live, Live } {
         let seen = pixels("glow-shadow") { t, mut c =>
