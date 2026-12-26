@@ -1,0 +1,28 @@
+namespace studio.cli
+
+test "a shot's clip is kept until something it is made from changes" {
+    provide { std.sys.Host } {
+        let dir = private_dir()?
+        defer { delete_tree(dir) }
+        std.sys.write_text("$dir/cues.json", "{\"fps\": 30}")?
+        assert sims_of(dir)?.is_empty()
+        std.sys.Fs.make_dir_all("$dir/bloodshot")?
+        std.sys.write_text("$dir/bloodshot/smoke.blood", "namespace bloodshot.smoke\n")?
+        let first = sims_of(dir)?
+        assert first.len() == 1 && first[0].name == "smoke" && first[0].full != first[0].draft
+        std.sys.write_text("$dir/note.txt", "elsewhere")?
+        assert sims_of(dir)?[0].full == first[0].full
+        std.sys.write_text("$dir/bloodshot/smoke.blood", "namespace bloodshot.smoke\n// thicker\n")?
+        let second = sims_of(dir)?[0].full.clone()
+        assert second != first[0].full
+        std.sys.write_text("$dir/bloodshot/wind.json", "{}")?
+        assert sims_of(dir)?[0].full != second
+    }
+}
+
+test "without Bloodshot the film says what to run" {
+    provide { std.sys.Host } {
+        let why = try { let _ = bloodshot_at("/nowhere/bloodshot", "bloodshot/smoke.blood")?; "" } catch { Stop { why, .. } => why, e => fail e }
+        assert why.contains("git clone https://github.com/anomalyco/bloodshot /nowhere/bloodshot") && why.contains(COMMIT)
+    }
+}

@@ -241,7 +241,7 @@ fn native_model(path: str) -> Model needs { Native } {
             if bin.is_empty() { bin = native_read(path, start, 1 << 40) }
             let m = mesh_of(g, prim, bin)
             if m.tris.is_empty() { continue }
-            let _ = Native.mesh_add(d.h, m.verts, m.tris)
+            let _ = Native.mesh_add(d.h, m.verts, m.tris, 1)
         }
         parts.push(Part { key: d.h, matter: matter_of(g, prim, { i => native_picture(path, g, start, id.h, i) }), m: p.m })
     }
