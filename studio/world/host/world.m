@@ -708,10 +708,10 @@ static void through_lens(id<MTLCommandBuffer> cb, const struct Frame *f, const P
     run(cb, @"lens_light", @[ lit, clean, size[0] ], f, sizeof *f, p, sizeof *p, w, h);
     int last_ = 0, finest = MAX(1, 1 + (int)lround(log2(h / 1350.0))); // a master twice the size glows as wide
     while (last_ + 1 < MOST && MIN(w, h) >> (last_ + 1) >= 6) {
-        uint32_t first = last_ == 0;
+        float white = last_ ? 0 : 8.1f * MAX(f->size.w, 1); // `view_inverse` of white, exposed
         last_++;
         size[last_] = plane([NSString stringWithFormat:@"light%d", last_], half, w >> last_, h >> last_);
-        run(cb, @"lens_down", @[ size[last_ - 1], size[last_] ], &first, sizeof first, NULL, 0, w >> last_, h >> last_);
+        run(cb, @"lens_down", @[ size[last_ - 1], size[last_] ], &white, sizeof white, NULL, 0, w >> last_, h >> last_);
     }
     finest = MIN(finest, last_);
     id<MTLTexture> bloom = size[last_], close = size[MIN(finest + 2, last_)], streak = close;

@@ -13,7 +13,10 @@ kernel void lens_light(uint2 px [[thread_position_in_grid]], constant Frame &f [
 
 // Halves a picture, wide enough that small lights don't flicker as they move (after Jimenez 2014). The
 // first time, a pixel far brighter than its neighbours counts for less: a glint is not a lamp.
-kernel void lens_down(uint2 px [[thread_position_in_grid]], constant uint &first [[buffer(0)]],
+// `white` is then the light a display's white is drawn with, many times paper so that the view transform
+// gives it back exactly. Up to there things scatter what they look like, or black type on a laptop in
+// the shot would turn grey; only light past it scatters in full.
+kernel void lens_down(uint2 px [[thread_position_in_grid]], constant float &white [[buffer(0)]],
                       texture2d<float> in [[texture(0)]], texture2d<float, access::write> out [[texture(1)]]) {
     float2 at = (float2(px) + 0.5) / float2(out.get_width(), out.get_height()), one = 1 / float2(in.get_width(), in.get_height());
     float3 sum = 0;
@@ -22,7 +25,10 @@ kernel void lens_down(uint2 px [[thread_position_in_grid]], constant uint &first
         if ((x + y) & 1) continue;
         float3 c = in.sample(glide, at + float2(x, y) * one).rgb;
         float w = (abs(x) == 1 ? 0.125 : 0.03125 * (x == 0 ? 2 : 1) * (y == 0 ? 2 : 1));
-        if (first) { float m = max3(c.r, c.g, c.b); c *= min(1.0, LENS_MOST / max(m, 1e-3)); w /= 1 + m; }
+        if (white > 0) {
+            float m = max3(c.r, c.g, c.b), p = pow(max(m, 0.0), CURVE_A), much = min(CURVE_S * p / (p + CURVE_K) + max(m - white, 0.0), LENS_MOST);
+            c *= much / max(m, 1e-3); w /= 1 + much;
+        }
         sum += c * w; whole += w;
     }
     out.write(float4(sum / whole, 0), px);
@@ -47,7 +53,7 @@ kernel void lens_streak(uint2 px [[thread_position_in_grid]], constant uint &ste
     float whole = 0;
     for (int y = -tall; y <= tall; y++) for (int x = -3; x <= 3; x++) {
         float3 c = in.read(uint2(clamp(int2(px) + int2(x * int(step), y), 0, last))).rgb;
-        // A flame sixty times white draws a line little stronger than a lamp ten times white.
+        // A flame sixty times white draws a line little stronger than a lamp twenty times white.
         if (step == 1) { float l = luma(c), over = max(l - 4, 0.0); c *= over / ((1 + over / 6) * max(l, 1e-3)); }
         float w = near[abs(x)] * near[abs(y)];
         sum += c * w; whole += w;
