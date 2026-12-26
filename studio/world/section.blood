@@ -1,0 +1,44 @@
+/// A house cut open: a camera from so far away that nothing gets smaller with depth, and rooms whose
+/// cut walls all face it in one colour, as on an architect's section.
+///
+/// ```blood
+/// let (x, y) = kit.rail(t, 0.4, [kit.stop_at(0.0, 0.0, 0.0), kit.stop_at(2.0, 0.0, 0.36)])
+/// let k = world.Scene.new(world.section(x, y, 0.9))
+/// for floor in 0..4 { k.room(world.at(0.0, 0.36 * floor.to_f64(), 0.0), 0.5, 0.34, 0.3, how) }
+/// ```
+namespace world
+
+/// Looks straight at `(x, y)` with `across` metres of it over the picture's long side. Move it with
+/// `kit.rail`: a section slides past, it never turns.
+pub fn section(x: f64, y: f64, across: f64) -> Camera {
+    let lens = 400.0
+    Camera { at: (x, y, across * lens / 36.0), to: (x, y, 0.0), lens }
+}
+
+/// The colours of a cut-open room, and how thick its walls are, in metres.
+@derive(Copy)
+pub struct CutRoom {
+    pub wall: draw.Color = draw.Color { r: 0.88, g: 0.83, b: 0.74, a: 1.0 }
+    pub floor: draw.Color = draw.Color { r: 0.62, g: 0.44, b: 0.30, a: 1.0 }
+    /// The faces the saw left. The same in every room, or the house falls apart.
+    pub cut: draw.Color = draw.Color { r: 0.80, g: 0.22, b: 0.16, a: 1.0 }
+    pub thick: f64 = 0.012
+}
+
+/// A room open to the camera: `w` and `h` inside, `d` deep, its floor's middle at `where_` and its cut
+/// edge at that place's own z. Rooms `w + thick` and `h + thick` apart share a wall.
+pub fn Scene.room(mut s: Scene, where_: Place, w: f64, h: f64, d: f64, how: CutRoom = CutRoom {}) {
+    let t = how.thick
+    let skin = 0.0015
+    s.group(where_) { mut s =>
+        s.add(block(w + 2.0 * t, h + 2.0 * t, t, 0.0002), painted_wall(how.wall), at(0.0, h * 0.5, -d - t * 0.5))
+        for side in [-1.0f64, 1.0] {
+            s.add(block(t, h + 2.0 * t, d, 0.0002), painted_wall(how.wall), at(side * (w + t) * 0.5, h * 0.5, -d * 0.5))
+            s.add(block(t, h + 2.0 * t, skin, 0.0002), backdrop(how.cut), at(side * (w + t) * 0.5, h * 0.5, skin * 0.5))
+        }
+        for (y, inside) in [(-t * 0.5, how.floor), (h + t * 0.5, how.wall)] {
+            s.add(block(w + 2.0 * t, t, d, 0.0002), painted_wall(inside), at(0.0, y, -d * 0.5))
+            s.add(block(w + 2.0 * t, t, skin, 0.0002), backdrop(how.cut), at(0.0, y, skin * 0.5))
+        }
+    }
+}

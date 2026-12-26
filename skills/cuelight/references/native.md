@@ -64,6 +64,7 @@ pub fn main() -> u8 { provide { film.Live } { film.run({ move f => try kit.order
 
 - **Units.** The canvas is `width` × `height` from `cues.json`, in pixels. Inside a window or device, content is in points, the size it has on the real one.
 - **Time.** `s.cue.since(at, event)` is seconds since a cue, negative before it, and every kit part takes that number as `t`. Don't compare `at` with a number.
+- **Direction.** `f.direction` holds the film's own rules: `at(at)`, `land`, `leave`, `lean`, `ink(i)` (`motion.md`, "Move by the film's own force").
 - **Copy** lives in `cues.json` under an event's `visual.text`, read with `f.words(id)`; `f.words(id, "handle")` reads another key.
 - **Assets** are paths from the film's folder: `draw.Stage.image("assets/shot.png")`, `draw.Stage.footage("assets/demo.mp4", seconds)`. Font files in `assets/fonts` work by family name. A missing font, picture or video stops the render and says which.
 - **Sound.** `f.tel` (a `cues.Tel`) has the level of each stem on every frame (`s.tel.kick(at)`); `s.cue.note_at(at)`, `chord_at`, `section` and `energy` read the score.
@@ -151,6 +152,7 @@ The rest of the parts, for building your own:
 - `c.clip(r, radius)` and `c.clip_path(path)` cut to a shape. For the shape of a word, draw the picture in a layer, then the word with `c.blend(.Keep)`. It keeps only what lies under the word, in the whole layer.
 - `c.backdrop(r, radius, blur)` is frosted glass. `c.surface(w, h) { ... }` draws a separate sheet and returns it as a picture, to tilt or to put on a 3D screen.
 - Looks, bends and particles are ready parts: `kit.effects` (lens blurs, glass, liquid, prints, screens, grades, mesh gradients, dissolves), `kit.warps` (corner pin, mesh warp, flag, fold, page curl) and `kit.particles` (`spray`, `scatter`, `gather`, `reform`). Most wrap a closure and treat what it draws as one picture. `studio/kit/examples/harbour` shows each once. One per scene, with a reason, is plenty.
+- `kit.finish` changes what a film is made of, so one film wears one, all through: `plates` prints everything in two inks on paper (give it a held `at`), `lantern` is a lamp behind a cloth whose shadows grow and soften near the flame, `scan` is a copier's light that keeps each strip at the moment it passed, and `rail` moves a camera one way at a time at one speed. With `world.section` and `Scene.room`, `rail` slides past a house cut open.
 - `whip_to`, `zoom_through`, `dissolve_to`, `melt_to`, `glass_wipe` and `turn_page` in `kit.cuts` are over at 0, with the next scene whole and at rest. To start on a cue, pass `t - over`.
 - `draw.Stage.program(source, "name")` with `c.shade(...)` runs a Metal shader of your own over a rectangle, and `c.effect(...)` runs it over anything drawn. It takes several pictures, 32 numbers and any amount of `data:`, and has noise, shapes and colour in `fx::`; `cue parts draw.Canvas.effect` and the top of `studio/draw/shade.blood` list them. Keep it a pure function of what it is given, time included (`t:`). `cue check` names a mistake by the scene's file and line.
 

@@ -1,0 +1,35 @@
+namespace studio.cli
+
+priv const PARTS: [str; 6] = ["push", "glass_wipe", "dissolve_to", "spray", "Take.orbit", "Drive.land"]
+
+/// What lint says about a film with this direction and this scene.
+priv fn held(fields: str, code: str) -> Vec<str> fails { Stop, cues.Error } {
+    let text = "{\"title\": \"T\", \"bpm\": 120, \"durationSec\": 8, \"treatment\": { \"payoff\": \"win\" }, \"events\": [{ \"id\": \"tap\", \"at\": \"1s\", \"audio\": { \"sfx\": \"ui.pop\" } }, { \"id\": \"win\", \"at\": \"4s\" }], \"direction\": { \"because\": \"b\", \"frameTell\": \"f\", \"secondTell\": \"s\", $fields } }"
+    let s = Script { raw: json(text, "test")?, sheet: cues.compile(text)? }
+    let r = Report { lines: [], failures: 0 }
+    keeps_direction(mut r, s, code, PARTS)?
+    assert r.failures == 0
+    r.lines
+}
+
+test "a film that keeps its direction hears nothing" {
+    assert held("\"hold\": 5, \"force\": \"pose\", \"cuts\": [\"popin\"], \"never\": [\"dissolve\"], \"break\": { \"event\": \"win\", \"rule\": \"hold\", \"to\": 1 }", "let at = s.film.direction.at(at)\nlet y = s.film.direction.land(t, 80.0)\nout.push(y)")? == []
+}
+
+test "what a film said it never does is found in its scene and its sound" {
+    let lines = held("\"never\": [\"dissolve\", \"orbit\", \"particles\", \"ui.pop\", \"glass\", \"a second lamp\"]", "kit.dissolve_to(mut c, r, t)\nk.orbit(t, 2.0)\nspray(t)\nworld.shot()")?
+    assert lines == [
+        "LINT WARN direction.never \"dissolve\": the scene calls dissolve_to",
+        "LINT WARN direction.never \"orbit\": the scene calls orbit",
+        "LINT WARN direction.never \"particles\": the scene calls spray",
+        "LINT WARN direction.never \"ui.pop\": heard at tap",
+        "LINT NOTE direction.never: only eyes can check a second lamp",
+    ]
+}
+
+test "a scene that moves or cuts another way than it declared is a warning" {
+    assert says(held("\"hold\": 5", "c.fill(x)")?, "LINT WARN direction: the scene never asks")
+    assert says(held("\"force\": \"swing\"", "let a = s.film.direction.land(t, 9.0)\nlet b = kit.spring(t, 9.0)")?, "LINT WARN direction.force is swing, but the scene also moves by spring")
+    assert says(held("\"cuts\": [\"whip\"]", "kit.push(mut c, stage, t, .Left)\nout.push(c)")?, "LINT WARN direction.cuts: the scene joins shots with push")
+    assert says(held("\"hold\": 5, \"break\": { \"event\": \"tap\", \"rule\": \"hold\", \"to\": 1 }", "direction")?, "LINT WARN direction.break is on \"tap\"")
+}
