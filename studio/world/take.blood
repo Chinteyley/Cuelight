@@ -240,14 +240,14 @@ pub fn Take.crane(k: Take, t: f64, over: f64, by: f64 = 0.4, how: Haul = Haul {}
     let q = k
     let still = Take { turn: 0.0, side: 0.0, rise: 0.0, near: 0.0, drift: 0.0, hand: 0.0, ..k }
     // The lowest it may start; stepping back to hold the subject takes it lower too, so try and see
-    let floor = k.on.foot.point(0.0, 0.0, 0.0).1 + 0.04 * k.on.size()
+    let floor = k.floor()
     let rise = by
     let (safe, most) = (0.0f64, by)
     for _i in 0..16u64 {
         let from = Take { rise: -rise, ..still }
         let start = from
         from.all_along(start)
-        if from.camera().at.1 >= floor { safe = rise; if rise == by { break } } else { most = rise }
+        if from.height() >= floor { safe = rise; if rise == by { break } } else { most = rise }
         rise = (safe + most) * 0.5
     }
     rise = safe
@@ -314,8 +314,32 @@ priv fn crossing(a: Take, b: Take) -> f64 {
     sum
 }
 
+/// How high the camera stands.
+priv fn Take.height(k: Take) -> f64 {
+    let way = k.way().scale((k.reach * std.f64.exp(k.near)).to_f32())
+    let back = way.normalize_or_zero()
+    let up = back.cross(math.Vec3.Y.cross(back).normalize_or_zero())
+    k.on.middle().1 + way.y.to_f64() - k.angle.y * k.field().1 * way.length().to_f64() * up.y.to_f64()
+}
+
+/// The lowest a crane may stand: a little above what the subject stands on.
+priv fn Take.floor(k: Take) -> f64 { k.on.foot.point(0.0, 0.0, 0.0).1 + 0.04 * k.on.size() }
+
+/// Another move may have rolled a camera on a crane back, and so further down: it then eases onto the floor
+/// instead of going through it.
+priv fn Take.grounded(k: Take) -> Take {
+    if k.rise >= 0.0 { return k }
+    let (full, y, floor) = (Take { rise: 0.0, ..k }.height(), k.height(), k.floor())
+    if full <= floor { return Take { rise: 0.0, ..k } }
+    let soft = 0.25 * (full - floor)
+    if y >= floor + soft || y >= full { return k }
+    let held = if y <= floor - soft { floor } else { floor + std.f64.pow(y - floor + soft, 2.0) / (4.0 * soft) }
+    Take { rise: k.rise * (full - held) / (full - y), ..k }
+}
+
 /// The camera as it stands now.
 pub fn Take.camera(k: Take) -> Camera {
+    let k = k.grounded()
     let way = k.way().scale((k.reach * std.f64.exp(k.near)).to_f32())
     let far = way.length().to_f64()
     let back = way.normalize_or_zero()

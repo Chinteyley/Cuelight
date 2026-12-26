@@ -52,10 +52,15 @@ fn sweep(video: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     }
 }
 
-/// `<name>.part-<process>-<number>`, the way `cue render` names it, or the system's scratch file for it.
+/// `<name>.cuelight-<process>-<number>`, the way `cue render` names it, or the encoder's scratch file for
+/// it, which goes on with `.sb-1a2b3c4d-AbCdEf`. Nothing that only looks like one.
 fn left_over(file: str, name: str) -> bool {
-    let head = "$name.part-"
+    let head = "$name.cuelight-"
     if !file.starts_with(head) { return false }
-    let own = file[head.len()..file.len()].clone().split(".sb-")[0].clone().split("-")
-    own.len() == 2 && own.all({ n => try { let _ = std.num.parse_u64(n)?; true } catch { _ => false } })
+    let halves = file[head.len()..file.len()].clone().split(".sb-")
+    let own = halves[0].clone().split("-")
+    let ours = own.len() == 2 && own.all({ n => try { let _ = std.num.parse_u64(n)?; true } catch { _ => false } })
+    if halves.len() == 1 { return ours }
+    let mark = halves[1].clone().split("-")
+    ours && halves.len() == 2 && mark.len() == 2 && mark[0].len() == 8 && mark[1].len() == 6 && !halves[1].contains(".")
 }

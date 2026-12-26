@@ -871,16 +871,15 @@ uint32_t studio_image(const uint8_t *path, size_t n, uint32_t *w, uint32_t *h) {
 }
 
 // A `.cube` file's number, or 0 after a failure.
-id<MTLTexture> lut_read(NSString *path, id<MTLDevice> device, NSString **wrong);
+id<MTLTexture> lut_read(NSString *path, id<MTLDevice> device, Print *print, NSString **wrong);
 uint32_t studio_lut(const uint8_t *path, size_t n) {
     @autoreleasepool {
         NSString *p = text(path, n), *wrong = nil;
         if (shared->_lutByPath[p]) return shared->_lutByPath[p].unsignedIntValue;
-        id<MTLTexture> t = lut_read(p, shared.device, &wrong);
+        Print print;
+        id<MTLTexture> t = lut_read(p, shared.device, &print, &wrong);
         if (t) {
             [shared->_luts addObject:t];
-            NSData *all = [NSData dataWithContentsOfFile:p];
-            Print print = print_of(all.bytes, all.length);
             [shared->_lutPrints appendBytes:&print length:sizeof print];
         } else [shared fail:wrong];
         shared->_lutByPath[p] = @(t ? shared->_luts.count : 0);
