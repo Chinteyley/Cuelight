@@ -491,6 +491,16 @@ priv fn cap(mut m: Mesh, all: [Vec<Corner>], owner: [u64], inset: f64, z: f64, s
     let first = m.verts.len().to_u32()
     for p in pts { let _ = m.put(v3(p.0, p.1, z), v3(0.0, 0.0, side), v2(p.0 * side, p.1)) }
     let t = fill_loops(pts, ends, owner)
+    // Where two rounded edges meet in the middle of a stroke, the loops can cross, and the filling goes wild:
+    // it covers more than there is. The outline as it was drawn never crosses, so its triangles do then.
+    let (is_, covers_): (f64, f64) = (0.0, 0.0)
+    for e in 0..ends.len() { is_ += area(pts[(if e == 0 { 0 } else { ends[e - 1] })..ends[e]]) }
+    for i in 0..(t.len() / 3) { covers_ += 0.5 * std.f64.abs(cross(pts[t[i * 3].to_u64()], pts[t[i * 3 + 1].to_u64()], pts[t[i * 3 + 2].to_u64()])) }
+    if covers_ > is_ * 1.000001 + 1e-12 {
+        let drawn: Vec<(f64, f64)> = []
+        for l in all { for c in l { drawn.push((c.x, c.y)) } }
+        t = fill_loops(drawn, ends, owner)
+    }
     for i in 0..(t.len() / 3) {
         if side > 0.0 { m.tri(first + t[i * 3], first + t[i * 3 + 1], first + t[i * 3 + 2]) }
         else { m.tri(first + t[i * 3], first + t[i * 3 + 2], first + t[i * 3 + 1]) }
