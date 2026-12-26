@@ -11,14 +11,21 @@ export LAUNCH_HOME="${LAUNCH_HOME:-$(dirname "$studio")}"
 bin=$studio/.build/cue
 # Names and contents, not dates: a checkout or a copy can change a file and keep its date
 sum=$(cd "$studio" && find cues audio qa cli package.lock workspace.blood -type f \( -name '*.blood' -o -name '*.[mh]' -o -name package.lock \) -print0 | LC_ALL=C sort -z | xargs -0 shasum | shasum)
-if [ ! -x "$bin" ] || [ "$sum" != "$(cat "$bin.sum" 2>/dev/null)" ]; then
-    command -v blood >/dev/null || { echo "cue needs Blood 0.0.23: https://github.com/anomalyco/blood" >&2; exit 1; }
-    mkdir -p "$studio/.build"
+stale() { [ ! -x "$bin" ] || [ "$sum" != "$(cat "$bin.sum" 2>/dev/null)" ]; }
+if [ -n "$CUE_BUILD_ONLY" ]; then
+    stale || exit 0
     # Built aside and moved into place, so a `cue` that is running keeps its own program
     if ! log=$(cd "$studio" && blood pkg fetch 2>&1 && blood --db .build/db build studio.cli.main -o "$bin.$$" 2>&1); then
         printf '%s\ncue: the engine in %s does not build\n' "$log" "$studio" >&2
         exit 1
     fi
     mv "$bin.$$" "$bin" && printf '%s\n' "$sum" > "$bin.sum"
+    exit
+fi
+if stale; then
+    command -v blood >/dev/null || { echo "cue needs Blood 0.0.23: https://github.com/anomalyco/blood" >&2; exit 1; }
+    mkdir -p "$studio/.build"
+    # One at a time: the others wait, then find it built
+    CUE_BUILD_ONLY=1 lockf -k "$bin.lock" "$studio/cue" || exit 1
 fi
 exec "$bin" "$@"

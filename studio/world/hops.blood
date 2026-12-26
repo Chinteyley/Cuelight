@@ -26,9 +26,11 @@ pub struct Hopping {
 
 pub struct Hops { marks: Vec<Landing>, g: f64 }
 
-/// In the order they happen. Before the first it falls onto it, and after the last it stays there.
+/// In the order they happen. Before the first it falls onto it, and after the last it stays there. Of
+/// several on the same second, such as a chord, it lands on the first.
 pub fn hops(move marks: Vec<Landing>, how: Hopping = Hopping {}) -> Hops {
     marks.sort_by_key({ m => m.at })
+    for i in 1..std.num.max(marks.len(), 1) { if marks[i].at == marks[i - 1].at { marks[i].to = marks[i - 1].to } }
     Hops { marks: move marks, g: 9.81 * how.gravity }
 }
 
@@ -56,10 +58,13 @@ pub fn Hops.at(h: Hops, t: f64) -> (f64, f64, f64) {
     (a.to.0 + (b.to.0 - a.to.0) * k, a.to.1 + (b.to.1 - a.to.1) * k + 0.5 * h.g * s * (all - s), a.to.2 + (b.to.2 - a.to.2) * k)
 }
 
-/// The latest landing: which one and how long ago.
+/// The latest landing: which one and how long ago. Of several on one second, the one it lands on.
 pub fn Hops.last(h: Hops, t: f64) -> Option<(u64, f64)> {
     let i = h.count(t)
-    if i == 0 { .None } else { .Some((i - 1, t - h.marks[i - 1].at)) }
+    if i == 0 { return .None }
+    let k = i - 1
+    while k > 0 && h.marks[k - 1].at == h.marks[k].at { k -= 1 }
+    .Some((k, t - h.marks[k].at))
 }
 
 /// Seconds since landing `i`; below 0 before it.
@@ -67,8 +72,10 @@ pub fn Hops.since(h: Hops, i: u64, t: f64) -> f64 { t - h.marks[i].at }
 
 /// How fast it hits, in metres a second: the longer it was in the air, the harder.
 pub fn Hops.force(h: Hops, i: u64) -> f64 {
-    if i == 0 { return h.g * 0.25 }
-    h.g * 0.5 * (h.marks[i].at - h.marks[i - 1].at)
+    let k = i
+    while k > 0 && h.marks[k - 1].at == h.marks[i].at { k -= 1 }
+    if k == 0 { return h.g * 0.25 }
+    h.g * 0.5 * (h.marks[i].at - h.marks[k - 1].at)
 }
 
 /// Puts a ball of radius `r` there, a little flat as it lands and a little long in flight.
@@ -130,6 +137,7 @@ pub fn Hops.ripple(h: Hops, x: f64, z: f64, t: f64, how: Ripple = Ripple {}) -> 
         let m = h.marks[i]
         let s = t - m.at
         if s > oldest { break }
+        if i > 0 && h.marks[i - 1].at == m.at { continue }
         let far = std.f64.hypot(x - m.to.0, z - m.to.2)
         sum += ring_wave(far, s, how) * std.f64.min(h.force(i) / 4.0, 2.0)
     }

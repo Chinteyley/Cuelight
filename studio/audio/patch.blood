@@ -36,6 +36,9 @@ pub enum Patch {
     Drum { kit: str, piece: Piece }
     Voiced { name: str, midi: Vec<f64>, sec: f64 }
     Sound { name: str, pitch: f64, sec: f64, seed: u64 }
+    // Recordings: see `sampler.blood`
+    Recorded { play: Played }
+    Rush { play: Rush }
 }
 
 /// A part of a drum kit.
@@ -58,7 +61,7 @@ pub fn Clip.frames(c: Clip) -> u64 { if c.stereo { c.samples.len() / 2 } else { 
 priv fn span(sec: f64) -> u64 { std.f64.ceil(sec * SR).to_u64() }
 
 /// How long the patch rings, in samples. Also what a render of it costs.
-pub fn Patch.frames(p: Patch, pal: Palette) -> u64 {
+pub fn Patch.frames(p: Patch, pal: Palette, archive: Archive) -> u64 {
     match p {
         .Kick { .. } => span(hi(0.34, pal.kick.decay * 3.4))
         .Snare { brush } => span(if brush { 0.24 } else { 0.2 })
@@ -85,12 +88,14 @@ pub fn Patch.frames(p: Patch, pal: Palette) -> u64 {
         .Drum { kit, piece } => span(drum_sec(kit, piece))
         .Voiced { name, sec, .. } => span(sec + voiced_tail(name))
         .Sound { sec, .. } => span(sec)
+        .Recorded { play } => play.frames(archive.takes[play.id])
+        .Rush { play } => span(play.sec)
     }
 }
 
-/// Renders the patch from sample 0. `pool` is the film's noise.
-pub fn Patch.render(p: Patch, pal: Palette, pool: [f32]) -> Clip {
-    let n = p.frames(pal)
+/// Renders the patch from sample 0. `pool` is the film's noise; `reels` holds each take's samples.
+pub fn Patch.render(p: Patch, pal: Palette, pool: [f32], archive: Archive, reels: Vec<Vec<f32>>) -> Clip {
+    let n = p.frames(pal, archive)
     match p {
         .Kick { punch } => mono(kick(n, pal.kick, punch, pool))
         .Snare { brush } => mono(snare(n, brush, pool))
@@ -117,6 +122,8 @@ pub fn Patch.render(p: Patch, pal: Palette, pool: [f32]) -> Clip {
         .Drum { kit, piece } => stereo(drum(n, kit, piece))
         .Voiced { name, midi, sec } => stereo(voiced(n, name, midi, sec))
         .Sound { name, pitch, sec, seed } => stereo(sound(n, name, pitch, sec, seed))
+        .Recorded { play } => stereo(played(reels[play.id], archive.takes[play.id], play))
+        .Rush { play } => stereo(rush(reels[play.id], play))
     }
 }
 

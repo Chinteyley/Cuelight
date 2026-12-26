@@ -117,14 +117,14 @@ priv fn Pose.goes(move p: Pose, bone: str, by: Reached) -> Pose {
 }
 
 /// Both at once: turns, moves and shape keys add up. Where both aim a limb `q` has it by as much as it says,
-/// and where both place a hand or a foot it is `q`'s.
+/// and the same for a hand or a foot that both place.
 pub fn Pose.with(move p: Pose, q: Pose) -> Pose {
     for (bone, by) in q.held { p.hold(bone, by) }
     for (key, by) in q.keys { p = p.show(key, by) }
     for (bone, a) in q.aimed {
         if found(p.aimed, bone) is .Some(i) { p.aimed[i].1 = p.aimed[i].1.over(a) } else { p.aimed.push((bone.clone(), a)) }
     }
-    for (bone, by) in q.reached { p = p.goes(bone, by) }
+    for (bone, by) in q.reached { p = if found(p.reached, bone) is .Some(i) { let was = p.reached[i].1; p.goes(bone, was.over(by)) } else { p.goes(bone, by) } }
     p.squash(q.tall).face(q.yaw)
 }
 
@@ -135,6 +135,17 @@ priv fn Aimed.over(a: Aimed, b: Aimed) -> Aimed {
     if all <= 0.0 { return b }
     Aimed { to: (math.Quat {}).slerp(arc(a.to, b.to), (k / all).to_f32()).mul_vec3(a.to), k: all }
 }
+
+priv fn Reached.over(a: Reached, b: Reached) -> Reached {
+    let k = std.f64.clamp(b.k, 0.0, 1.0)
+    let all = a.k + (1.0 - a.k) * k
+    if k >= 1.0 || all <= 0.0 { return b }
+    let part = (k / all).to_f32()
+    Reached { by: a.by.lerp(b.by, part), knee: a.knee.lerp(b.knee, part), flat: if part < 0.5 { a.flat } else { b.flat }, k: all }
+}
+
+/// Every hand and foot it places, by that much of the way.
+fn Pose.lightly(move p: Pose, k: f64) -> Pose { for i in 0..p.reached.len() { p.reached[i].1.k *= k }; p }
 
 /// Part of the way to another pose; below 0 it draws back first, and above 1 it goes too far. A hand or foot only one of them places goes there by `k`.
 pub fn Pose.toward(p: Pose, q: Pose, k: f64) -> Pose {
