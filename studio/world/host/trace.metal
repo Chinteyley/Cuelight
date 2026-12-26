@@ -1206,14 +1206,13 @@ static float looks(float4 albedo, float4 gloss, float4 clean, float4 normal) {
     return luma(albedo.rgb + gloss.rgb + clean.rgb) + 0.3 * clean.a + dot(normal.xyz, float3(0.2, 0.3, 0.25));
 }
 
-kernel void trace(uint2 px [[thread_position_in_grid]], constant World &w [[buffer(0)]],
-                  texture2d_array<float, access::read_write> sums [[texture(0)]], texture2d<float, access::read_write> catcher [[texture(1)]],
-                  texture2d<float, access::read_write> fog [[texture(2)]]) {
+static void add_samples(uint2 px, constant World &w, texture2d_array<float, access::read_write> sums, texture2d<float, access::read_write> catcher, texture2d<float, access::read_write> fog) {
     Sums z = {};
     float2 square = 0;
     float seen = 0;
     uint full = 0; // which of these, 32 at most, take more than a look
     for (uint n = 0; n < w.f.seed.z; n++) {
+        if (!(w.f.place.w >> round_of(w.f.seed.y + n) & 1)) continue; // another time, or never
         float before = looks(z.albedo, z.gloss, z.clean, z.normal);
         if (gathers(w.f, w.f.seed.y + n) || path<true>(w, px, w.f.seed.y + n, z)) full |= 1u << n;
         else seen += sq(looks(z.albedo, z.gloss, z.clean, z.normal) - before);
@@ -1228,7 +1227,7 @@ kernel void trace(uint2 px [[thread_position_in_grid]], constant World &w [[buff
         square += z.heft * float2(sq(luma(z.diff.rgb - d0)), sq(luma(z.spec.rgb - s0)));
     }
     z.diff.a = square.x; z.spec.a = square.y; z.albedo.a = seen;
-    bool start = w.f.seed.y == 0;
+    bool start = w.f.place.w & ROUND_START;
     float4 all_[8] = {z.diff, z.spec, z.clean, z.albedo, z.gloss, z.normal, z.lit_albedo, z.lit_gloss};
     for (uint k = 0; k < 8; k++) sums.write(start ? all_[k] : all_[k] + sums.read(px, k), px, k);
     if (FOG) fog.write(start ? z.fog : z.fog + fog.read(px), px);
@@ -1236,4 +1235,17 @@ kernel void trace(uint2 px [[thread_position_in_grid]], constant World &w [[buff
         float4 c = float4(z.catcher, z.catch_cover, 0);
         catcher.write(start ? c : c + catcher.read(px), px);
     }
+}
+
+kernel void trace(uint2 px [[thread_position_in_grid]], constant World &w [[buffer(0)]],
+                  texture2d_array<float, access::read_write> sums [[texture(0)]], texture2d<float, access::read_write> catcher [[texture(1)]],
+                  texture2d<float, access::read_write> fog [[texture(2)]]) {
+    add_samples(px, w, sums, catcher, fog);
+}
+
+// More samples for the pixels in a list only (`more.metal` writes it).
+kernel void trace_more(uint i [[thread_position_in_grid]], constant World &w [[buffer(0)]], const device uint *list [[buffer(1)]], constant uint &count [[buffer(2)]],
+                       texture2d_array<float, access::read_write> sums [[texture(0)]], texture2d<float, access::read_write> catcher [[texture(1)]],
+                       texture2d<float, access::read_write> fog [[texture(2)]]) {
+    if (i < count) add_samples(uint2(list[i] & 0xFFFF, list[i] >> 16), w, sums, catcher, fog);
 }
