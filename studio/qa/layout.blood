@@ -21,7 +21,7 @@ pub const LOOK_H: u64 = 120
 pub const LEAST_W: u64 = 288
 
 /// `h` for a copy `to` pixels wide, rounded down to even.
-priv fn scaled_height(w: u64, h: u64, to: u64) -> u64 {
+fn scaled_height(w: u64, h: u64, to: u64) -> u64 {
     std.num.max(2, std.f64.round_ties_even(h.to_f64() * to.to_f64() / w.to_f64()).to_u64() / 2 * 2)
 }
 

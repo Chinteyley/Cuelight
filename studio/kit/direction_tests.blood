@@ -1,0 +1,83 @@
+namespace kit
+
+priv fn driven(force: cues.Force, hold: i64 = 1) -> Drive { Drive { hand: cues.Hand { hold, force, fps: 60.0, beat_sec: 0.5, metres: 1.0 } } }
+
+priv const LAWS: [cues.Force; 7] = [.Ease, .Pose, .Clockwork { strokes: 4.0 }, .Swing { length: 0.25, damping: 0.12 }, .Roll { slope: 12.0 }, .Slide { grip: 0.35 }, .Step]
+
+test "whatever moves it, a landing is there on its cue and not before, and ends where it should" {
+    for force in LAWS {
+        let d = driven(force, if force is .Pose { 5 } else { 1 })
+        for (far, weight) in [(60.0f64, Weight.Light), (540.0, .Medium), (1500.0, .Massive)] {
+            let travel = d.travel(far, weight: weight)
+            let on = d.land(0.0, far, weight: weight)
+            let before = d.land(-2.0 / 60.0, far, weight: weight)
+            let what = "${force.name()} over $far"
+            if on < 0.999 { std.r#test.fail_msg("$what is only at $on on the cue") }
+            if before >= 1.0 { std.r#test.fail_msg("$what was there early, at $before") }
+            if std.f64.abs(d.land(-travel - 0.01, far, weight: weight)) > 0.0 { std.r#test.fail_msg("$what starts too soon") }
+            if std.f64.abs(d.land(12.0, far, weight: weight) - 1.0) > 0.01 { std.r#test.fail_msg("$what doesn't come to rest") }
+        }
+    }
+}
+
+test "a move that answers its cue has begun by the next picture" {
+    for force in LAWS {
+        let d = driven(force, if force is .Pose { 5 } else { 1 })
+        assert d.leave(-0.01, 540.0) == 0.0
+        if d.leave(5.0 / 60.0, 540.0) == 0.0 { std.r#test.fail_msg("${force.name()} waits") }
+    }
+}
+
+test "a clock ticks on the music" {
+    // Four strokes to a half-second beat: it stands still just before each one ends, and has moved by then
+    let d = driven(.Clockwork { strokes: 4.0 })
+    let n = std.f64.round(d.travel(540.0) / 0.125)
+    for k in 1..4 {
+        let end = -k.to_f64() * 0.125
+        assert std.f64.abs(d.land(end, 540.0) - (1.0 - k.to_f64() / n)) < 1e-9
+        assert d.land(end + 0.05, 540.0) == d.land(end, 540.0)
+    }
+}
+
+test "a hanging thing keeps its own time: a longer cord swings slower, and it never jumps" {
+    for (length, period) in [(0.25f64, 1.003f64), (0.9, 1.903)] {
+        let d = driven(.Swing { length, damping: 0.05 })
+        let peaks: Vec<f64> = []
+        for i in 1..1200 {
+            let t = i.to_f64() / 240.0
+            let (a, b, c) = (d.land(t - 1.0 / 240.0, 540.0), d.land(t, 540.0), d.land(t + 1.0 / 240.0, 540.0))
+            if b > a && b >= c && b > 1.001 { peaks.push(t) }
+        }
+        assert std.f64.abs(peaks[1] - peaks[0] - period) < 0.02
+        let last = 0.0
+        for i in 0..720 { let x = d.land(i.to_f64() / 240.0 - 2.0, 540.0); assert std.f64.abs(x - last) < 0.02; last = x }
+        // Pulled along, the bottom trails: carried right, it turns clockwise
+        assert d.lean(-d.travel(540.0) * 0.5, 540.0) > 0.02 && d.lean(-d.travel(540.0) * 0.5, -540.0) < -0.02
+    }
+}
+
+test "poses run past the mark and back, one to a picture" {
+    let d = driven(.Pose, 5)
+    let seen: Vec<f64> = []
+    for k in 0..6 { seen.push(std.f64.round(d.land((k.to_f64() - 3.0) * 5.0 / 60.0, 300.0) * 100.0)) }
+    assert seen == [-6.0, -6.0, 55.0, 108.0, 100.0, 100.0]
+}
+
+test "without a direction moves are the kit's own" {
+    let d = Direction.new(cues.Direction.none(60.0, 0.5))
+    for i in 0..60 {
+        let t = i.to_f64() / 60.0 - 0.7
+        assert d.land(t, 700.0, weight: .Heavy, windup: 0.08) == land(t, 700.0, weight: .Heavy, windup: 0.08) && d.leave(t, 300.0) == leave(t, 300.0)
+    }
+    let at = cues.Time { frame: 7, sub: 0.25 }
+    assert d.at(at) == at
+}
+
+test "a move over the same share of the frame takes the same time at any size" {
+    for force in LAWS {
+        let (large, small) = (driven(force, 5), driven(force, 5))
+        small.span = 720.0
+        assert std.f64.abs(large.travel(1080.0) - small.travel(720.0)) < 1e-9 && std.f64.abs(large.land(-0.2, 540.0) - small.land(-0.2, 360.0)) < 1e-9
+        assert small.travel(720.0, span: 1080.0) == large.travel(720.0)
+    }
+}

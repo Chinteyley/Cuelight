@@ -44,9 +44,9 @@ This reads `README.md`, `package.json`, git telemetry, palette hexes, and existi
 
 If the project needs fresh live-app footage, capture deterministic frames or clean VFR-normalized clips per `references/capture.md` (size the window at capture so decisive text stays phone-legible at ≤ 1.5× scale).
 
-Run `cue siblings <any film dir>` first. It shows what every film in the studio already used: palette, tempo, key, drums, foley, voice, typeface, accents, ground, layout and cut rhythm. This film should differ on most of those axes unless it's the same product (`references/treatment.md`). Its last line, `studio tells`, names house habits the recent films share (serif headlines, period-ended copy, no voice, payoff at 65–80%, ticking counters); break at least one it names.
+Run `cue siblings <any film dir>` first. It shows what every film in the studio already used: palette, tempo, key, drums, foley, voice, typeface, accents, ground, layout, cut rhythm, cadence, force, camera and end card. This film should differ on most of those axes unless it's the same product (`references/treatment.md`). Its last line, `studio tells`, names house habits the recent films share (serif headlines, period-ended copy, no voice, payoff at 65–80%, ticking counters, a new picture every frame with everything eased, a name and a line on a plain card); break at least one it names.
 
-Before locking anything, write **three different stories** for this product, one line each, each with a different structure archetype, staging grammar and music source (`references/treatment.md`). Pick the one that fits the product best among those that avoid the worn tells. The first idea is usually the house style.
+Before locking anything, find the film's **direction**: how it moves, what its camera may do, what it is made of and what it never does. Write the facts, about 40 seeds and the directions in one session. Then scaffold the film (section 2; its tempo and palette can still change) and let `cue pitch <film>` show six that really differ, the same three seconds side by side; the owner picks one by number (`references/treatment.md`, "Direction"). The first idea is usually the house style. Then choose the structure archetype, staging grammar and music source that serve that direction.
 
 Then lock the creative choices:
 1. **The 0–3 s Hook:** Declare the old painful workflow dead, or cold-open straight on an undeniable anomaly/proof (`"1 seat. 2 confirmed buyers. Both tests passed."`). Never open on `"Introducing X"` or a floating logo.
@@ -65,7 +65,7 @@ If the user names a film whose editing they want, or the brief has no clear rhyt
 cue new <slug> --bpm <tempo> --style <palette> --size <1080x1350|1080x1080|1920x1080|1080x1920> --seconds <length>
 ```
 
-`--bpm` and `--style` are required, and the scaffold carries no look and no score: a grey placeholder scene, one act, and an empty `treatment` block in `cues.json`. Fill `treatment` first (hook, payoff event, ground, type, layout, shine, texture, key, music source, voice, signature sound and visual, ending; `references/treatment.md`). `cue lint` blocks the render until every field is filled and agrees with the cue sheet.
+`--bpm` and `--style` are required, and the scaffold carries no look and no score: a grey placeholder scene, one act, and an empty `treatment` block in `cues.json`. Take the pitch's answer into `direction` (`cue pitch <slug> --take N`), then fill `treatment` (hook, payoff event, ground, type, layout, shine, texture, key, music source, voice, signature sound and visual, ending; `references/treatment.md`). `cue lint` blocks the render until every field is filled and agrees with the cue sheet.
 
 A film is `cues.json` plus `scene/scene.blood`, a function that paints any moment. **Read `references/native.md` before writing the scene.** It has the loop, a scene to copy, and the traps.
 
