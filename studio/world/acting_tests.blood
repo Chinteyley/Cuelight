@@ -18,8 +18,8 @@ priv fn strip_bin() -> Vec<u8> {
 priv fn bits(mut out: Vec<u8>, b: u32) { for k in [0u32, 8, 16, 24] { out.push(((b >> k) & 255).to_u8()) } }
 
 /// Where the strip's top is, `t` seconds into the clip.
-priv fn top(t: f64, once: bool = false) -> math.Vec3 fails { std.json.Bad } {
-    let g = std.json.Value.parse(STRIP)?
+priv fn top(t: f64, once: bool = false, file: str = STRIP) -> math.Vec3 fails { std.json.Bad } {
+    let g = std.json.Value.parse(file)?
     let bin = strip_bin()
     let now = resting(g)
     act(mut now, g, bin, 0, clips_of(g)[0].second(t, once))
@@ -29,7 +29,7 @@ priv fn top(t: f64, once: bool = false) -> math.Vec3 fails { std.json.Bad } {
 }
 
 priv fn is_at(a: math.Vec3, x: f64, y: f64, z: f64) -> bool { a.distance(v3(x, y, z)) < 0.0001 }
-priv fn shape_of(m: Model) -> Shape { Shape { key: m.parts[0].key, make: .Loaded { like: m.parts[0].like } } }
+priv fn shape_of(m: Model) -> Shape { Shape { key: m.parts[0].key, make: .Loaded { like: m.parts[0].like, from: Source {} } } }
 
 test "a clip bends skin over its bones, shows shape keys, and loops from its first key to its last" {
     let r = std.f64.sqrt(0.5)
@@ -38,6 +38,47 @@ test "a clip bends skin over its bones, shows shape keys, and loops from its fir
     assert is_at(top(2.0, true)?, -1.0, 1.0, 0.5)
     assert is_at(top(9.0, true)?, -1.0, 1.0, 0.5)
     assert is_at(top(5.0)?, -r, 1.0 + r, 0.0)
+}
+
+test "a damaged model is a wrong picture at worst, never a crash" {
+    for (good, bad) in [
+        ("\"componentType\":5126,\"count\":2,\"type\":\"VEC4\"", "\"componentType\":5126,\"count\":9223372036854775808,\"type\":\"VEC4\"")
+        ("\"componentType\":5126,\"count\":2,\"type\":\"VEC4\"", "\"componentType\":5126,\"count\":1000000000,\"type\":\"VEC4\"")
+        ("\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"sparse\":{\"count\":1", "\"componentType\":5126,\"count\":4000000000,\"type\":\"VEC3\",\"sparse\":{\"count\":1000000000")
+        ("{\"byteOffset\":228}", "{\"byteOffset\":18446744073709551615}")
+        ("{\"byteOffset\":84}", "{\"byteOffset\":84,\"byteStride\":1000000000000}")
+        ("\"joints\":[1,2]", "\"joints\":[1,-7]")
+        ("\"children\":[2]", "\"children\":[2,2,1,0,99]")
+    ] {
+        let file = STRIP.replace(good, bad)
+        assert file != STRIP
+        let p = top(2.0, true, file)?
+        assert std.f32.abs(p.x) < 100.0
+    }
+}
+
+test "a model may skip its normals, list only the keys that differ, and hang on a long chain" {
+    let g = std.json.Value.parse(STRIP.replace("\"NORMAL\":1,", ""))?
+    let bin = strip_bin()
+    let .Some(prim) = prim_of(g, Piece { mesh: 0, prim: 0, node: 0, m: math.Transform {}, skin: .None }) else { return }
+    // The top comes forward by as much as it is high, so the face leans back by an eighth of a turn
+    let n = posed(g, prim, bin, [4.0], []).verts[2].n
+    let r = std.f64.sqrt(0.5)
+    assert is_at(n, 0.0, -r, r)
+
+    let links = "{\"translation\":[0,0,3]}"
+    for i in 1..200u64 { links = "{\"children\":[${200 - i}]},$links" }
+    let long = std.json.Value.parse("{\"scenes\":[{\"nodes\":[0]}],\"nodes\":[$links]}")?
+    let (_, places) = pieces(long, resting(long))
+    assert places[199].translation.z == 3.0
+
+    // The shape key's two strengths: nothing, and a 1 for the second key
+    let few = STRIP.replace("{\"bufferView\":9,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"}", "{\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\",\"sparse\":{\"count\":1,\"indices\":{\"bufferView\":2,\"byteOffset\":8,\"componentType\":5121},\"values\":{\"bufferView\":9,\"byteOffset\":4}}}")
+    assert few != STRIP && is_at(top(2.0, true, few)?, -1.0, 1.0, 0.5)
+
+    // 1.2 in the text is a little more in the keys, and the last one has to be reached
+    let odd = std.json.Value.parse(STRIP.replace("\"max\":[3]", "\"max\":[1.2]"))?
+    assert clips_of(odd)[0].second(50.0, true) == 1.2f32.to_f64()
 }
 
 test "a model in motion keeps its size, and its poses blur into each other" {
