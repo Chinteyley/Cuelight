@@ -107,7 +107,7 @@ pub fn Leap.pose(h: Leap, t: f64) -> Pose {
     let load = within(t, h.starts(), h.leaves() - h.push * 0.5, 0.13)
     let open = within(t, h.leaves() - h.push, h.lands - h.air * 0.35, 0.10)
     let brace = within(t, h.lands - h.air * 0.3, h.lands + 0.10, 0.14)
-    p = p.turn(a.chest, x: 15.0 * load - 9.0 * open + 13.0 * brace).turn(a.head, x: 5.0 * load - 13.0 * open + 9.0 * brace)
+    p = p.turn(a.chest, x: 15.0 * load - 9.0 * open + 13.0 * brace).turn(a.head, x: 5.0 * load - 3.0 * open + 9.0 * brace)
     let held = soft((t - h.starts()) / 0.16) * (1.0 - soft((r - 0.22) / 0.40))
     for side in [Side.Left, Side.Right] {
         // One arm is ahead of the other and gets a little higher
@@ -182,15 +182,17 @@ pub fn Actor.looks(a: Actor, t: f64, at: [Glance]) -> Pose {
         from = (g.right, g.up)
     }
     let shown = (head.0 * 0.75 + chest.0 * 0.25, head.1 * 0.8 + chest.1 * 0.2)
-    let left = (std.f64.clamp(eye.0 - shown.0, -8.0, 8.0), std.f64.clamp(eye.1 - shown.1, -8.0, 8.0))
     // Eyes are never quite still
     let i = std.f64.floor(t / 1.3)
     let on = soft((t - i * 1.3 - 0.4 * (dart(i) + 0.5)) / 0.05)
     let (jx, jy) = (3.0 * mix(dart(i + 6.0), dart(i + 7.0), on), 2.0 * mix(dart(i + 50.0), dart(i + 51.0), on))
+    let (ex, ey) = (eye.0 - shown.0 + jx, eye.1 - shown.1 - jy)
+    // No further than the face lets them, whichever way
+    let fit = std.f64.min(a.dart / std.f64.max(std.f64.hypot(ex, ey), 0.001), 1.0)
     let p = Pose.new().turn(a.head, x: -head.1 * 0.8 + dip_, y: head.0 * 0.75).turn(a.chest, x: -chest.1 * 0.2, y: chest.0 * 0.25)
     if blink > 0.0 { p = p.show("blink", blink) }
     if a.eyes.0 == "" { return p }
-    p.turn(a.eyes.0, x: -left.1 + jy, y: left.0 + jx).turn(a.eyes.1, x: -left.1 + jy, y: left.0 + jx)
+    p.turn(a.eyes.0, x: -ey * fit, y: ex * fit).turn(a.eyes.1, x: -ey * fit, y: ex * fit)
 }
 
 /// A pose to be hit at a second. `over` is how long the way there takes, `wind` how far it draws back first.
