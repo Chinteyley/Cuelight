@@ -93,6 +93,32 @@ test "hands and a kick go round the head and the belly, and standing feet stand,
     assert stood_ > n / 2 && slid / stood_.to_f64() * PLAYED < 0.02
 }
 
+test "feet that brush the floor on their way, in an act that marks no stands, step instead of skating" {
+    let g = mascot()?
+    let b = round_one(g)?
+    let act = danced_for(4.0)
+    act.down = [[], []]
+    for i in 0..act.frames.len() { for s in 0..2u64 { for j in [ANKLE + s, TOE + s] { act.frames[i][j].y = std.f32.min(act.frames[i][j].y, act.rest[j].y + 0.015) } } }
+    let p = teddy().fit(act, b, 8.0, LOUD)
+    assert p.faults() == ""
+    let (slid, on, highest) = (0.0f64, 0u64, 0.0f32)
+    let was = [v3(0.0, 9.0, 0.0), v3(0.0, 9.0, 0.0)]
+    let n = (p.seconds * PLAYED).to_u64()
+    for i in 0..n {
+        let all = resting(g)
+        assert strike(mut all, g, p.pose(8.0 + i.to_f64() / PLAYED)) == ""
+        let now = pieces(g, all).1
+        for s in 0..2u64 {
+            let foot = now[8 + 6 * s].translation
+            if std.f32.max(foot.y, was[s].y).to_f64() < b.foot[s].y.to_f64() + b.thick * 0.15 { slid += level_of(foot.sub(was[s])).length().to_f64(); on += 1 }
+            was[s] = foot; highest = std.f32.max(highest, foot.y)
+        }
+    }
+    // One foot or the other is always down, and what travels is off the ground
+    assert on > n * 9 / 10 && slid / on.to_f64() * PLAYED < 0.03
+    assert highest > b.foot[0].y + 0.02
+}
+
 test "going round is no quicker than the dance" {
     let b = round_one(mascot()?)?
     let act = danced_for(4.0)

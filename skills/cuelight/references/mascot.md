@@ -52,7 +52,7 @@ let steps = bear().play(act("assets/kicks.act"), "assets/bear.glb", 6.0, bpm: f.
 let show = bear().alive(6.0, 10.0) { t => steps.pose(t).with(bear().looks(t, [glance(6.9, 10.0, -8.0)])).show("big_smile", 1.0) }
 ```
 
-- **It fits the body it gets.** Short legs take short steps, feet stay where they stand, hands and kicks go round the head and the belly. `test "nothing goes through him" { assert steps.faults() == "" }` names hands and feet that are inside, and feet that slide.
+- **It fits the body it gets.** Short legs take short steps, feet stay where they stand and come off the floor where they go, also when the dancer shuffles, hands and kicks go round the head and the belly. `test "nothing goes through him" { assert steps.faults() == "" }` names hands and feet that are inside, and any foot that slides on the floor.
 - **On the beat:** with a `bpm`, the moments the dancer stops land on the half-beats, by stretching it a little here and there. Begin on a bar. `snap: 0.0` keeps the dancer's own time, which a fall or a slip needs.
 - **Bigger than life:** `big` 1.15 unless you say, 1.3 for a cartoon. `snappy` is how much it draws back before a move and swings on after it: 0.3, and rubber near 1.
 - **The face is yours.** A recording has none. Give it a mouth, eyes that `looks`, and something on the hits: `steps.hits` has their seconds. `face` (0.6) keeps the head up and to the lens, because dancers watch their feet; nods and turns stay in.
