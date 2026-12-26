@@ -22,7 +22,7 @@ pub fn Moves.Meter.see(mut m: Moves.Meter, gray: [u8]) requires gray.len() == m.
         let by = mean_change(m.was, gray)
         m.mean.push(by)
         // The flow is slow to work out, and a share needs only a sample
-        if m.seen % 7 == 0 {
+        if m.seen % 7 == 0 && m.h > 5 {
             m.asked += 1
             if by < 0.0004 { m.still += 1 } else {
                 let pan = Camera.new(60.0)

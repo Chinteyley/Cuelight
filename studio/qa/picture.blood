@@ -22,6 +22,10 @@ pub struct Picture {
     pub looks: Vec<Vec<u8>>
     pub hook: Hook
     pub craft: Craft
+    /// How it moves and how it ends, for comparing it with other films.
+    pub meter: Moves.Meter
+    pub last: Vec<u8>
+    want_last: u64
     /// The camera, for a film whose direction says what it may do.
     pub pan: Option<Camera>
     want_tiles: Vec<u64>
@@ -119,6 +123,7 @@ pub fn Picture.new(layout: Layout, film: Film, fps: f64, watch: Watch) -> Pictur
         layout, fps, seen: 0, level: [], mean: [], stir: [], boxes: move boxes, cuts: [], joints: [], tiles: Map.new(), looks: [], craft: Craft.new(),
         pan: if film.direction is .Some(d) { if measures_camera(d) { .Some(Camera.new(fps)) } else { .None } } else { .None },
         hook: Hook { black: false, frozen: false, dark_from: .None, still_from: 0.0, still: std.bytes.Bytes.new() },
+        meter: Moves.Meter.new(CUT_W, layout.cut_h), last: [], want_last: last_look(n),
         want_tiles: watch.tiles.clone(), want_looks: move want_looks, regions: move regions,
         motion: std.bytes.Bytes.new(), motion_was: std.bytes.Bytes.new(),
         ring: move ring, changed: [], reach: std.num.max(4, std.f64.round_ties_even(fps * 0.25).to_u64()),
@@ -132,6 +137,9 @@ pub fn look_frames(n: u64) -> Vec<u64> {
     if n >= 16 { for i in 0..16 { out.push((i.to_f64() * (n - 1).to_f64() / 15.0).to_u64()) } }
     out
 }
+
+/// The frame that shows how a film of `n` ends: before any fade at the very end.
+pub fn last_look(n: u64) -> u64 { n - std.num.min(n, 1 + std.num.max(n * 3 / 100, 24)) }
 
 /// Mean change and motion level between two grays, both 0 to 1.
 priv fn change(a: [u8], b: [u8]) -> (f64, f64) requires a.len() == b.len() && a.len() > 0 {
@@ -231,10 +239,12 @@ pub fn Picture.see(mut p: Picture, bytes: [u8], t: f64) fails { image.Error } re
     l.cut(bytes, mut p.ring[here])
     p.stir.push(if i == 0 { 0.0 } else { mean_change(p.ring[(i - 1) % RING].view_of(), p.ring[here].view_of()) })
     p.changed.push(if i == 0 { 0.0 } else { cell_change(p.ring[(i - 1) % RING], p.ring[here], CUT_W, l.cut_h) })
+    p.meter.see(p.ring[here].view_of())
     watch_hook(mut p.hook, l, bytes, t)
     if i > 0 { p.craft.see(i, l, p.was.view_of(), bytes, p.motion_was.view_of(), p.motion.view_of(), p.mean[i], p.changed[i] >= 0.35) }
     if p.want_tiles.contains(i) { p.tiles.insert(i, l.tile(bytes, TILE_W)?) }
     if p.want_looks.contains(i) { p.looks.push(l.look(bytes)) }
+    if i == p.want_last { p.last = l.look(bytes) }
     for k in 0..p.soft.len() {
         let at: [i64; 4] = [p.soft[k].before.to_i64() - 2, p.soft[k].before.to_i64(), p.soft[k].after.to_i64(), p.soft[k].after.to_i64() + 2]
         for g in 0..4 { if at[g] == i.to_i64() { p.soft[k].grays[g] = p.ring[here].view_of().to_vec() } }

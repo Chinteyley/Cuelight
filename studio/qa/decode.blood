@@ -148,18 +148,42 @@ priv fn frames(mut c: std.sys.IoChild, mut p: studio.qa.Picture, pts: Vec<f64>) 
     p.finish()
 }
 
-/// How a render moves, from a copy 160 wide: read once per film and remembered.
-priv fn moves(mp4: str) -> studio.qa.Moves needs { std.sys.Process } fails { Problem } {
-    let w = studio.qa.CUT_W
-    let h: u64 = 120
-    let c = started(["-v", "error", "-i", mp4.clone(), "-an", "-vf", "scale=$w:$h,format=gray", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"])?
-    let m = studio.qa.Moves.Meter.new(w, h)
-    let read = try metered(mut c, mut m, w * h)
-    let _ = finished(read, move c)?
-    m.read()
+/// The copy that how a film moves is read from: the one QA's own pass finds cuts on, or the same film
+/// would be told two things.
+priv fn moves_copy(mp4: str) -> (u64, str) needs { std.sys.Process } fails { Problem } {
+    let .Some(v) = probe_of(mp4)?.video else { fail Problem { message: "$mp4 has no video stream" } }
+    let h = studio.qa.scaled_height(std.num.max(v.w, 1), v.h, studio.qa.CUT_W)
+    (h, "scale=${studio.qa.CUT_W}:$h,format=gray,setrange=tv")
 }
 
-priv fn metered(mut c: std.sys.IoChild, mut m: studio.qa.Moves.Meter, size: u64) fails { Problem } {
+/// How a render moves.
+priv fn moves(mp4: str) -> studio.qa.Moves needs { std.sys.Process } fails { Problem } {
+    let (h, copy) = moves_copy(mp4)?
+    metered(["-v", "error", "-i", mp4.clone(), "-an", "-vf", copy, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"], h, mp4)?.read()
+}
+
+/// The same, with frames `want` at 96 by 120 as RGB bytes, in one decode. They pass through `file`.
+priv fn once(mp4: str, want: Vec<u64>, file: str) -> (studio.qa.Moves.Meter, Vec<Vec<u8>>) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let pick = std.text.join([("eq(n\\,$f)") for f in want], "+")
+    let (h, copy) = moves_copy(mp4)?
+    let m = metered(["-y", "-v", "error", "-i", mp4.clone(), "-an", "-filter_complex", "[0:v]split[a][b];[a]$copy[moves];[b]select='$pick',scale=${studio.qa.LOOK_W}:${studio.qa.LOOK_H}[small]",
+        "-map", "[moves]", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-", "-map", "[small]", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", file.clone()], h, mp4)?
+    let bytes = match try std.sys.Fs.read(file) { .Ok(b) => b, .Err(e) => fail Problem { message: "could not read $file: $e" } }
+    let size = studio.qa.LOOK_W * studio.qa.LOOK_H * 3
+    (m, [bytes.view_of()[i * size..(i + 1) * size].to_vec() for i in 0..bytes.len() / size])
+}
+
+priv fn metered(args: Vec<str>, h: u64, mp4: str) -> studio.qa.Moves.Meter needs { std.sys.Process } fails { Problem } {
+    let c = started(args)?
+    let m = studio.qa.Moves.Meter.new(studio.qa.CUT_W, h)
+    let read = try meter_all(mut c, mut m)
+    let said = finished(read, move c)?
+    if m.seen == 0 { fail Problem { message: "no picture in $mp4: $said" } }
+    m
+}
+
+priv fn meter_all(mut c: std.sys.IoChild, mut m: studio.qa.Moves.Meter) fails { Problem } {
+    let size = m.w * m.h
     let bytes = std.bytes.Bytes.new()
     while more(mut c, mut bytes)? { while bytes.len() >= size { m.see(bytes.view_of()[0..size]); keep_from(mut bytes, size) } }
 }

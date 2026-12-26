@@ -42,6 +42,23 @@ test "a film that keeps its direction is told nothing, and one on every frame is
     assert kept(5, [90, 60, 200], [120])? == ["direction.inks", "direction.cuts"]
 }
 
+/// What QA says of a film that declares `hold`, with events every `every` frames, whose picture
+/// changes `after` frames past each of its own multiples of `gap`.
+priv fn counted(hold: u64, every: u64, gap: u64, after: u64) -> Vec<str> fails { std.json.Bad } {
+    let hits = ["{\"id\": \"e$i\", \"frame\": ${i * every}}" for i in 0..600 / every]
+    let film = Film.parse("{ \"fps\": 60, \"totalFrames\": 600, \"events\": [${std.text.join(hits, ",")}], \"direction\": { \"hold\": $hold } }")?
+    let .Some(d) = film.direction else { return ["no direction"] }
+    let p = rendered(film, [if i > after && i % gap == after { 0.01 } else { 0.0002 } for i in 0..600u64], [0, 0, 0])
+    [f.check.clone() for f in Direction.check(d, p).findings]
+}
+
+test "a held picture is judged by the film's own count, which every event starts again" {
+    assert counted(12, 10, 10, 0)? == []
+    assert counted(5, 600, 5, 0)? == []
+    assert counted(5, 600, 5, 2)? == ["direction.hold"]
+    assert counted(5, 600, 10, 0)? == ["direction.hold"]
+}
+
 priv fn texture(x: u64, y: u64) -> f32 { (128.0 + 60.0 * std.f64.sin(x.to_f64() * 0.35) * std.f64.cos(y.to_f64() * 0.29)).to_f32() }
 
 /// A frame whose picture, or only the block in the middle of it, has moved `by` pixels.
@@ -55,5 +72,17 @@ test "a camera is what carries the whole frame, not something large that passes"
         c.see(frame(whole, 0))
         c.see(frame(whole, 2))
         assert c.carried[0] == whole
+    }
+}
+
+test "a rail is a camera that slides, not something that crosses a standing frame" {
+    let film = Film.parse("{ \"fps\": 60, \"totalFrames\": 600, \"direction\": { \"camera\": \"rail\" } }")?
+    let .Some(d) = film.direction else { std.r#test.fail_msg("no direction"); return }
+    for whole in [true, false] {
+        let c = Camera.new(60.0)
+        for i in 0..12u64 { c.see(frame(whole, 2 * i)) }
+        let p = rendered(film, changes(1), [0, 0, 0])
+        p.pan = .Some(c)
+        assert [f.check.clone() for f in Direction.check(d, p).findings] == (if whole { [] } else { ["direction.camera"] })
     }
 }

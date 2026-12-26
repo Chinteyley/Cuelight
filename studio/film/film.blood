@@ -110,7 +110,8 @@ priv fn load() -> Film needs { std.sys.Fs } fails { cues.Error, std.sys.IoError,
     let sheet = cues.compile(source, voice_manifest: manifest, voice_files: takes, track_feel: feel)?
     let top = std.json.Value.parse(source) catch { _ => { fail cues.Error { at: "cues.json", message: "not valid JSON" } } }
     let tel = text_or_empty("assets/telemetry.json")?
-    Film { cue: cues.Cue.new(sheet), tel: telemetry(tel)?, w: side(top, "width")?, h: side(top, "height")?, direction: kit.Direction.new(sheet.direction.clone()), sheet }
+    let (w, h) = (side(top, "width")?, side(top, "height")?)
+    Film { cue: cues.Cue.new(sheet), tel: telemetry(tel)?, w, h, direction: kit.Direction.new(sheet.direction.clone(), std.f64.min(w, h)), sheet }
 }
 
 priv fn side(top: std.json.Value, key: str) -> f64 fails { cues.Error } {

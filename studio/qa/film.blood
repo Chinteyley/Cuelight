@@ -150,6 +150,7 @@ pub fn Film.parse(source: str) -> Film fails { std.json.Bad } {
     let payoff = ""
     let shape = ""
     if part(v, "treatment") is .Some(t) { payoff = text(t, "payoff"); shape = text(t, "payoffShape") }
+    let direction = read_direction(v, [e.frame for e in events])
     Film {
         title: text(v, "title"),
         fps: whole(v, "fps", 60).to_u64(),
@@ -163,6 +164,6 @@ pub fn Film.parse(source: str) -> Film fails { std.json.Bad } {
         swing, track,
         payoff: move payoff,
         payoff_shape: if shape == "" { "lift" } else { move shape },
-        direction: read_direction(v),
+        direction: move direction,
     }
 }

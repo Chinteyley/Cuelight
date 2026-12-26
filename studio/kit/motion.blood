@@ -25,13 +25,15 @@ pub struct Move {
     pub weight: Weight = .Medium
     /// How far it first pulls back, as a share of the distance: 0.04 to 0.1 for something alive.
     pub windup: f64 = 0.0
-    /// The frame's short side in the units of the distance.
-    pub span: f64 = 1080.0
+    /// The frame's short side in the units of the distance. 0 is 1080, or the film's own when a
+    /// [[Direction]] moves it.
+    pub span: f64 = 0.0
 }
 
 /// Seconds a move takes: the same push needs longer for something farther or heavier.
 pub fn travel_time(distance: f64, how: Move = Move {}) -> f64 {
-    std.f64.max(0.15, 0.65 * std.f64.sqrt(mass(how.weight) * std.f64.abs(distance) / how.span))
+    let span = if how.span > 0.0 { how.span } else { 1080.0 }
+    std.f64.max(0.15, 0.65 * std.f64.sqrt(mass(how.weight) * std.f64.abs(distance) / span))
 }
 
 /// Rest to rest with the least jerk, the curve a hand or a dolly follows.

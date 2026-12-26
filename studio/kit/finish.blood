@@ -4,14 +4,14 @@
 ///
 /// ```blood
 /// let at = s.film.direction.at(at)                                    // each held picture is a new print
-/// plates(mut c, STAGE, at, d.ink(0), d.ink(1)) { c => poster(mut c, at) }     // draw it in those two inks
+/// plates(mut c, STAGE, at, d.ink(0), d.ink(1)) { mut c => poster(mut c, at) }     // draw it in those two inks
 ///
 /// let l = lantern(s.film.direction.at(at).sec(60), 960.0, 520.0)          // shadow play: the lamp, on the cloth
 /// l.cloth(mut c, STAGE, hex(0xF3E3C2))
-/// l.cast(mut c, STAGE, 0.02 + 0.5 * away) { c => bird(mut c) }          // drawn at the size it has on the cloth
+/// l.cast(mut c, 0.02 + 0.5 * away) { mut c => bird(mut c) }             // drawn at the size it has on the cloth
 ///
 /// feed(mut c)                                                         // what was on the glass before
-/// scan(mut c, PAGE, t, 1.2) { c, when => hand(mut c, when) }              // each strip keeps its own moment
+/// scan(mut c, PAGE, t, 1.2) { mut c, when => hand(mut c, when) }          // each strip keeps its own moment
 ///
 /// let (x, y) = rail(t, 900.0, [stop_at(0.0, 0.0, 0.0), stop_at(2.0, 1200.0, 800.0)])
 /// ```

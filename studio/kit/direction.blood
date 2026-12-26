@@ -19,7 +19,8 @@ namespace kit
 /// The film's rules, as `s.film.direction`.
 pub struct Direction { pub rules: cues.Direction, pub drive: Drive }
 
-pub fn Direction.new(move rules: cues.Direction) -> Direction { Direction { drive: Drive { hand: rules.hand }, rules: move rules } }
+/// `span` is the film's short side, in canvas units.
+pub fn Direction.new(move rules: cues.Direction, span: f64 = 1080.0) -> Direction { Direction { drive: Drive { hand: rules.hand, span }, rules: move rules } }
 
 /// The start of the picture that shows at `at`. On ones it is `at` itself, blur and all.
 pub fn Direction.at(d: Direction, at: cues.Time) -> cues.Time {
@@ -40,7 +41,7 @@ pub fn Direction.lean(d: Direction, t: f64, distance: f64, how: Move = Move {}) 
 pub fn Direction.travel(d: Direction, distance: f64, how: Move = Move {}) -> f64 { d.drive.travel(distance, how) }
 
 /// What moves things at `at`, with the film's `break` in it.
-pub fn Direction.during(d: Direction, at: cues.Time) -> Drive { Drive { hand: d.rules.hand_at(at.frame) } }
+pub fn Direction.during(d: Direction, at: cues.Time) -> Drive { Drive { hand: d.rules.hand_at(at.frame), span: d.drive.span } }
 
 /// One of the film's inks, in the order written. Black when it declares none.
 pub fn Direction.ink(d: Direction, i: u64) -> draw.Color {
@@ -48,18 +49,25 @@ pub fn Direction.ink(d: Direction, i: u64) -> draw.Color {
 }
 
 /// What a bumped tripod does to the frame at each new picture: `(x, y, turn)`, in canvas units for
-/// a frame `span` on its short side, and radians.
-pub fn Direction.nudge(d: Direction, at: cues.Time, span: f64 = 1080.0) -> (f64, f64, f64) {
+/// a frame `span` on its short side (the film's own when 0), and radians.
+pub fn Direction.nudge(d: Direction, at: cues.Time, span: f64 = 0.0) -> (f64, f64, f64) {
     let n = d.rules.picture(at.frame).to_u64()
-    let reach = span * 0.0019
+    let reach = (if span > 0.0 { span } else { d.drive.span }) * 0.0019
     ((dice(71, n) - 0.5) * 2.0 * reach, (dice(72, n) - 0.5) * 2.0 * reach, (dice(73, n) - 0.5) * 0.0035)
 }
 
 /// A [[cues.Force]] at work.
 @derive(Copy)
-pub struct Drive { pub hand: cues.Hand }
+pub struct Drive {
+    pub hand: cues.Hand
+    /// What a distance is measured against when a [[Move]] doesn't say.
+    pub span: f64 = 1080.0
+}
+
+priv fn Drive.sized(d: Drive, how: Move) -> Move { if how.span > 0.0 { how } else { Move { span: d.span, ..how } } }
 
 pub fn Drive.land(d: Drive, t: f64, distance: f64, how: Move = Move {}) -> f64 {
+    let how = d.sized(how)
     match d.hand.force {
         .Ease => land(t, distance, how),
         // Every tick ends on the music, the last one on the cue.
@@ -73,6 +81,7 @@ pub fn Drive.land(d: Drive, t: f64, distance: f64, how: Move = Move {}) -> f64 {
 }
 
 pub fn Drive.leave(d: Drive, t: f64, distance: f64, how: Move = Move {}) -> f64 {
+    let how = d.sized(how)
     match d.hand.force {
         .Ease => leave(t, distance, how),
         // It answers at once, so the jerk comes first and the wait after.
@@ -86,6 +95,7 @@ pub fn Drive.leave(d: Drive, t: f64, distance: f64, how: Move = Move {}) -> f64 
 }
 
 pub fn Drive.travel(d: Drive, distance: f64, how: Move = Move {}) -> f64 {
+    let how = d.sized(how)
     let far = std.f64.max(1e-6, std.f64.abs(distance) / how.span * d.hand.metres)
     match d.hand.force {
         .Ease => { let main = travel_time(distance, how); if how.windup > 0.0 { main * 1.238 } else { main } }
@@ -108,6 +118,7 @@ pub fn Drive.travel(d: Drive, distance: f64, how: Move = Move {}) -> f64 {
 }
 
 pub fn Drive.lean(d: Drive, t: f64, distance: f64, how: Move = Move {}) -> f64 {
+    let how = d.sized(how)
     let .Swing { length, damping } = d.hand.force else { return 0.0 }
     let far = std.f64.max(1e-6, std.f64.abs(distance) / how.span * d.hand.metres)
     let away = Hung.new(length, damping, far).at(t + d.travel(distance, how)).1 * far / length

@@ -75,51 +75,60 @@ priv fn length_of(mp4: str) -> u64 needs { std.sys.Process } fails { Problem } {
     std.num.parse_u64(output("ffprobe", ["-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", mp4.clone()])?.trim()) ?? 0
 }
 
-/// A render's look, decoding it only the first time.
-priv fn look_of(cache: str, mp4: str) -> Option<studio.qa.Look> needs { std.sys.Fs, std.sys.Process } fails { Problem } {
-    if !exists(mp4) { return .None }
-    if (try std.json.decode<studio.qa.Look>(recall(cache, "look", mp4)?)) is .Ok(l) { return .Some(l) }
-    let n = length_of(mp4)?
-    if n < 16 { return .None }
-    let look = studio.qa.Look.of(small_frames(mp4, studio.qa.look_frames(n))?)
-    if look is .Some(l) { remember(cache, "look", mp4, digest(mp4)?, std.json.encode(l)) }
-    look
+/// What a render shows of a film: its look, and how it moves and ends.
+struct Seen { look: Option<studio.qa.Look>, manner: Option<studio.qa.Manner> }
+
+fn Seen.save(s: Seen, cache: str, mp4: str, sum: str) needs { std.sys.Fs } {
+    if s.look is .Some(l) { remember(cache, "look", mp4, sum, std.json.encode(l)) }
+    if s.manner is .Some(m) { remember(cache, "hand", mp4, sum, std.json.encode(m)) }
 }
 
-/// How a render moves and ends, decoding it only the first time.
-priv fn manner_of(cache: str, mp4: str) -> Option<studio.qa.Manner> needs { std.sys.Fs, std.sys.Process } fails { Problem } {
-    if !exists(mp4) { return .None }
-    if (try std.json.decode<studio.qa.Manner>(recall(cache, "manner", mp4)?)) is .Ok(m) { return .Some(m) }
+/// Both from one decode, and only the first time.
+priv fn seen_in(cache: str, mp4: str) -> Seen needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let out = Seen { look: .None, manner: .None }
+    if !exists(mp4) { return out }
+    if (try std.json.decode<studio.qa.Look>(recall(cache, "look", mp4)?)) is .Ok(l) { out.look = .Some(l) }
+    if (try std.json.decode<studio.qa.Manner>(recall(cache, "hand", mp4)?)) is .Ok(m) { out.manner = .Some(m) }
+    if out.look.is_some() && out.manner.is_some() { return out }
     let n = length_of(mp4)?
-    if n < 60 { return .None }
-    // Before any fade at the very end
-    let last = small_frames(mp4, [n - 1 - std.num.max(n * 3 / 100, 24)])?
-    if last.is_empty() { return .None }
-    let found = studio.qa.Manner { moves: moves(mp4)?, plain: studio.qa.plain_share(last[0]) }
-    remember(cache, "manner", mp4, digest(mp4)?, std.json.encode(found))
-    .Some(found)
+    // Too short to say anything of
+    if n < 16 || (n < 60 && out.look.is_some()) { return out }
+    let want = studio.qa.look_frames(n)
+    let last = studio.qa.last_look(n)
+    if !want.contains(last) { want.push(last); want.sort() }
+    let _ = std.sys.Fs.make_dir_all(cache) ?? ()
+    let (pid, nonce) = std.sys.Fs.temp_seed("seen")
+    let small = std.path.join(cache, ".seen-$pid-$nonce.rgb")
+    defer { let _ = std.sys.Fs.remove(small) ?? () }
+    let (meter, frames) = once(mp4, want, small)?
+    if frames.len() != want.len() { return out }
+    out.look = studio.qa.Look.of([frames[i].clone() for i in 0..want.len() if studio.qa.look_frames(n).contains(want[i])])
+    for i in 0..want.len() { if want[i] == last { out.manner = studio.qa.Manner.of(meter, frames[i]) } }
+    out.save(cache, mp4, digest(mp4)?)
+    out
 }
 
 /// One film's fingerprint; `.None` for a folder that isn't a film.
-priv fn fingerprint(film: str, cache: str, look: Option<studio.qa.Look>, pace: Option<f64>) -> Option<studio.qa.Fingerprint> needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+priv fn fingerprint(film: str, cache: str, own: Option<Seen>, pace: Option<f64>) -> Option<studio.qa.Fingerprint> needs { std.sys.Fs, std.sys.Process } fails { Problem } {
     let path = std.path.join(film, "cues.json")
     if !exists(path) { return .None }
     let fonts: Vec<studio.qa.FontFile> = []
     font_files(std.path.join(film, "assets"), mut fonts)
     let changed = match try std.sys.Fs.stat(resolved(path)) { .Ok(s) => s.modified.ns.to_f64() / 1e9, .Err(_) => 0.0 }
+    // A film that is still rendering has no look yet; that says nothing about this one.
+    let seen = if own is .Some(s) { s } else { seen_in(cache, std.path.join(film, "out.mp4")) catch { Problem { .. } => Seen { look: .None, manner: .None } } }
     studio.qa.Fingerprint.of(studio.qa.FilmFiles {
         name: std.path.file_name(resolved(film)) ?? film.clone(), sheet: read_text(path)?, resolved: maybe_text(std.path.join(film, "cues.resolved.json")),
         code: scene_code(film), fonts, changed,
-        // A film that is still rendering has no look yet; that says nothing about this one.
-        look: if look.is_some() { look.clone() } else { match try look_of(cache, std.path.join(film, "out.mp4")) { .Ok(l) => l, .Err(_) => .None } },
-        manner: match try manner_of(cache, std.path.join(film, "out.mp4")) { .Ok(m) => m, .Err(_) => .None }
+        look: seen.look.clone(), manner: seen.manner,
         cuts_per_min: if pace.is_some() { pace } else { known_pace(film) },
     })
 }
 
-/// Compares `film` with every other film under `root`. `.None` when it has no sheet.
-priv fn siblings(film: str, root: str, cache: str, look: Option<studio.qa.Look>, pace: Option<f64>) -> Option<studio.qa.Siblings> needs { std.sys.Fs, std.sys.Process } fails { Problem } {
-    let .Some(me) = fingerprint(film, cache, look, pace)? else { return .None }
+/// Compares `film` with every other film under `root`. `own` is what its render shows, when that was
+/// just measured. `.None` when it has no sheet.
+priv fn siblings(film: str, root: str, cache: str, own: Option<Seen>, pace: Option<f64>) -> Option<studio.qa.Siblings> needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let .Some(me) = fingerprint(film, cache, own, pace)? else { return .None }
     let others: Vec<studio.qa.Fingerprint> = []
     let mine = resolved(film)
     for n in names(root) {

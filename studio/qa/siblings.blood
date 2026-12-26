@@ -27,6 +27,12 @@ pub struct Manner {
     pub plain: f64
 }
 
+/// `.None` for a render too short to say.
+pub fn Manner.of(meter: Moves.Meter, last: [u8]) -> Option<Manner> {
+    if meter.seen < 60 || last.is_empty() { return .None }
+    .Some(Manner { moves: meter.read(), plain: plain_share(last) })
+}
+
 /// The share of a small RGB picture that lies within a shade of its median colour.
 pub fn plain_share(frame: [u8]) -> f64 {
     let n = frame.len() / 3

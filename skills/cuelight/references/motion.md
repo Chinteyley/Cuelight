@@ -39,7 +39,7 @@ let y = 1350.0 - 620.0 * p
 let q = leave(s.cue.since(at, s.open), 900.0, weight: .Heavy)
 ```
 
-- `land` and `leave` start from rest and return to rest, so a heavier thing visibly takes longer to start and to stop. Set `span` to the frame's short side when it isn't 1080, or to scene units for 3D.
+- `land` and `leave` start from rest and return to rest, so a heavier thing visibly takes longer to start and to stop. Set `span` to the frame's short side when it isn't 1080, or to scene units for 3D. `s.film.direction.land` and `leave` know the frame's size themselves.
 - If a move doesn't fit before its beat, shorten the distance or start earlier. Don't make a heavy thing light.
 - `spring(t, distance, bounce: 0.1)` is for things that are springy: a popover, a button, a rubber toy. `bounce` 0 to 0.15 for UI, up to 0.35 for one playful accent. Metal, glass, doors and cameras never overshoot.
 

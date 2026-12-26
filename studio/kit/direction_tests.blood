@@ -72,3 +72,12 @@ test "without a direction moves are the kit's own" {
     let at = cues.Time { frame: 7, sub: 0.25 }
     assert d.at(at) == at
 }
+
+test "a move over the same share of the frame takes the same time at any size" {
+    for force in LAWS {
+        let (large, small) = (driven(force, 5), driven(force, 5))
+        small.span = 720.0
+        assert std.f64.abs(large.travel(1080.0) - small.travel(720.0)) < 1e-9 && std.f64.abs(large.land(-0.2, 540.0) - small.land(-0.2, 360.0)) < 1e-9
+        assert small.travel(720.0, span: 1080.0) == large.travel(720.0)
+    }
+}
