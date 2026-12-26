@@ -13,6 +13,8 @@ namespace world
 
 const ARMS: (str, str) = ("upper_arm.L", "upper_arm.R")
 const ELBOWS: (str, str) = ("forearm.L", "forearm.R")
+const HANDS: (str, str) = ("hand.L", "hand.R")
+const EYES: (str, str) = ("eye.L", "eye.R")
 const FEET: (str, str) = ("foot.L", "foot.R")
 
 /// The bones the moves use, left and right as the character has them. The names are Blender's usual ones;
@@ -20,6 +22,8 @@ const FEET: (str, str) = ("foot.L", "foot.R")
 pub struct Actor {
     /// How tall the file has it, in its own units.
     pub tall: f64 = 1.0
+    /// How tall it stands in the film, in metres. Jumps and ears take their time from it: gravity is real.
+    pub stands: f64 = 0.44
     /// How far out a raised arm goes to clear the head. About 1 for a mascot with a big one.
     pub room: f64 = 0.35
     pub hips: str = "hips"
@@ -27,14 +31,19 @@ pub struct Actor {
     pub head: str = "head"
     pub arms: (str, str) = ARMS
     pub elbows: (str, str) = ELBOWS
+    pub hands: (str, str) = HANDS
     pub feet: (str, str) = FEET
+    /// Bones that turn the eyes. Empty names for a face without them.
+    pub eyes: (str, str) = EYES
+    /// What swings by itself once the acting is [[Actor.alive]]: `[flap("ear.L", .Left), flap("ear.R", .Right)]`.
+    pub loose: Vec<Loose> = []
 }
 
 /// A character from Mixamo.
 pub fn mixamo(tall: f64) -> Actor {
     Actor {
         tall, hips: "mixamorig:Hips", chest: "mixamorig:Spine2", head: "mixamorig:Head",
-        arms: ("mixamorig:LeftArm", "mixamorig:RightArm"), elbows: ("mixamorig:LeftForeArm", "mixamorig:RightForeArm"),
+        arms: ("mixamorig:LeftArm", "mixamorig:RightArm"), elbows: ("mixamorig:LeftForeArm", "mixamorig:RightForeArm"), hands: ("mixamorig:LeftHand", "mixamorig:RightHand"), eyes: ("", ""),
         feet: ("mixamorig:LeftFoot", "mixamorig:RightFoot"),
     }
 }
@@ -86,7 +95,7 @@ priv fn Actor.arm(a: Actor, move p: Pose, side: Side, up: (f64, f64, f64), low: 
     }
 }
 
-priv fn Actor.both(a: Actor, move p: Pose, up: (f64, f64, f64), low: (f64, f64, f64)) -> Pose { a.arm(a.arm(move p, .Left, up, low), .Right, up, low) }
+fn Actor.both(a: Actor, move p: Pose, up: (f64, f64, f64), low: (f64, f64, f64)) -> Pose { a.arm(a.arm(move p, .Left, up, low), .Right, up, low) }
 
 // --- moves ----------------------------------------------------------------------------------
 
@@ -116,11 +125,16 @@ pub fn Actor.shake(a: Actor, t: f64, n: f64 = 2.0, long: f64 = 0.9) -> Pose {
     Pose.new().turn(a.head, y: 24.0 * sin(u * n) * std.f64.sin(u * std.f64.PI))
 }
 
-/// One arm up, the hand going to and fro.
+/// One arm up, the hand going to and fro and all of the body with it: the hip out under it, the chest leaning
+/// away, the elbow a little ahead of the hand.
 pub fn Actor.wave(a: Actor, t: f64, side: Side = .Left) -> Pose {
-    let to = sin(t * 2.1)
+    let hand = sin(t * 2.1)
+    let elbow = sin(t * 2.1 + 0.11)
     let s = match side { .Left => 1.0, .Right => -1.0 }
-    a.arm(Pose.new().turn(a.head, z: s * 7.0).turn(a.chest, z: s * 4.0), side, (1.0 + a.room * 0.3, 0.55, 0.15), (a.room + 0.45 * to, 1.0, 0.15))
+    let shoulder = match side { .Left => a.arms.0.clone(), .Right => a.arms.1.clone() }
+    let p = Pose.new().shift(a.hips, x: s * (0.022 + 0.006 * sin(t * 1.05)) * a.tall, y: -0.008 * a.tall * (1.0 + sin(t * 2.1 - 0.2))).turn(a.hips, z: -3.0 * s)
+        .turn(a.chest, z: s * (7.0 + 2.0 * elbow), y: -5.0 * s).turn(a.head, z: -s * (5.0 + 2.5 * hand), y: 4.0 * s).shift(shoulder, y: 0.02 * a.tall)
+    a.arm(move p, side, (1.0 + a.room * 0.3 + 0.12 * elbow, 0.60, 0.15), (a.room + 0.55 * hand, 1.0, 0.15))
 }
 
 /// Both arms up. `beat` pumps them.
@@ -137,29 +151,6 @@ pub fn Actor.shrug(a: Actor, k: f64) -> Pose {
 /// A bow, `k` from 0 to 1.
 pub fn Actor.bow(a: Actor, k: f64) -> Pose {
     a.arm(a.arm(a.base(0.02 * k).turn(a.hips, x: 18.0 * k).turn(a.chest, x: 22.0 * k).turn(a.head, x: 14.0 * k), .Left, (0.5, -1.0, mix(0.0, 0.7, k)), (mix(0.4, -1.0, k), mix(-1.0, 0.1, k), 0.8)), .Right, (0.7, -1.0, -0.4 * k), (0.8, -1.0, -0.6 * k))
-}
-
-/// A jump over `u` from 0 to 1: down, up `high` of its own height, down again, and it settles. It leaves the
-/// ground at 0.25 and lands at 0.75; [[Actor.lifted]] says how high it is, for a camera or a shadow.
-pub fn Actor.jump(a: Actor, u: f64, high: f64 = 0.5) -> Pose {
-    if u <= 0.0 || u >= 1.0 { return Pose.new().stand(a.feet.0).stand(a.feet.1) }
-    let up = a.lifted(u, high)
-    // Knees: a deep one before, tucked on top, deep again at landing
-    let crouch = if u < 0.25 { soft(u / 0.17) * (1.0 - soft((u - 0.17) / 0.08)) } else if u < 0.75 { 0.0 } else { let k = (u - 0.75) / 0.25; 0.95 * soft(k / 0.16) * (1.0 - soft((k - 0.2) / 0.7)) }
-    let air = std.f64.max(1.0 - std.f64.abs(u - 0.5) * 4.0, 0.0)
-    let tuck = 0.05 * a.tall * soft(air)
-    let reach = if u < 0.25 { -crouch } else { soft((u - 0.25) / 0.10) * (1.0 - soft((u - 0.62) / 0.3)) }
-    let fast = if u > 0.25 && u < 0.75 { std.f64.pow(std.f64.abs(u - 0.5) * 4.0, 2.0) * soft((u - 0.25) / 0.05) * soft((0.75 - u) / 0.05) } else { 0.0 }
-    let p = Pose.new().stand(a.feet.0, y: up + tuck, z: -tuck * 0.4).stand(a.feet.1, y: up + tuck, z: -tuck * 0.4)
-        .shift(a.hips, y: up - 0.07 * a.tall * crouch).turn(a.chest, x: 12.0 * crouch - 6.0 * soft(air)).turn(a.head, x: -8.0 * reach + 6.0 * crouch)
-        .squash(1.0 - 0.16 * crouch + 0.09 * fast)
-    a.both(move p, (0.55 + a.room * std.f64.max(reach, 0.0), reach, 0.1 - 0.5 * crouch), (0.4 + a.room * 0.6 * std.f64.max(reach, 0.0), mix(-1.0, 1.0, soft(reach * 0.5 + 0.5)), 0.2 - 0.6 * crouch))
-}
-
-/// How high a [[Actor.jump]] has it, in the file's units.
-pub fn Actor.lifted(a: Actor, u: f64, high: f64 = 0.5) -> f64 {
-    let k = (u - 0.25) * 2.0
-    if k <= 0.0 || k >= 1.0 { 0.0 } else { 4.0 * k * (1.0 - k) * high * a.tall }
 }
 
 /// Walking on the spot, one step a count; move its place [[Actor.pace]] forward for each.

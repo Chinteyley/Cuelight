@@ -3,13 +3,16 @@
 Any rigged character in a `.glb` can act in a film: it jumps, waves, dances and pulls faces on the cue sheet's beats, posed by the scene's own code. No clip has to be made elsewhere.
 
 ```blood
-fn bear() -> Actor { Actor { tall: 2.0, room: 1.1 } }
+fn bear() -> Actor { Actor { tall: 2.0, stands: 0.44, room: 1.1, loose: [flap("ear.L", .Left), flap("ear.R", .Right)] } }
 
+// Once, in the setup: all he does in the film, by the second
+let hop = bear().leap(land_seconds, high: 0.36)
+let act = bear().alive(0.0, 24.0) { t => bear().idle(t).with(bear().looks(t, [glance(1.0, 0.0, 24.0)])).with(hop.pose(t)).show("big_smile", 1.0) }
+
+// On every frame
 fn party(s: Shots, at_: cues.Time) -> Scene needs { World, draw.Stage } {
-    let beat = s.cue.beat(at_)
     let q = Scene.new(camera, sky)
-    let p = bear().dance(beat, .Floss).with(bear().look(20.0, 0.0)).show("big_smile", 1.0).show("blink", blinks(beat * 0.5))
-    q.model(puppet("assets/bear.glb", p), HERE, 0.44)
+    q.model(puppet("assets/bear.glb", s.act.at(s.cue.beat(at_) * 60.0 / s.cue.bpm)), HERE, 0.44)
     q
 }
 ```
@@ -22,19 +25,30 @@ This sits in a scene file with `namespace world`; elsewhere every name starts wi
 - **Colours mixed from nodes come out plain.** The script names those materials. Give them a plain colour or bake them to a picture, then compare a still with the owner's own render, part by part: belly, inside of the mouth, cheeks.
 - **From Mixamo:** any character converted to `.glb`, with `mixamo(tall)` for the actor.
 - **Any other rig:** say the names, `Actor { tall: 1.8, hips: "Pelvis", chest: "Spine2", head: "Head", arms: ("LArm", "RArm"), ... }`. A name that isn't in the file is answered with those that are.
-- `tall` is its height in the file's own units. `room` is how far out a raised arm has to go to clear the head: 0.35 for a person, about 1 for a mascot that is mostly head.
+- `tall` is its height in the file's own units, `stands` its height in the film in metres: jumps and ears take their time from it. `room` is how far out a raised arm has to go to clear the head: 0.35 for a person, about 1 for a mascot that is mostly head.
 - **Look at the rest pose, a wave and a floss first** (`cue sheet`). Hands sinking into a belly or a head show there; widen `room` or aim the arm yourself.
 
 ## Acting
 
-- **Moves:** `idle(t)`, `look(right, up)`, `nod`, `shake`, `wave`, `cheer(beat)`, `shrug(k)`, `bow(k)`, `jump(u, high)`, `walk(step)`, and `dance(beat, step)` with `.Bop`, `.Point`, `.Twist`, `.Floss`, `.Robot`, `.Jacks`. `cue parts world` lists them under `Actor`, and `cue parts world.Actor.dance` shows one in full.
+- **Moves:** `idle(t)`, `looks(t, glances)`, `look(right, up)`, `nod`, `shake`, `wave`, `cheer(beat)`, `shrug(k)`, `bow(k)`, `leap(lands, high)`, `spin(t, turns)`, `walk(step)`, `act(t, keys)`, and `dance(beat, step)` with `.Bop`, `.Point`, `.Twist`, `.Floss`, `.Robot`, `.Jacks`. `cue parts world` lists them under `Actor`, and `cue parts world.Actor.dance` shows one in full.
 - **They mix.** `a.with(b)` does both, `a.toward(b, k)` goes from one to the other. Change moves over a quarter to half a beat.
-- **Time comes from the cue sheet.** `s.cue.beat(at)` runs on in beats, and every hit is on the whole number. A `jump` lands at `u = 0.75`, so put that on the beat: `u = (beat - landing) / beats_long + 0.75`.
+- **Time comes from the cue sheet.** `s.cue.beat(at)` runs on in beats, and every hit is on the whole number. A `leap` is given the second it lands.
 - **By hand:** `turn("head", x: 12.0)` in degrees, `shift("hips", y: -0.05)`, `aim("upper_arm.L", (1.0, 0.4, 0.2))` points a limb whatever way the file has it, `stand("foot.L")` keeps a foot planted while the hips move, `reach("hand.L", (0.1, 0.3, 0.2))` takes a hand somewhere, `squash(0.85)`, and `show("smile", 1.0)` for a shape key. `show("blink", ...)` moves `blink.L` and `blink.R`.
-- **What makes it alive:** `blinks(t)`; eyes and head before the body; ears, tails and hoods a few frames late (take the value at `t - 0.05`); a squash on landing; stillness before a gag. Never leave it at rest: `idle` goes under everything.
 - **Faces read small.** Hold one for at least a beat, and turn the head to the lens for it.
 - **Clips too:** `puppet(path, p, t, clip: "Walk")` plays a clip and puts the pose on top.
 - **Many of them:** build the `puppet` once a pose, then place it as often as you like; copies cost little, new poses cost some.
+
+## Not stiff
+
+Stiff means that every part starts and stops on the same frame. These undo it:
+
+- **`alive(from, to) { t => pose }` goes round everything.** Chest, head, arms and hands follow the pose on springs, each a little later than the last, and settle; ears given as `loose: [flap(...)]` fold back and flap. Hits stay on their beat, because the springs know what comes. One `alive` for the whole film, with an `if` for each act inside it, joins the acts too. Hips, feet and faces are as you pose them, so ease those yourself.
+- **`leap` has real gravity.** A small character's jump is short: 0.36 of 44 cm is up and down in 0.36 seconds. For a longer one jump higher; `gravity: 0.6` floats. It loads for 17 frames before it goes, so leave room before the beat.
+- **What it touches moves when it is touched.** `hop.meets(height)` is the second the top of its head gets there. Start the other thing's reaction from that, never from a beat of its own, and pick `high` so that it does get there.
+- **Eyes, head, chest, in that order:** `looks(t, [glance(second, right, up), ...])`. It blinks on a big turn. When something hits it, the body goes first and the look comes after.
+- **Key poses:** `act(t, [key_pose(1.0, crouched), key_pose(2.0, proud)])` draws back, goes, hits each on its second and keeps creeping. Give each at least a third of a second.
+- **Left isn't right.** Give one arm another height, one foot another moment.
+- **`idle` goes under everything**, except the held breath before a gag. `act.stiff()` names arms that snap, a T-pose and a body gone dead: `test "he is alive" { assert act.stiff() == "" }`.
 
 ## Words as things
 
@@ -43,6 +57,7 @@ This sits in a scene file with `namespace world`; elsewhere every name starts wi
 ## Making it a film people send on
 
 - One joke that a still explains. The character gets orders, and does them a little wrong.
-- The beat is the edit: one order an act, the hit on the bar, silence before the biggest one.
+- The beat is the edit: the hit on the bar, silence before the biggest one. After two orders of the same length, the third is interrupted by what the second did: three demonstrations in a row are a list, not a joke.
+- In a crowd the viewer looks for the one they know. Keep it apart by place, colour or by being the one who does it wrong.
 - Text the viewer needs stays 2D over the shot. The 3D word is a prop.
 - Put the product's own name or screen in the character's world by the last third, not on a card only.

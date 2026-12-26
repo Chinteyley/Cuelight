@@ -1,0 +1,114 @@
+/// Weight, delay and settling, on plain numbers.
+namespace world
+
+fn teddy() -> Actor { Actor { tall: 2.0, room: 1.1, loose: [flap("ear.L", .Left), flap("ear.R", .Right)] } }
+
+test "a sprung part goes too far by as much as it should, and settles" {
+    for (damp, over) in [(0.8f64, 0.015f64), (0.6, 0.095), (0.45, 0.205)] {
+        let q = spring3(3.5, damp, 1.0 / FINE)
+        let now: (f64, f64) = (0.0, 0.0)
+        let most = 0.0
+        for _ in 0..720u64 { now = q.on(now, 1.0); most = std.f64.max(most, now.0) }
+        assert std.f64.abs(most - 1.0 - over) < 0.01
+        assert std.f64.abs(now.0 - 1.0) < 0.001
+    }
+}
+
+test "a jump has real weight, and nothing in it snaps" {
+    for high in [0.16f64, 0.36, 0.7] {
+        let h = teddy().leap(3.0, high: high)
+        let dt = 0.001
+        let t = h.starts() - 0.1
+        while t < 4.6 {
+            let (a, b) = (h.weight(t), h.weight(t + dt))
+            // Its speed is the slope of its height, all the way through
+            assert std.f64.abs((b.0 - a.0) / dt - (a.1 + b.1) * 0.5) < 0.02
+            assert std.f64.abs(b.1 - a.1) < 0.25
+            t += dt
+        }
+        let top = h.leaves() + h.air * 0.5
+        assert std.f64.abs(h.height(top) - high * 0.44) < 1e-6 && std.f64.abs(h.weight(3.0).0) < 1e-9
+        assert std.f64.abs(h.height(top + 0.05) - (high * 0.44 - 0.5 * 9.81 * 0.0025)) < 1e-6
+    }
+}
+
+test "what hangs over a jump is hit when the head gets there" {
+    let h = teddy().leap(3.0, high: 0.36)
+    let .Some(t) = h.meets(0.56) else { assert false; return }
+    assert t > h.leaves() && t < h.leaves() + h.air * 0.5
+    assert std.f64.abs(h.length(t) * 0.44 + h.height(t) - 0.56) < 0.005
+    assert h.meets(h.top() + 0.05).is_none()
+}
+
+test "alive, a jump out of standing about has no snaps, and the parts arrive one after the other" {
+    let a = teddy()
+    let h = a.leap(2.0)
+    let act = a.alive(0.0, 4.0) { t => a.idle(t).with(h.pose(t)) }
+    assert act.stiff() == ""
+    // A turn everything makes at once at 1 s: when each is half way
+    let turn = a.alive(0.0, 3.0) { t =>
+        let k = soft((t - 0.9) / 0.1)
+        Pose.new().turn("chest", y: 20.0 * k).turn("head", y: 20.0 * k)
+    }
+    let half = [0.0f64, 0.0]
+    for i in 0..360u64 {
+        let t = i.to_f64() / 120.0
+        let p = turn.at(t)
+        for (n, bone) in [(0u64, "chest"), (1u64, "head")] { if half[n] == 0.0 && p.holds(bone).turn.y > 10.0 { half[n] = t } }
+    }
+    assert half[0] > 0.9 && half[0] < 1.05 && half[1] - half[0] > 0.02
+}
+
+test "ears fold back as it lands and swing past where they rest" {
+    let a = teddy()
+    let h = a.leap(2.0)
+    let act = a.alive(0.0, 4.0) { t => a.idle(t).with(h.pose(t)) }
+    let (least, most) = (0.0f64, 0.0f64)
+    for i in 0..60u64 { let x = act.at(2.0 + i.to_f64() / 60.0).holds("ear.L").turn.x.to_f64(); least = std.f64.min(least, x); most = std.f64.max(most, x) }
+    assert least < -10.0 && most > 5.0
+    assert std.f64.abs(act.at(3.9).holds("ear.L").turn.x.to_f64()) < 3.0
+}
+
+test "a stiff performance is told so" {
+    let a = teddy()
+    let snap = a.alive(0.0, 2.0) { t => a.idle(0.0) }
+    assert snap.stiff().contains("nothing moves")
+    let tee = a.alive(0.0, 2.0) { t => a.both(a.idle(t), (1.0, 0.0, 0.0), (1.0, 0.0, 0.0)) }
+    assert tee.stiff().contains("arms held straight out")
+}
+
+test "eyes are there first, then the head, then the chest" {
+    let a = teddy()
+    let to = [glance(1.0, 30.0, 0.0)]
+    let p = a.looks(1.1, to)
+    let (eye, head, chest) = (p.holds("eye.L").turn.y, p.holds("head").turn.y, p.holds("chest").turn.y)
+    assert eye > 6.0 && head < 3.0 && chest == 0.0
+    let q = a.looks(2.0, to)
+    assert std.f32.abs(q.holds("head").turn.y + q.holds("chest").turn.y - 30.0) < 0.01 && std.f32.abs(q.holds("eye.L").turn.y) < 2.0
+}
+
+test "a key pose is hit on its second, after drawing back" {
+    let a = teddy()
+    let keys = [key_pose(0.0, Pose.new().turn("head", x: 0.0)), key_pose(1.0, Pose.new().turn("head", x: 20.0))]
+    assert std.f32.abs(a.act(1.0, keys).holds("head").turn.x - 20.0) < 0.01
+    assert a.act(0.79, keys).holds("head").turn.x < -1.0
+    assert a.act(1.5, keys).holds("head").turn.x > 20.2
+    // No step where one part of it gives way to the next
+    for i in 0..1999u64 {
+        let t = i.to_f64() / 1000.0
+        assert std.f32.abs(a.act(t + 0.001, keys).holds("head").turn.x - a.act(t, keys).holds("head").turn.x) < 0.3
+    }
+}
+
+test "a spin ends where it began, feet and all" {
+    let a = teddy()
+    assert a.spin(0.0).yaw == 0.0 && std.f64.abs(a.spin(3.0, turns: 2.0).yaw - 720.0) < 1e-6
+    assert a.spin(0.2).yaw < -20.0
+    for i in 0..300u64 { let t = i.to_f64() / 100.0; assert std.f64.abs(a.spin(t + 0.001).yaw - a.spin(t).yaw) < 3.0 }
+}
+
+test "a limb laid over another goes as far as it is aimed" {
+    let p = Pose.new().aim("arm", (0.0, -1.0, 0.0)).with(Pose.new().aim("arm", (1.0, 0.0, 0.0), 0.5))
+    let v = p.aimed[0].1
+    assert v.k == 1.0 && std.f32.abs(v.to.x + v.to.y) < 0.001
+}

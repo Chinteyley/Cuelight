@@ -8,10 +8,10 @@ This is one proven shape (`structure: arc`), not the only one. Round 1 films all
 
 | Beat | Window | Job | What wins on X |
 | --- | --- | --- | --- |
-| **1. Kill-Shot / Anomaly Hook** | `0–3 s` | Stop the scroll muted | Declare the old way dead, OR show an undeniable contradiction (`"1 seat. 2 confirmed buyers. Both tests passed."`). Frame 0 IS the X thumbnail — never open black or on a logo. |
+| **1. Kill-Shot / Anomaly Hook** | `0–3 s` | Stop the scroll muted | Declare the old way dead, OR show an undeniable contradiction (`"1 seat. 2 confirmed buyers. Both tests passed."`). Frame 0 IS the X thumbnail — never open black or on a logo. **Something the viewer can see has changed because of the product by 1 s**; a sentence that types itself in over a still picture is not that. |
 | **2. Friction / Setup** | `3–7 s` | Ground the pain in 1–2 cuts | Show the broken state, slow terminal, or green tests lying before the tool steps in. |
 | **3. Kinetic Live Proof** | `7–20 s` | Prove the product works, at real speed or visibly sped up (`motion.md`, "Tell the viewer how time runs") | Real product UI in the kit's windows and devices with anticipatory spring camera zooms (`≤ 2.0×`), synthetic cursor clicks synced to `ui.click` / `key.burst`, one clear before → after flip, and one memorable twist/detail. |
-| **4. Clean Lockup + Loop** | `20–24 s` | Leave one repeatable line + URL | Brand name, single 5–8 word tagline, repo/site URL, subtle proof badge. Hold ≥ 2 s while light/pulse stays alive; echo frame 0 for a clean X autoplay loop. |
+| **4. Clean Lockup + Loop** | `20–24 s` | Leave one repeatable line + URL | Brand name, single 5–8 word tagline, repo/site URL, subtle proof badge. Bring the name in during the last result, not on a card after it, and keep the loudest hit for the result. Hold ≥ 2 s while light/pulse stays alive; echo frame 0 for a clean X autoplay loop. |
 
 ## 2. Silent-First, Foley-Rewarded
 
