@@ -8,7 +8,7 @@ test "a film's look is remembered for the same file and for a copy of it" {
         defer { let _ = std.sys.Fs.remove_tree(dir) ?? () }
         std.sys.write_text("$dir/out.mp4", "a film")?
         let look = studio.qa.Look { ground: studio.qa.Ground { level: "dark", hue: .Some(3) }, layout: [0.5], accents: [7] }
-        remember("$dir/cache", "$dir/out.mp4", digest("$dir/out.mp4")?, look)
+        remember("$dir/cache", "look", "$dir/out.mp4", digest("$dir/out.mp4")?, std.json.encode(look))
         let known = std.json.encode(std.Option.Some(look))
         std.sys.write_text("$dir/copy.mp4", "a film")?
         // Neither is a video, so a look can only have come from the cache
