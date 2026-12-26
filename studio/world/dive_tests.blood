@@ -1,0 +1,53 @@
+namespace world
+
+priv fn three(round: bool) -> Dive {
+    dive([
+        Door { at: (0.4, 0.6, -5.0), size: 0.16, yaw: 4.0, opening: arch(1.6, 2.6) }
+        Door { at: (0.1, 0.3, -6.0), size: 0.12, yaw: -7.0, opening: arch(1.6, 2.6) }
+        Door { at: (-0.6, 0.0, -5.5), size: 0.2, yaw: 3.0, opening: arch(1.6, 2.6) }
+    ], round: round, from: (0.3, 0.5, 6.0))
+}
+
+test "a door is in the same place in the picture seen from either side of it, all the way there" {
+    let d = three(true)
+    for i in 0..3u64 { for n in 0..40u64 {
+        let .Some((there, _, _)) = d.crossing(i) else { assert false; return }
+        let k = there - 0.02 - n.to_f64() * 0.02
+        let (a, b) = (d.camera(i, k), d.camera(i + 1, k))
+        for q in [(-0.8f64, 0.0f64), (0.8, 0.0), (0.0, 2.6)] {
+            let p = d.doors[i].place().point(q.0, q.1, 0.0)
+            let (u, v) = (a.project(p, 1080.0, 1350.0), b.project((q.0, q.1, 0.0), 1080.0, 1350.0))
+            if v.2 > 0.05 { assert std.f64.hypot(u.0 - v.0, u.1 - v.1) < 0.1 }
+        }
+    } }
+}
+
+test "going round, the last picture is the first" {
+    let d = three(true)
+    assert p_len(p_sub(d.camera(3, 1.0).at, d.camera(0, 0.0).at)) < 1e-6 && p_len(p_sub(d.aims[3], d.aims[0])) < 1e-9
+    // Its doors come up again as they did
+    let (a, b) = (d.hole(0, 0.05, 1080.0, 1350.0), d.hole(3, 1.05, 1080.0, 1350.0))
+    assert a.len() == b.len() && std.f64.abs(a[0].0 - b[0].0) < 0.01 && std.f64.abs(a[0].1 - b[0].1) < 0.01
+}
+
+test "it goes through every opening, and says which one it would miss" {
+    assert three(true).misses() is .None && three(false).misses() is .None
+    let wide = dive([Door { at: (0.0, 0.5, -5.0), size: 0.1, opening: arch(0.3, 0.5) }], from: (3.0, 2.0, 6.0))
+    assert wide.misses() == .Some(0)
+    // One further on that stands before the one it came by
+    let back = dive([Door { at: (0.0, 0.5, -5.0) }, Door { at: (0.0, 0.5, 0.2) }])
+    assert back.misses() == .Some(1)
+}
+
+test "the hole opens until it is the whole frame, and by then the camera is not yet through" {
+    let d = three(false)
+    let .Some((there, _, _)) = d.crossing(0) else { assert false; return }
+    let was = 0.0
+    for n in 0..200u64 {
+        let k = there * n.to_f64() / 200.0
+        let now = spread(d.hole(0, k, 1080.0, 1350.0), 1080.0, 1350.0)
+        assert now >= was - 1e-6
+        was = now
+    }
+    assert fills(d.hole(0, there * 0.999, 1080.0, 1350.0), 1080.0, 1350.0) && !fills(d.hole(0, 0.0, 1080.0, 1350.0), 1080.0, 1350.0)
+}
