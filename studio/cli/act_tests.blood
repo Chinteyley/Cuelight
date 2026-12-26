@@ -40,9 +40,24 @@ test "a library's file is one body, whatever its names, its size and the way it 
 
 test "a file that isn't a dance says what is wrong with it" {
     let good = bvh([row(0.0, 0.0), row(0.0, 1.0), row(0.0, 2.0)])
-    for (text, why) in [("hello", "no motion"), (good.replace("LeftArm", "Left"), "no left arm; it has Hips"), (good.replace(" 95 ", " x "), "damaged"), ("$good 1 2 3\n", "a frame has 3 numbers")] {
+    for (text, why) in [("hello", "no motion"), (good.replace("LeftArm", "Left"), "no left arm; it has Hips"), (good.replace(" 95 ", " x "), "damaged"), ("$good 1 2 3\n", "a frame has 3 numbers"), (good.replace("Frames: 3", "Frames: 61"), "it has 61 frames, and has 3")] {
         let said = try { let _ = recorded_bvh(text)?; "" } catch { Stop { why, .. } => why }
         assert said.contains(why)
+    }
+}
+
+/// Four frames where the left knee also says where it is: `most` in the first three, `last` in the fourth.
+priv fn moving_knee(most: str, last: str) -> str {
+    let zeros = "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    let l = ["0 95 0 0 0 0 0 0 0 ${if i == 3 { last } else { most }} $zeros" for i in 0..4u64]
+    bvh(l).replace("OFFSET 0 -40 0\nCHANNELS 3 ", "OFFSET 0 -40 0\nCHANNELS 6 Xposition Yposition Zposition ").replace("JOINT RightLeg\n{\nOFFSET 0 -40 0\nCHANNELS 6 Xposition Yposition Zposition ", "JOINT RightLeg\n{\nOFFSET 0 -40 0\nCHANNELS 3 ")
+}
+
+test "a joint's own position in a file is its whole way from its parent, or what comes on top of its offset" {
+    for (most, last) in [("0 0 0", "0 -4 0"), ("0 -40 0", "0 -44 0")] {
+        let a = recorded_bvh(moving_knee(most, last))?
+        let long = [f[HIP].distance(f[KNEE]) / f[HIP + 1].distance(f[KNEE + 1]) for f in a.frames]
+        assert std.f32.abs(long[0] - 1.0) < 0.001 && std.f32.abs(long[long.len() - 1] - 1.1) < 0.001
     }
 }
 
@@ -70,6 +85,41 @@ test "it notes when a foot stands and when the body stops" {
     assert at(made, "frames") is .Some(f) && f.len() == a.frames.len()
 }
 
+test "a foot held up all along doesn't stand" {
+    let body = swung(0.0)
+    body[ANKLE] = v3(0.1, 0.55, 0.3); body[TOE] = v3(0.1, 0.58, 0.45)
+    let a = Recorded { fps: 30.0, rest: swung(0.0), frames: [body.clone() for _ in 0..60u64] }
+    assert stands(a, 0).is_empty() && stands(a, 1).len() == 1
+}
+
+test "somebody who only stands and breathes hits nothing" {
+    let frames = [[p.add(v3(0.0, 0.002 * std.f64.sin(i.to_f64() * 0.4), 0.0)) for p in swung(0.0)] for i in 0..60u64]
+    assert hits(Recorded { fps: 30.0, rest: swung(0.0), frames: move frames }).is_empty()
+    assert hits(Recorded { fps: 30.0, rest: swung(0.0), frames: [swung(0.0) for _ in 0..31u64] }).is_empty()
+}
+
+test "the last frame of a file is kept, whatever its thirtieths are rounded to" {
+    let a = Recorded { fps: 1.0 / 0.0333333, rest: swung(0.0), frames: [swung(i.to_f64() / 30.0) for i in 0..31u64] }
+    assert kept(a, 0.0, 30.0 * 0.0333333).frames.len() == 31
+}
+
+test "it never writes over the recording, by whatever name that goes" {
+    provide { std.sys.Host } {
+        let dir = private_dir()?
+        defer delete_tree(dir)
+        let video = "$dir/my test.check.mp4"
+        std.sys.write_text(video, "all there is")?
+        std.sys.write_text("$dir/dance.bvh", "all there is")?
+        std.sys.Fs.create_dir("$dir/in")?
+        std.sys.Fs.symlink(video, "$dir/in/linked.mp4")?
+        for (source, out) in [(video.clone(), "$dir/my test.act"), ("$dir/in/linked.mp4", "$dir/my test.act"), (video.clone(), "$dir/in/../my test.act"), ("$dir/dance.bvh", "$dir/dance.bvh")] {
+            let said = try { act([source.clone(), "-o", out.clone()])?; "" } catch { Stop { why, .. } => why, e => fail e }
+            assert said.contains("is the recording itself")
+        }
+        assert read_text(video)? == "all there is" && read_text("$dir/dance.bvh")? == "all there is"
+    }
+}
+
 /// What the tracker would say of somebody standing with an arm going up and down, while the camera drifts.
 priv fn watched(i: u64) -> Seen {
     let t = i.to_f64() / 30.0
@@ -94,6 +144,13 @@ test "a tracked dancer stands still under a moving camera, and one wild frame is
     let b = kept(a, 0.0, 2.9)
     for s in 0..2u64 { assert b.frames[0][ANKLE + s].distance(b.frames[80][ANKLE + s]) < 0.03 }
     assert stands(b, 0).len() == 1
+}
+
+test "frames nobody is found in at the start and the end keep their time, and are told" {
+    let all = [if i < 12 || i > 84 { Seen { t: i.to_f64() / 30.0, joints: [], places: [] } } else { watched(i) } for i in 0..90u64]
+    let (a, told) = danced(all)?
+    assert a.frames.len() == 90 && std.f64.abs(a.fps - 30.0) < 0.001 && told.contains("gap is 0.40s")
+    assert a.frames[0][WRIST_].distance(a.frames[11][WRIST_]) < 0.02
 }
 
 test "a video of nobody is no dance" {
