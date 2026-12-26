@@ -78,3 +78,85 @@ test "a still stretch is held and a moving one is drawn at several instants" {
         assert std.sys.Fs.exists(dir.join("a.mp4")?)?
     }
 }
+
+test "a path is cut and measured by its true length" {
+    let ring = Path.circle(100.0, 100.0, 50.0).route()
+    assert std.f64.abs(ring.length - std.f64.PI * 100.0) < 0.05
+    // A curve's own parameter runs unevenly; the distance doesn't.
+    let bent = Path.svg("M0 0 C 0 0 0 0 300 0 L300 100").route()
+    assert near(bent.length, 400.0)
+    let mid = bent.at(150.0)
+    assert std.f64.abs(mid.x - 150.0) < 1e-3 && near(mid.angle, 0.0)
+    assert std.f64.abs(bent.at(450.0).y - 150.0) < 1e-3
+    for (from, to, shift) in [(0.0f64, 0.25f64, 0.0f64), (0.4, 0.9, 0.35), (0.2, 0.3, -2.7)] {
+        let part = ring.cut(from, to, shift: shift)
+        assert std.f64.abs(part.route().length / ring.length - (to - from)) < 1e-3
+        // One pen stroke, even across the seam.
+        assert part.route().strands.len() == 1
+    }
+    // A part still on its way in doesn't show at the far end.
+    assert near(ring.cut(-0.1, 0.1).route().length / ring.length, 0.1)
+    let two = Path.svg("M0 0 H100 M0 50 H300").route()
+    assert near(two.cut(0.0, 0.5).bounds().w, 100.0) && near(two.cut(0.0, 0.5, each: true).bounds().w, 150.0)
+}
+
+test "a letter's outline is the letter, holes and all, and an emoji has none" {
+    provide { std.sys.Host, Live } {
+        let _ = Host.open(64, 64, 1.0)
+        defer Host.close()
+        let face = font("system", 100.0, weight: 700.0)
+        let o = text_path("O", 0.0, 0.0, face)
+        let g = Stage.layout("O", face, 0.0, .Left).glyphs[0]
+        assert o.route().strands.len() == 2
+        assert std.f64.abs(o.bounds().w - g.bw.to_f64() * 100.0) < 0.1
+        assert text_path("🚀", 0.0, 0.0, face).is_empty()
+        assert Stage.layout("🚀", face, 0.0, .Left).glyphs[0].is_picture()
+        let light = Stage.vary(g, "wght=200")
+        assert light.advance < g.advance && light.bw < g.bw
+    }
+}
+
+test "a line's direction decides which side a mark falls on, and pieces that join stay together" {
+    provide { std.sys.Host, Live } {
+        let _ = Host.open(64, 64, 1.0)
+        defer Host.close()
+        let plain = Stage.layout("API!", font("system", 50.0), 0.0, .Left)
+        let turned = Stage.layout("API!", font("system", 50.0, direction: .RightToLeft), 0.0, .Left)
+        for (b, first) in [(plain, 0u32), (turned, 3u32)] {
+            let left = 0
+            for i in 0..b.glyphs.len() { if b.glyphs[i].x < b.glyphs[left].x { left = i } }
+            assert b.glyphs[left].cluster == first
+        }
+        // Seen, lam and alef join; the meem after the alef starts afresh.
+        let word = Stage.layout("سلام", font("system", 50.0), 0.0, .Left)
+        let pieces = Set.new<u32>()
+        for g in word.glyphs { let _ = pieces.insert(g.letter) }
+        assert pieces.len() == 2
+        let khmer = Stage.layout("ខ្មែរ", font("system", 50.0), 0.0, .Left)
+        let stacks = Set.new<u32>()
+        for g in khmer.glyphs { let _ = stacks.insert(g.letter) }
+        assert stacks.len() == 2
+    }
+}
+
+test "outlines that change on every frame don't pile up, and one that is in use stays" {
+    provide { std.sys.Host, Live } {
+        let _ = Host.open(64, 64, 1.0)
+        defer Host.close()
+        let c = Canvas.new(64.0, 64.0)
+        let most: u32 = 0
+        let first: u32 = 0
+        for i in 0..3000 {
+            Host.turn()
+            c.reset()
+            c.path(Path.circle(30.0, 30.0, 20.0), ink(WHITE))
+            for k in 0..12 { c.stroke(Path.circle(i.to_f64() * 0.01, k.to_f64(), 300.0), 4.0, ink(WHITE)) }
+            let ids = [std.simd.u32x4.lane(x.refs, 2) for x in c.insts]
+            if i == 0 { first = ids[0] }
+            assert ids[0] == first
+            most = std.num.max(most, ids[12])
+        }
+        // 36,000 rings went by.
+        assert most < 12000
+    }
+}

@@ -28,7 +28,7 @@ launch parts kit        # every ready-made part, one line each
 launch parts kit.window kit.Window     # options, defaults and source
 ```
 
-The kit has moving type and captions, app windows, browsers, phones and tablets, terminals and code editors, chats and notifications, a cursor and a touch, a camera, spotlights and callouts, clocks and calendars, paper and pen, charts, cuts and end cards. The files open with an example. In a terminal script, `Say.At` holds the next step until a second you give, so an answer prints on its cue, and `Say.Prompt` changes the prompt. Parts have no house look: pass colours and faces from the treatment.
+The kit has moving type and captions, letters on paths, morphs and keyframes, app windows, browsers, phones and tablets, terminals and code editors, chats and notifications, a cursor and a touch, a camera, spotlights and callouts, clocks and calendars, paper and pen, charts, cuts and end cards. The files open with an example. In a terminal script, `Say.At` holds the next step until a second you give, so an answer prints on its cue, and `Say.Prompt` changes the prompt. Parts have no house look: pass colours and faces from the treatment.
 
 ## A scene
 
@@ -69,6 +69,15 @@ pub fn main() -> u8 { provide { film.Live } { film.run({ move f => try kit.order
 ## Motion blur
 
 The shutter is on by default and only costs time where something moves. Objects and the camera should blur; things people read while they move shouldn't. Pass `crisp(at)` instead of `at` to interface, copy and cursors. `--shutter 0` turns it off.
+
+## Letters, paths and keys
+
+- `reveal` has nine styles: `.Rise`, `.Cut`, `.Slam`, `.Settle`, `.Swell`, `.Focus`, `.Wipe`, `.Decode` and `.Trace`, each with an `order` and a way out (`out:`). For a move of your own, `letters(mut c, l, paint, t, gap: 0.03) { u => Pose { ... } }` poses every letter, word or line: place, turn, scale, blur, colour, weight. Give both `crisp(at)`.
+- `draw.text_path` turns copy into a `draw.Path` to stroke, clip to or morph. Emoji have no outline and are left out. `c.stroke(path, 6.0, paint, to: k)` draws a line on, and `path.route().at(d)` is the point and angle at a distance.
+- `along` sets copy on any path; `fill: true` closes a ring of it without a seam. `morph(a, b).at(k)` turns one shape or word into another. Give it 0.3 to 0.5 s: letters with very different shapes (G to Q) fold a little halfway.
+- `play(t, [key(at, value, .Spring { bounce: 0.1 }), ...])` is a keyframe track for numbers, points, colours, rectangles and views. `chase_from` lets a goal take over from it.
+- A line with Arabic or Hebrew in it finds its own direction; `font(..., direction: .RightToLeft)` sets it. The system face has no bold Khmer, so name one: `font("Khmer MN", 90.0, weight: 700.0)`.
+- `studio/kit/examples/letters` shows each of these once.
 
 ## 3D
 

@@ -125,9 +125,11 @@ priv fn srgb_of(c: f64) -> f64 {
 pub fn Color.mix(a: Color, b: Color, t: f64) -> Color {
     let p = oklab(a)
     let q = oklab(b)
-    let l = lerp(p.0, q.0, t)
-    let u = lerp(p.1, q.1, t)
-    let v = lerp(p.2, q.2, t)
+    from_oklab(lerp(p.0, q.0, t), lerp(p.1, q.1, t), lerp(p.2, q.2, t), lerp(a.a, b.a, t))
+}
+
+/// A colour from OKLab numbers, as [[oklab]] gives them, and an alpha.
+pub fn from_oklab(l: f64, u: f64, v: f64, alpha: f64) -> Color {
     let x = l + 0.3963377774 * u + 0.2158037573 * v
     let y = l - 0.1055613458 * u - 0.0638541728 * v
     let z = l - 0.0894841775 * u - 1.2914855480 * v
@@ -138,11 +140,12 @@ pub fn Color.mix(a: Color, b: Color, t: f64) -> Color {
         r: srgb_of(4.0767416621 * r - 3.3077115913 * g + 0.2309699292 * s)
         g: srgb_of(-1.2684380046 * r + 2.6097574011 * g - 0.3413193965 * s)
         b: srgb_of(-0.0041960863 * r - 0.7034186147 * g + 1.7076147010 * s)
-        a: lerp(a.a, b.a, t)
+        a: alpha
     }
 }
 
-priv fn oklab(c: Color) -> (f64, f64, f64) {
+/// Lightness, green to red and blue to yellow: numbers that blend the way the eye expects.
+pub fn oklab(c: Color) -> (f64, f64, f64) {
     let r = linear_of(c.r)
     let g = linear_of(c.g)
     let b = linear_of(c.b)

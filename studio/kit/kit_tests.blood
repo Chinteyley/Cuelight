@@ -41,7 +41,66 @@ test "balanced lines use no more lines than needed and share the words evenly" {
 test "words that read from right to left get their places from the shaped line" {
     // "ab cd": the first word lies on the right.
     assert turned_words([2, 5], [(4, 0.0), (3, 10.0), (2, 20.0), (1, 25.0), (0, 35.0)]) == [25.0, 0.0]
-    assert turned_words([2, 5], [(0, 0.0), (1, 10.0), (2, 20.0), (3, 25.0), (4, 35.0)]).len() == 0
+    assert turned_words([2, 5], [(0, 0.0), (1, 10.0), (2, 20.0), (3, 25.0), (4, 35.0)]) == [0.0, 25.0]
+}
+
+test "letters go in the order asked for, each one once" {
+    assert ranks(4, .Start) == [0.0, 1.0, 2.0, 3.0] && ranks(4, .End) == [3.0, 2.0, 1.0, 0.0]
+    assert ranks(5, .Center) == [2.0, 1.0, 0.0, 1.0, 2.0] && ranks(4, .Center) == [1.0, 0.0, 0.0, 1.0]
+    assert ranks(5, .Edges) == [0.0, 1.0, 2.0, 1.0, 0.0]
+    let mixed = ranks(30, .Shuffle, 4)
+    assert mixed == ranks(30, .Shuffle, 4) && mixed != ranks(30, .Shuffle, 5)
+    mixed.sort_by { (a: f64, b: f64) -> std.Ordering => if a < b { .Less } else { .Greater } }
+    assert mixed == ranks(30, .Start)
+}
+
+test "a word keeps its mark on the side its line reads to" {
+    provide { std.sys.Host, draw.Live } {
+        let _ = draw.Host.open(64, 64, 1.0)
+        defer draw.Host.close()
+        let l = lay("استخدم API! الآن", rect(0.0, 0.0, 900.0, 100.0), font("system", 50.0))
+        assert l.rtl && l.words[1].text == "API!" && l.words[0].x > l.words[1].x
+        let set = letters_of(l, l.words[1])
+        for g in set { if g.cluster == 3 { for other in set { assert g.x <= other.x } } }
+    }
+}
+
+test "keys are met on time, a hold holds, and a flow doesn't stop or swing past" {
+    let keys = [key(1.0, 0.0f64), key(2.0, 100.0, .Flow), key(3.0, 150.0, .Flow), key(4.0, 150.0, .Hold), key(5.0, 0.0, .Curve { x1: 0.7, y1: 0.0, x2: 0.2, y2: 1.0 })]
+    assert play(0.0, keys) == 0.0 && near(play(2.0, keys), 100.0) && near(play(3.0, keys), 150.0) && play(3.7, keys) == 150.0 && near(play(9.0, keys), 0.0, 1e-4)
+    // As fast just after the middle key as just before it, and not standing still.
+    let (before, after) = (play(2.0, keys) - play(1.999, keys), play(2.001, keys) - play(2.0, keys))
+    assert near(before, after, 1e-3) && before > 0.03
+    for i in 0..100 { assert play(1.0 + 0.02 * i.to_f64(), keys) <= 150.0 + 1e-9 }
+    // A spring is still settling when its hold begins, and doesn't freeze there.
+    let sprung = [key(0.0, 0.0f64), key(0.4, 100.0, .Spring { bounce: 0.4 }), key(3.0, 100.0, .Hold), key(3.5, 0.0)]
+    assert near(play(0.401, sprung) - play(0.4, sprung), play(0.4, sprung) - play(0.399, sprung), 0.02)
+    assert near(play(2.9, sprung), 100.0, 0.05)
+    // A goal takes over at the speed the keys had.
+    let taken: Vec<f64> = [chase_from(t, [goal(1.5, 400.0)]) { t => play(t, [key(1.0, 0.0f64), key(2.0, 100.0, .Linear)]) } for t in [1.5f64, 1.501]]
+    assert near(taken[0], 50.0, 1e-3) && near(taken[1] - taken[0], 0.1, 0.05)
+}
+
+test "a morph ends on the shapes it was given, opens holes and never turns itself inside out" {
+    let icons = ["M6 4 L20 12 L6 20 Z", "M6 4 H10 V20 H6 Z M14 4 H18 V20 H14 Z", "M3 5 H21 V8 H3 Z M3 10.5 H21 V13.5 H3 Z M3 16 H21 V19 H3 Z", "M5 3 L12 10 L19 3 L21 5 L14 12 L21 19 L19 21 L12 14 L5 21 L3 19 L10 12 L3 5 Z", "M12 2 L15 9 L22 9.3 L16.6 13.8 L18.5 21 L12 17 L5.5 21 L7.4 13.8 L2 9.3 L9 9 Z", "M13 2 L4 14 H11 L10 22 L20 9 H13 Z"]
+    for i in 0..icons.len() { for k in 0..icons.len() {
+        let (a, b) = (draw.Path.svg(icons[i]), draw.Path.svg(icons[k]))
+        let m = morph(a, b)
+        assert m.at(0.0).polylines(0.1).len() == a.polylines(0.1).len() && m.at(1.0).polylines(0.1).len() == b.polylines(0.1).len()
+        // Right next to each end it is still that shape, and halfway no part has crossed itself.
+        assert near(ink_in(m.at(0.0005)), ink_in(a), 0.5) && near(ink_in(m.at(0.9995)), ink_in(b), 0.5)
+        for line in m.at(0.5).polylines(0.1) { assert crossings(line.points, true) == 0 }
+    } }
+    let (disc, ring) = (draw.Path.circle(0.0, 0.0, 50.0), draw.Path.circle(0.0, 0.0, 50.0))
+    ring.add(draw.Path.circle(0.0, 0.0, 20.0).reversed())
+    let opening = morph(disc, ring)
+    assert near(ink_in(opening.at(0.4)), ink_in(disc), 30.0) && ink_in(opening.at(0.8)) < ink_in(disc) && ink_in(opening.at(0.8)) > ink_in(ring)
+}
+/// The area a path fills, holes taken off.
+priv fn ink_in(p: draw.Path) -> f64 {
+    let sum = 0.0f64
+    for line in p.polylines(0.01) { sum += ring_of(line.points, true).area }
+    std.f64.abs(sum)
 }
 
 test "a landing rests on the cue and a goal set mid-move takes over without a jump" {

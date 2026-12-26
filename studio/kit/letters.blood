@@ -1,0 +1,516 @@
+/// Letters that move one by one, however you like, and type that rides a path. The copy is shaped
+/// first and moved after, so kerning, ligatures, Khmer stacks, joined Arabic and emoji all survive.
+///
+/// ```blood
+/// let l = lay("Made by hand", rect(90.0, 300.0, 900.0, 200.0), font("system", 150.0, weight: 700.0))
+/// // Each letter drops in from a tilt, the middle ones first
+/// letters(mut c, l, ink(INK), t, order: .Center, gap: 0.03) { u =>
+///     let k = spring(u.t, u.size, weight: .Light)
+///     Pose { dy: -u.size * (1.0 - k), turn: 0.3 * (1.0 - k), opacity: u.t / 0.1 }
+/// }
+/// // A wave of weight that never moves a neighbour
+/// letters(mut c, l, ink(INK), t, gap: 0.0) { u => Pose { weight: 500.0 + 300.0 * std.f64.sin(3.0 * u.t - 6.0 * u.across) } }
+/// // Copy round a ring, turning
+/// along(mut c, "FRESH EVERY MORNING · ", draw.Path.circle(540.0, 700.0, 260.0), face, ink(INK), shift: 60.0 * t, fill: true)
+/// ```
+///
+/// Ready-made moves are styles of [[reveal]]. Copy is read while it moves, so give these a `t`
+/// counted from `crisp(at)`.
+namespace kit
+
+/// Who goes first when a row starts one after another.
+@derive(Copy, Eq)
+pub enum Order {
+    /// In reading order, which in Arabic and Hebrew is from the right.
+    Start,
+    End,
+    /// From the middle out.
+    Center,
+    /// From both ends in.
+    Edges,
+    /// In an order that looks like none, the same on every render.
+    Shuffle,
+}
+
+/// Each one's turn, 0 for whoever goes first: `t - 0.04 * turn[i]` is item `i`'s own clock.
+pub fn ranks(n: u64, order: Order, seed: u32 = 1) -> Vec<f64> {
+    let last = std.f64.max(n.to_f64() - 1.0, 0.0)
+    let mid = last * 0.5
+    let nearest = mid - std.f64.floor(mid)
+    if order == .Shuffle {
+        let draws: Vec<(f64, u64)> = [(dice(seed, i), i) for i in 0..n]
+        draws.sort_by { (a: (f64, u64), b: (f64, u64)) -> std.Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+        let out = Vec.filled<f64>(n, 0.0)
+        for i in 0..n { out[draws[i].1] = i.to_f64() }
+        return out
+    }
+    [match order {
+        .End => last - i.to_f64()
+        .Center => std.f64.abs(i.to_f64() - mid) - nearest
+        .Edges => mid - std.f64.abs(i.to_f64() - mid)
+        _ => i.to_f64()
+    } for i in 0..n]
+}
+
+/// A letter, word or line about to be drawn, as [[letters]] hands it over.
+@derive(Copy)
+pub struct Part {
+    /// Its place in reading order, and how many there are.
+    pub i: u64, pub n: u64
+    /// Seconds since its own start, negative before it.
+    pub t: f64
+    /// Its turn: 0 for the first to go, 1 for the next.
+    pub rank: f64
+    pub word: u64, pub line: u64
+    /// The middle of it, on its baseline, and its width.
+    pub x: f64, pub y: f64, pub w: f64
+    /// The size of the type, to measure moves with.
+    pub size: f64
+    /// Where it lies across the copy, 0 at the left to 1 at the right.
+    pub across: f64
+}
+
+/// How a part differs from the way it was set. `Pose {}` draws it as it is.
+pub struct Pose {
+    pub dx: f64 = 0.0
+    pub dy: f64 = 0.0
+    /// Radians, clockwise.
+    pub turn: f64 = 0.0
+    pub scale: f64 = 1.0
+    pub opacity: f64 = 1.0
+    /// Gaussian blur in canvas units.
+    pub blur: f64 = 0.0
+    /// Takes the place of the paint by its alpha: `hex(0xFF5A36, k)`.
+    pub color: draw.Color = draw.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    /// Another weight, 100 to 900, in a variable face; 0 keeps the one it was set in.
+    pub weight: f64 = 0.0
+    /// Other variable-font axes: `"wdth=80"`.
+    pub axes: str = ""
+    /// The height of the point that stays put while it turns or grows, in type sizes above the
+    /// baseline: 0 the baseline, 0.35 the middle of a small letter.
+    pub grip: f64 = 0.35
+}
+
+pub struct Letters {
+    pub by: Unit = .Letter
+    pub order: Order = .Start
+    /// Seconds between one start and the next. Less than a move takes, so they overlap.
+    pub gap: f64 = 0.03
+    /// Seconds from the first start to the last however long the copy is; it replaces `gap`.
+    pub over: f64 = 0.0
+    /// When each word starts, on the clock of `t`; its letters follow `gap` apart. See [[voice_times]].
+    pub times: Vec<f64> = []
+    pub seed: u32 = 1
+    /// Letters keep their places while their weight or width changes, so nothing shakes. `false`
+    /// lets the line open up around them, from the side the copy is aligned to. Set copy that holds
+    /// in the heaviest weight it reaches, so its letters have the room.
+    pub hold: bool = true
+}
+
+/// Glyphs that move as one, each with its place on the canvas, and what they span.
+struct Bunch { glyphs: Vec<(draw.Glyph, f64, f64)>, x0: f64, x1: f64, letter: u32 }
+
+/// A word taken apart into the smallest pieces that may be moved, in reading order.
+fn bunches(l: Lines, w: SetWord) -> Vec<Bunch> needs { draw.Stage } {
+    let out: Vec<Bunch> = []
+    for g in letters_of(l, w) {
+        let (x, y) = (w.x + g.x.to_f64(), w.y + g.y.to_f64())
+        let k: u64 = 0
+        while k < out.len() && out[k].letter != g.letter { k += 1 }
+        if k == out.len() { out.push(Bunch { glyphs: [], x0: x, x1: x, letter: g.letter }) }
+        out[k].glyphs.push((g, x, y))
+        out[k].x0 = std.f64.min(out[k].x0, x)
+        out[k].x1 = std.f64.max(out[k].x1, x + g.advance.to_f64())
+    }
+    // Glyphs come from left to right, which isn't always the order they are read in.
+    out.sort_by { (a: Bunch, b: Bunch) -> std.Ordering => a.letter.cmp(b.letter) }
+    out
+}
+
+/// A part and what it is made of.
+struct Bit { part: Part, bunches: Vec<Bunch> }
+
+/// Copy cut into parts, each with its own clock.
+fn bits_of(l: Lines, t: f64, how: Letters) -> Vec<Bit> needs { draw.Stage } {
+    let out: Vec<Bit> = []
+    let inner: Vec<u64> = []
+    let none = Part { i: 0, n: 0, t, rank: 0.0, word: 0, line: 0, x: 0.0, y: 0.0, w: 0.0, size: l.face.size, across: 0.5 }
+    for i in 0..l.words.len() {
+        let w = l.words[i]
+        let here = Part { word: i, line: w.line, y: w.y, ..none }
+        let parts = bunches(l, w)
+        match how.by {
+            .Letter => {
+                let k: u64 = 0
+                for b in move parts { out.push(Bit { part: here, bunches: [b] }); inner.push(k); k += 1 }
+            }
+            .Word => { out.push(Bit { part: here, bunches: move parts }); inner.push(0) }
+            .Line => {
+                if out.len() == 0 || out[out.len() - 1].part.line != w.line { out.push(Bit { part: here, bunches: [] }); inner.push(0) }
+                let last = out.len() - 1
+                for b in move parts { out[last].bunches.push(b) }
+            }
+        }
+    }
+    let n = out.len()
+    let turn = ranks(n, how.order, how.seed)
+    let most: f64 = 1.0
+    for r in turn { most = std.f64.max(most, r) }
+    let gap = if how.over > 0.0 { how.over / most } else { how.gap }
+    for i in 0..n {
+        let (x0, x1) = (std.f64.INFINITY, -std.f64.INFINITY)
+        for b in out[i].bunches { x0 = std.f64.min(x0, b.x0); x1 = std.f64.max(x1, b.x1) }
+        if x1 < x0 { x0 = 0.0; x1 = 0.0 }
+        let p = out[i].part
+        let start = if p.word < how.times.len() { how.times[p.word] + gap * inner[i].to_f64() } else { gap * turn[i] }
+        let mid = (x0 + x1) * 0.5
+        out[i].part = Part { i, n, t: t - start, rank: turn[i], x: mid, w: x1 - x0, across: if l.bounds.w > 0.0 { clamp01((mid - l.bounds.x) / l.bounds.w) } else { 0.5 }, ..p }
+    }
+    out
+}
+
+/// Draws set copy with every letter, word or line posed by a function of its own: where it is, how
+/// it turns and grows, its opacity, blur, colour and weight. `t` is seconds since the copy's cue; a
+/// part's `t` counts from its own start and is negative before it, so return `opacity: 0.0` to hide
+/// what hasn't come yet. A gradient stays in place across the line and travels with a letter that
+/// leaves it.
+pub fn letters(mut c: draw.Canvas, l: Lines, p: draw.Paint, t: f64, how: Letters, pose: (Part) -> Pose) needs { draw.Stage } {
+    let bits = bits_of(l, t, how)
+    let poses: Vec<Pose> = []
+    for b in bits { poses.push(pose(b.part)) }
+    // In place, letters are centred in their slots; otherwise a line hands each change on to the next.
+    let changed = Vec.filled<Vec<Bunch>>(0, [])
+    let moves: Vec<f64> = []
+    for i in 0..bits.len() {
+        let grown: f64 = 0.0
+        let set: Vec<Bunch> = []
+        let axes = axes_of(poses[i])
+        for b in bits[i].bunches {
+            let (bunch, more) = if axes.is_empty() { (b.clone(), 0.0f64) } else { b.varied(axes, how.hold) }
+            grown += more
+            set.push(bunch)
+        }
+        changed.push(move set)
+        moves.push(grown)
+    }
+    let shift = Vec.filled<f64>(bits.len(), 0.0)
+    if !how.hold { shift = opened(bits, moves, l.align) }
+    for i in 0..bits.len() {
+        let u = bits[i].part
+        for b in changed[i] { posed(mut c, b, p, poses[i], u.x, u.y, u.size, shift[i]) }
+    }
+}
+
+/// How far each part goes to make room for the ones that grew before it on its line.
+priv fn opened(bits: [Bit], grown: [f64], align: draw.Align) -> Vec<f64> {
+    let out = Vec.filled<f64>(bits.len(), 0.0)
+    for i in 0..bits.len() {
+        let (before, all) = (0.0f64, 0.0f64)
+        for k in 0..bits.len() {
+            if bits[k].part.line != bits[i].part.line { continue }
+            all += grown[k]
+            if bits[k].part.x < bits[i].part.x { before += grown[k] }
+        }
+        out[i] = before - match align { .Left => 0.0, .Center => all * 0.5, .Right => all }
+    }
+    out
+}
+
+priv fn axes_of(p: Pose) -> str {
+    if p.weight <= 0.0 { return p.axes.clone() }
+    if p.axes.is_empty() { "wght=${p.weight}" } else { "wght=${p.weight},${p.axes}" }
+}
+
+/// The same letters on other axes, and how much wider they are together.
+priv fn Bunch.varied(b: Bunch, axes: str, centred: bool) -> (Bunch, f64) needs { draw.Stage } {
+    let out: Vec<(draw.Glyph, f64, f64)> = []
+    let run = 0.0
+    for (g, x, y) in b.glyphs {
+        let v = draw.Stage.vary(g, axes)
+        out.push((v, x + run, y))
+        // A mark has no width of its own, so it stays on its letter.
+        if g.advance > 0.0 { run += (v.advance - g.advance).to_f64() }
+    }
+    if centred { for item in mut out { item.1 -= run * 0.5 } }
+    (Bunch { glyphs: move out, ..b.clone() }, run)
+}
+
+/// Draws letters posed about a point on their baseline.
+priv fn posed(mut c: draw.Canvas, b: Bunch, p: draw.Paint, pose: Pose, x: f64, y: f64, size: f64, shift: f64) {
+    if pose.opacity <= 0.0 || pose.scale <= 0.0 { return }
+    let paint = p
+    let over = pose.color.a > 0.0
+    if over && p.plain() is .Some(base) {
+        paint = ink(base.mix(pose.color.fade(1.0).solid(base.a), clamp01(pose.color.a)))
+        over = false
+    }
+    c.save()
+    let hold = y - pose.grip * size
+    c.shift(x + pose.dx + shift, hold + pose.dy)
+    if pose.turn != 0.0 { c.turn(pose.turn) }
+    if pose.scale != 1.0 { c.scale(pose.scale) }
+    c.shift(-x, -hold)
+    c.fade(pose.opacity)
+    let blur = std.f64.max(pose.blur, 0.0) / pose.scale
+    for (g, gx, gy) in b.glyphs {
+        c.glyph(g, gx, gy, paint, blur: blur)
+        if over { c.glyph(g, gx, gy, ink(pose.color), blur: blur) }
+    }
+    c.restore()
+}
+
+priv fn draw.Color.solid(c: draw.Color, a: f64) -> draw.Color { draw.Color { a, ..c } }
+
+// --- on a path --------------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct Along {
+    /// `.Left` starts at the path's start, `.Center` sits on its middle, `.Right` ends at its end.
+    pub align: draw.Align = .Left
+    /// Slides the copy along the path, in canvas units. It goes round a closed path for ever, and
+    /// runs straight on past the ends of an open one.
+    pub shift: f64 = 0.0
+    /// Lifts the baseline off the path; a negative number lowers it.
+    pub raise: f64 = 0.0
+    /// Opens or closes the letterspacing until the copy is as long as the path. Round a ring, end the
+    /// copy with a space or a dot and it meets itself with no seam.
+    pub fill: bool = false
+}
+
+/// Sets a line of copy along a path, letter by letter, each turned to the way the path runs under
+/// it and as far from its neighbours as it would be on a straight line, in a bend too. The letters
+/// stand on the left of the path's direction; [[draw.Path.reversed]] puts them on the other side. A gradient runs along the line: `x` is the distance from the copy's start.
+pub fn along(mut c: draw.Canvas, text: str, path: draw.Path, face: draw.Type, p: draw.Paint, how: Along = Along {}) needs { draw.Stage } {
+    ride(mut c, text, path, face, p, 0.0, how, Letters {}) { _ => Pose {} }
+}
+
+/// [[along]] with every letter posed as in [[letters]]: a turn, a move across the path (`dy`) or
+/// along it (`dx`), a fade. Both sets of options are passed whole:
+/// `ride(mut c, text, road, face, p, t, Along { align: .Center }, Letters { order: .Center }) { u => .. }`.
+pub fn ride(mut c: draw.Canvas, text: str, path: draw.Path, face: draw.Type, p: draw.Paint, t: f64, how: Along, turns: Letters, pose: (Part) -> Pose) needs { draw.Stage } {
+    let l = line(text, face)
+    let road = path.route()
+    // Letters are spaced where the eye measures them, halfway up a small letter, not at their feet.
+    let ruler = road.ruler(how.raise + 0.27 * face.size, face.size * 0.12)
+    // A closed path takes the space at the end of the copy too: it is between the last word and the first.
+    let spare = if how.fill && road.is_closed() { line("${text}|", face).bounds.w - line("${text.trim()}|", face).bounds.w } else { 0.0 }
+    let bits = bits_of(l, t, turns)
+    let extra = if how.fill { ruler.total - l.bounds.w - spare } else { 0.0 }
+    let gaps = std.f64.max(bits.len().to_f64() - (if road.is_closed() { 0.0 } else { 1.0 }), 1.0)
+    let wide = l.bounds.w + if how.fill { extra } else { 0.0 }
+    let start = match how.align { .Left => ruler.along(how.shift), .Center => ruler.along(road.length * 0.5 + how.shift) - wide * 0.5, .Right => ruler.along(road.length + how.shift) - wide }
+    for bit in bits {
+        let u = bit.part
+        let q = pose(u)
+        // Its place from the left, which in Arabic isn't its place in reading order.
+        let before = 0.0f64
+        if how.fill { for other in bits { if other.part.x < u.x { before += extra / gaps } } }
+        let axes = axes_of(q)
+        for b in bit.bunches {
+            let mid = (b.x0 + b.x1) * 0.5
+            // The way from one side of the letter to the other, so it stands level in a tight bend.
+            let half = std.f64.max((b.x1 - b.x0) * 0.5, u.size * 0.12)
+            let here = ruler.back(start + before + mid)
+            let (at, from, to) = (road.at(here), road.at(here - half), road.at(here + half))
+            c.save()
+            c.shift(at.x, at.y)
+            c.turn(if std.f64.hypot(to.x - from.x, to.y - from.y) > half * 0.2 { std.f64.atan2(to.y - from.y, to.x - from.x) } else { at.angle })
+            c.shift(-mid, -how.raise)
+            if axes.is_empty() { posed(mut c, b, p, q, mid, 0.0, u.size, 0.0) } else { posed(mut c, b.varied(axes, true).0, p, q, mid, 0.0, u.size, 0.0) }
+            c.restore()
+        }
+    }
+}
+
+/// How long a line runs beside a path at some height above it, for every distance along the path:
+/// longer over a hill, shorter in a valley.
+priv struct Ruler { sums: Vec<f64>, step: f64, length: f64, total: f64, closed: bool }
+
+priv fn draw.Route.ruler(r: draw.Route, height: f64, step: f64) -> Ruler {
+    let n = std.f64.ceil(std.f64.max(r.length, 1e-6) / step).to_u64()
+    let step = std.f64.max(r.length, 1e-6) / n.to_f64()
+    let sums: Vec<f64> = [0.0]
+    let last = r.at(0.0).angle
+    for i in 1..=n {
+        let angle = r.at(step * (if i == n && !r.is_closed() { r.length / step } else { i.to_f64() })).angle
+        let bend = angle - last
+        bend -= std.f64.round(bend / std.f64.TAU) * std.f64.TAU
+        last = angle
+        // Letters in a bend tighter than they are tall still get some room, and don't fly apart at a corner.
+        sums.push(sums[i - 1] + std.f64.max(0.4 * step, std.f64.min(2.5 * step, step + height * bend)))
+    }
+    Ruler { total: sums[n], sums: move sums, step, length: r.length, closed: r.is_closed() }
+}
+
+/// The length beside the path up to a distance along it.
+priv fn Ruler.along(r: Ruler, d: f64) -> f64 {
+    let laps = if r.closed { std.f64.floor(d / r.length) } else { 0.0 }
+    let x = d - laps * r.length
+    if x <= 0.0 || x >= r.length { return laps * r.total + if x <= 0.0 { x } else { r.total + x - r.length } }
+    let i = std.num.min((x / r.step).to_u64(), r.sums.len() - 2)
+    laps * r.total + lerp(r.sums[i], r.sums[i + 1], x / r.step - i.to_f64())
+}
+/// The distance along the path where the length beside it is `s`.
+priv fn Ruler.back(r: Ruler, s: f64) -> f64 {
+    let laps = if r.closed { std.f64.floor(s / r.total) } else { 0.0 }
+    let x = s - laps * r.total
+    if x <= 0.0 || x >= r.total { return laps * r.length + if x <= 0.0 { x } else { r.length + x - r.total } }
+    let (lo, hi) = (0u64, r.sums.len() - 1)
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if r.sums[mid] <= x { lo = mid } else { hi = mid }
+    }
+    laps * r.length + r.step * (lo.to_f64() + (x - r.sums[lo]) / std.f64.max(r.sums[hi] - r.sums[lo], 1e-12))
+}
+
+// --- ready-made moves, as styles of `reveal` --------------------------------------------------
+
+/// How long each style takes to bring one part in, in seconds.
+priv const SETTLE: f64 = 1.1
+priv const SWELL: f64 = 0.7
+priv const FOCUS: f64 = 0.7
+priv const DECODE: f64 = 0.45
+priv const TRACE: f64 = 0.95
+
+/// The styles of [[reveal]] that are built from [[letters]].
+fn dress(mut c: draw.Canvas, l: Lines, p: draw.Paint, t: f64, how: Reveal) needs { draw.Stage } {
+    if t < 0.0 && how.times.len() == 0 { return }
+    let size = l.face.size
+    let count = if l.words.len() > 0 { l.words[l.words.len() - 1].line + 1 } else { 0 }
+    let turn = ranks(count, how.order, how.seed)
+    match how.style {
+        .Settle => {
+            let times = l.words.map { w => turn[w.line] * how.gap * 1.8 }
+            for i in 0..how.times.len() { if i < times.len() { times[i] = how.times[i] } }
+            let hinge = match l.align { .Left => l.bounds.x, .Center => l.bounds.cx(), .Right => l.bounds.right() }
+            letters(mut c, l, p, t, gap: 0.0, times: move times) { u =>
+                let k = motion.ease_at(motion.Ease.snap(), clamp01(u.t / SETTLE).to_f32()).to_f64()
+                // Letting go starts slowly: a drift, gone before it gets anywhere.
+                let g = clamp01(how.out / 0.5)
+                Pose { dx: (u.x - hinge) * (0.13 * (1.0 - k) + 0.05 * g * g), opacity: ease(u.t / 0.5) * (1.0 - ease(g)) }
+            }
+        }
+        .Swell => {
+            let full = l.face.how.weight
+            letters(mut c, l, p, t, order: how.order, gap: how.gap * 0.6, times: how.times.clone(), seed: how.seed) { u =>
+                let k = ease(u.t / SWELL)
+                let g = ease((how.out - u.rank * 0.014) / 0.38)
+                Pose { weight: lerp(std.f64.min(full, 100.0), full, k * (1.0 - g)), opacity: ramp(u.t, 0.0, 0.16) * (1.0 - ramp(g, 0.6, 1.0)) }
+            }
+        }
+        .Focus => {
+            letters(mut c, l, p, t, by: how.by, order: how.order, gap: if how.by is .Letter { how.gap * 0.5 } else if how.by is .Line { how.gap * 1.8 } else { how.gap }, times: how.times.clone(), seed: how.seed) { u =>
+                let left = 1.0 - clamp01(u.t / FOCUS)
+                let g = clamp01((how.out - u.rank * 0.018) / 0.4)
+                // The blur of a lens grows evenly with how far off its focus is.
+                let off = left * left * left + g * g
+                Pose { blur: size * 0.22 * off, scale: 1.0 + 0.05 * off, opacity: ease(u.t / 0.4) * (1.0 - ease(g)) }
+            }
+        }
+        .Decode => decode(mut c, l, p, t, how)
+        .Trace => trace(mut c, l, p, t, how)
+        _ => uncover(mut c, l, p, t, how, turn)
+    }
+}
+
+/// Uncovers line after line with an edge as soft as the letters are thick.
+priv fn uncover(mut c: draw.Canvas, l: Lines, p: draw.Paint, t: f64, how: Reveal, turn: [f64]) needs { draw.Stage } {
+    let size = l.face.size
+    let soft = size * 0.55
+    for n in 0..turn.len() {
+        let (x0, x1, y) = (std.f64.INFINITY, -std.f64.INFINITY, 0.0f64)
+        let word = l.words.len()
+        for i in 0..l.words.len() {
+            let w = l.words[i]
+            if w.line != n { continue }
+            word = std.num.min(word, i)
+            x0 = std.f64.min(x0, w.x - size * 0.15); x1 = std.f64.max(x1, w.x + w.w + size * 0.15); y = w.y
+        }
+        if word == l.words.len() { continue }
+        let time = travel_time((x1 - x0) * 1.5, weight: .Light)
+        let start = if word < how.times.len() { how.times[word] } else { turn[n] * std.f64.max(how.gap * 1.8, time * 0.35) }
+        let (come, gone) = (ease((t - start) / time), ease((how.out - turn[n] * 0.05) / (time * 0.7)))
+        if come <= 0.0 || gone >= 1.0 { continue }
+        if come >= 1.0 && gone <= 0.0 { put_line(mut c, l, n, p); continue }
+        // Across from the side the line is read from.
+        let way = if l.rtl { -soft } else { soft }
+        let (first, last) = if l.rtl { (x1 + soft, x0 - soft) } else { (x0 - soft, x1 + soft) }
+        let (clear, solid) = (WHITE.fade(0.0), WHITE)
+        let box = rect(x0, y - size * 1.3, x1 - x0, size * 1.9)
+        c.layer(draw.Layer {}) { mut c =>
+            put_line(mut c, l, n, p)
+            c.blend(.Keep)
+            if come < 1.0 { let e = lerp(first, last, come); c.rect(box, c.linear(e - way, 0.0, e + way, 0.0, [draw.stop(0.0, solid), draw.stop(1.0, clear)])) }
+            if gone > 0.0 { let e = lerp(first, last, gone); c.rect(box, c.linear(e - way, 0.0, e + way, 0.0, [draw.stop(0.0, clear), draw.stop(1.0, solid)])) }
+        }
+    }
+}
+
+priv fn put_line(mut c: draw.Canvas, l: Lines, n: u64, p: draw.Paint) needs { draw.Stage } {
+    for w in l.words { if w.line == n { put(mut c, l, w, p) } }
+}
+
+priv const LETTERS: str = "abcdefghijklmnopqrstuvwxyz"
+priv const CAPITALS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+priv const FIGURES: str = "0123456789"
+
+/// When a letter that has started shows its next guess: each stays up longer than the last, like a
+/// wheel running down.
+priv const FLICKS: [f64; 7] = [0.0, 0.04, 0.085, 0.14, 0.205, 0.28, 0.365]
+
+priv fn decode(mut c: draw.Canvas, l: Lines, p: draw.Paint, t: f64, how: Reveal) needs { draw.Stage } {
+    let bits = bits_of(l, t, Letters { order: how.order, gap: how.gap * 0.7, times: how.times.clone(), seed: how.seed })
+    for bit in bits {
+        let u = bit.part
+        let gone = how.out - u.rank * 0.012
+        if u.t < 0.0 || gone >= 0.2 { continue }
+        let step: u64 = 0
+        while step < 6 && FLICKS[step + 1] <= u.t { step += 1 }
+        let guess = u.t < DECODE || gone > 0.0
+        if gone > 0.0 { step = 10 + (gone / 0.05).to_u64() }
+        for b in bit.bunches {
+            let (g, x, y) = b.glyphs[0]
+            if !guess { for (g, x, y) in b.glyphs { c.glyph(g, x, y, p) }; continue }
+            let pick = dice(how.seed + 31 * step.to_u32(), u.i)
+            let w = l.words[u.word]
+            let was = w.text.byte(g.cluster.to_u64())
+            let from = if b.glyphs.len() > 1 { "" } else if was >= 'a' && was <= 'z' { LETTERS } else if was >= 'A' && was <= 'Z' { CAPITALS } else if was >= '0' && was <= '9' { FIGURES } else { "" }
+            let other = g
+            if from.is_empty() {
+                // Another script guesses among the copy's own letters. A sign waits for its turn.
+                if was < 128 { continue }
+                let k = std.num.min((pick * bits.len().to_f64()).to_u64(), bits.len() - 1)
+                other = bits[k].bunches[0].glyphs[0].0
+            } else {
+                // The first of a few guesses that is about as wide, so letters don't run into each other.
+                let k = std.num.min((pick * from.len().to_f64()).to_u64(), from.len() - 1)
+                let least = std.f64.INFINITY
+                for i in 0..8 {
+                    let n = (k + 5 * i) % from.len()
+                    let made = draw.Stage.layout(from[n..n + 1], l.face, 0.0, .Left)
+                    if made.glyphs.len() == 0 { continue }
+                    let off = std.f64.abs(made.glyphs[0].advance.to_f64() / std.f64.max(b.x1 - b.x0, 1.0) - 1.0)
+                    if off < least { least = off; other = made.glyphs[0] }
+                    if least < 0.12 { break }
+                }
+            }
+            c.glyph(other, (b.x0 + b.x1 - other.advance.to_f64()) * 0.5, y, p.fade(0.55))
+        }
+    }
+}
+
+priv fn trace(mut c: draw.Canvas, l: Lines, p: draw.Paint, t: f64, how: Reveal) needs { draw.Stage } {
+    let width = l.face.size * 0.016
+    for bit in bits_of(l, t, Letters { order: how.order, gap: how.gap * 0.8, times: how.times.clone(), seed: how.seed }) {
+        let u = bit.part
+        let g = clamp01((how.out - u.rank * 0.014) / 0.45)
+        if u.t <= 0.0 || g >= 1.0 { continue }
+        let fill = ease((u.t - TRACE * 0.6) / (TRACE * 0.55)) * (1.0 - ease(g / 0.5))
+        let line = std.f64.max(1.0 - ease((u.t - TRACE * 0.95) / 0.3), ramp(g, 0.0, 0.25))
+        for b in bit.bunches { for (glyph, x, y) in b.glyphs {
+            if fill > 0.0 { c.glyph(glyph, x, y, p.fade(fill)) }
+            if line <= 0.0 { continue }
+            c.stroke(glyph.path(x, y), width, p.fade(line), from: ease(g), to: ease(u.t / TRACE), each: true)
+        } }
+    }
+}

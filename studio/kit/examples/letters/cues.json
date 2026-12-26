@@ -1,0 +1,29 @@
+{
+  "title": "letters",
+  "slug": "letters",
+  "product": "letters",
+  "schema": 3,
+  "width": 1080,
+  "height": 1350,
+  "fps": 60,
+  "sampleRate": 48000,
+  "bpm": 120,
+  "beatsPerBar": 4,
+  "durationSec": 24,
+  "seed": 11,
+  "treatment": { "key": "D minor", "product": "Overprint, an invented letterpress studio", "ending": "the name, pressed into its own colour" },
+  "acts": [{ "id": "film", "from": "0s", "to": "24s", "label": "Film", "energy": 0.5 }],
+  "score": { "sections": [], "chords": [], "bassline": [], "melody": [] },
+  "events": [
+    { "id": "draw", "at": "0s", "visual": { "text": "Drawn", "note": "Trace, and a trimmed line that runs round every letter" } },
+    { "id": "ring", "at": "3s", "visual": { "text": "set by hand · printed by foot · ", "road": "Copy goes where the road goes" } },
+    { "id": "drop", "at": "6s", "visual": { "text": "Sorts fall into place" } },
+    { "id": "weight", "at": "9s", "visual": { "text": "Heavy ink" } },
+    { "id": "styles", "at": "11.5s", "visual": { "settle": "Settle", "swell": "Swell", "focus": "Focus", "wipe": "Wipe", "decode": "Decode", "trace": "Trace" } },
+    { "id": "styles_out", "at": "14s" },
+    { "id": "icon", "at": "15s", "visual": { "from": "Type", "to": "Print" } },
+    { "id": "keys", "at": "18s", "visual": { "text": "Keyed" } },
+    { "id": "world", "at": "20.5s", "visual": { "arabic": "استخدم API! الآن", "khmer": "បោះពុម្ពដោយដៃ", "emoji": "Ink 🖋️ on 📄 paper" } },
+    { "id": "name", "at": "22.5s", "visual": { "text": "Overprint" } }
+  ]
+}
