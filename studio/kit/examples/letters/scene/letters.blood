@@ -1,0 +1,182 @@
+/// Written inside the kit's namespace so its parts go by their bare names.
+namespace kit
+
+pub struct Press {
+    cue: cues.Cue
+    ring: cues.Event, drop: cues.Event, weight: cues.Event, styles: cues.Event, out: cues.Event
+    icon: cues.Event, keys: cues.Event, world: cues.Event, end: cues.Event
+    drawn: str, round: str, road: str, sorts: str, heavy: str
+    names: Vec<str>
+    from: str, to: str, keyed: str, arabic: str, khmer: str, emoji: str, name: str
+    /// Two icons matched once, here, since they never change.
+    heart: Morph, bolt: Morph
+}
+
+const PLATE: draw.Rect = draw.Rect { x: 0.0, y: 0.0, w: 1080.0, h: 1350.0 }
+const STOCK: draw.Color = draw.Color { r: 0.925, g: 0.925, b: 0.91, a: 1.0 }
+const KEY: draw.Color = draw.Color { r: 0.07, g: 0.075, b: 0.09, a: 1.0 }
+const RED: draw.Color = draw.Color { r: 0.90, g: 0.24, b: 0.17, a: 1.0 }
+const BLUE: draw.Color = draw.Color { r: 0.12, g: 0.25, b: 0.72, a: 1.0 }
+
+const PLAY: str = "M6 4 L20 12 L6 20 Z"
+const HEART: str = "M12 21 C12 21 3 14.5 3 8.5 C3 5.4 5.4 3 8.3 3 C9.9 3 11.2 3.8 12 5 C12.8 3.8 14.1 3 15.7 3 C18.6 3 21 5.4 21 8.5 C21 14.5 12 21 12 21 Z"
+const PIN: str = "M12 2 C7.6 2 4 5.6 4 10 C4 16 12 22 12 22 C12 22 20 16 20 10 C20 5.6 16.4 2 12 2 Z M12 7 C13.7 7 15 8.3 15 10 C15 11.7 13.7 13 12 13 C10.3 13 9 11.7 9 10 C9 8.3 10.3 7 12 7 Z"
+
+pub fn letters_setup(move f: film.Film) -> Press fails { cues.Error } {
+    Press {
+        ring: f.cue.event("ring")?, drop: f.cue.event("drop")?, weight: f.cue.event("weight")?, styles: f.cue.event("styles")?
+        out: f.cue.event("styles_out")?, icon: f.cue.event("icon")?, keys: f.cue.event("keys")?, world: f.cue.event("world")?, end: f.cue.event("name")?
+        drawn: f.words("draw")?, round: f.words("ring")?, road: f.words("ring", "road")?, sorts: f.words("drop")?, heavy: f.words("weight")?
+        names: [f.words("styles", "settle")?, f.words("styles", "swell")?, f.words("styles", "focus")?, f.words("styles", "wipe")?, f.words("styles", "decode")?, f.words("styles", "trace")?]
+        from: f.words("icon", "from")?, to: f.words("icon", "to")?, keyed: f.words("keys")?
+        arabic: f.words("world", "arabic")?, khmer: f.words("world", "khmer")?, emoji: f.words("world", "emoji")?, name: f.words("name")?
+        heart: morph(sign(PLAY), sign(HEART)), bolt: morph(sign(HEART), sign(PIN))
+        cue: f.cue
+    }
+}
+
+fn sign(d: str) -> draw.Path { draw.Path.svg(d).fit(around(540.0, 480.0, 440.0, 440.0)) }
+fn bold(size: f64, weight: f64 = 800.0) -> draw.Type { font("system", size, weight: weight, tracking: -0.02) }
+
+pub fn letters_film(s: Press, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    let q = crisp(at)
+    if !s.cue.reached(at, s.ring) { drawn(s, at, mut c) }
+    else if !s.cue.reached(at, s.drop) { ringed(s, s.cue.since(q, s.ring), mut c) }
+    else if !s.cue.reached(at, s.weight) { dropped(s, s.cue.since(at, s.drop), mut c) }
+    else if !s.cue.reached(at, s.styles) { heavy(s, s.cue.since(q, s.weight), mut c) }
+    else if !s.cue.reached(at, s.icon) { styles(s, s.cue.since(q, s.styles), s.cue.since(q, s.out), mut c) }
+    else if !s.cue.reached(at, s.keys) { shapes(s, s.cue.since(q, s.icon), mut c) }
+    else if !s.cue.reached(at, s.world) { keyed(s, at, mut c) }
+    else if !s.cue.reached(at, s.end) { scripts(s, s.cue.since(q, s.world), mut c) }
+    else { named(s, s.cue.since(q, s.end), mut c) }
+}
+
+// --- 1: outlines, trimmed ---------------------------------------------------------------------
+
+fn drawn(s: Press, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    let t = at.sec(60) + 0.35
+    c.fill(ink(STOCK))
+    let word = draw.text_path(s.drawn, 540.0, 760.0, bold(340.0), .Center)
+    // The word draws itself, then a second colour runs once through it, letter after letter, and fills it.
+    c.stroke(word, 7.0, ink(KEY), to: leave(t, 1400.0, weight: .Light), each: true)
+    let run = leave(t - 1.0, 2600.0, weight: .Heavy)
+    if run > 0.0 { c.stroke(word, 13.0, ink(RED), cap: .Round, from: run - 0.22 * (1.0 - run), to: run) }
+    c.path(word, ink(KEY.fade(ease((t - 1.9) / 0.5))))
+}
+
+// --- 2: type on a path ------------------------------------------------------------------------
+
+fn ringed(s: Press, t: f64, mut c: draw.Canvas) needs { draw.Stage } {
+    c.fill(ink(BLUE))
+    let ring = draw.Path.circle(540.0, 480.0, 292.0)
+    along(mut c, "${s.round}${s.round}", ring, bold(62.0, 700.0), ink(STOCK), shift: 70.0 * t, fill: true)
+    c.circle(540.0, 480.0, 210.0 * land(t, 210.0, weight: .Light), ink(RED))
+    let road = draw.Path.new()
+    road.jump(-40.0, 1130.0)
+    road.cubic(260.0, 860.0, 480.0, 1340.0, 760.0, 1110.0)
+    road.cubic(880.0, 1010.0, 980.0, 1010.0, 1130.0, 1080.0)
+    let k = leave(t - 0.3, 1200.0, weight: .Heavy)
+    c.stroke(road, 5.0, ink(STOCK.fade(0.45)), to: k)
+    let head = road.route().at(k * road.route().length)
+    c.circle(head.x, head.y, 13.0, ink(RED))
+    ride(mut c, s.road, road, bold(66.0, 600.0), ink(STOCK), t - 0.7, Along { align: .Center, raise: 24.0 }, Letters { gap: 0.028 }) { u =>
+        let up = land(u.t, u.size, weight: .Light)
+        Pose { dy: u.size * 0.5 * (1.0 - up), opacity: ramp(u.t, 0.0, 0.15) }
+    }
+}
+
+// --- 3: every letter its own move -------------------------------------------------------------
+
+fn dropped(s: Press, t: f64, mut c: draw.Canvas) needs { draw.Stage } {
+    c.fill(ink(RED))
+    let l = lay(s.sorts, rect(90.0, 300.0, 900.0, 800.0), bold(230.0), leading: 0.98)
+    letters(mut c, l, ink(STOCK), t, order: .Shuffle, over: 0.9, seed: 5) { u =>
+        // Sorts dropped into a tray: each falls, tips the way it was let go, and is stopped by its line.
+        let k = clamp01(u.t / 0.34)
+        let lean = (dice(8, u.i) - 0.5) * 1.1
+        let knock = if u.t > 0.34 { std.f64.exp(-16.0 * (u.t - 0.34)) * std.f64.sin(34.0 * (u.t - 0.34)) } else { 0.0 }
+        Pose { dy: -900.0 * (1.0 - k * k) - 14.0 * std.f64.abs(knock), turn: lean * (1.0 - k * k) + 0.05 * knock * lean, grip: 0.0, opacity: if u.t > 0.0 { 1.0 } else { 0.0 } }
+    }
+}
+
+// --- 4: weight that moves ---------------------------------------------------------------------
+
+fn heavy(s: Press, t: f64, mut c: draw.Canvas) needs { draw.Stage } {
+    c.fill(ink(STOCK))
+    let l = lay(s.heavy, rect(70.0, 250.0, 940.0, 850.0), bold(330.0, 780.0), leading: 0.95, down: 0.5)
+    // One gradient across both lines, and a wave of weight through them. No letter leaves its place.
+    let press = c.linear(l.bounds.x, 0.0, l.bounds.right(), 0.0, [draw.stop(0.0, KEY), draw.stop(0.55, BLUE), draw.stop(1.0, RED)])
+    letters(mut c, l, press, t, gap: 0.0) { u => Pose { weight: 480.0 + 300.0 * std.f64.sin(2.6 * t - 4.2 * u.across - 0.9 * u.line.to_f64()) } }
+}
+
+// --- 5: ready-made ways in and out ------------------------------------------------------------
+
+fn styles(s: Press, t: f64, out: f64, mut c: draw.Canvas) needs { draw.Stage } {
+    c.fill(ink(KEY))
+    let all = [Entrance.Settle, Entrance.Swell, Entrance.Focus, Entrance.Wipe, Entrance.Decode, Entrance.Trace]
+    for i in 0..all.len() {
+        let l = lay(s.names[i], rect(90.0, 118.0 + 190.0 * i.to_f64(), 900.0, 180.0), bold(166.0, 700.0))
+        reveal(mut c, l, ink(STOCK), t - 0.1 - 0.14 * i.to_f64(), style: all[i], by: .Letter, out: out - 0.06 * i.to_f64())
+    }
+}
+
+// --- 6: one shape into another ----------------------------------------------------------------
+
+fn shapes(s: Press, t: f64, mut c: draw.Canvas) needs { draw.Stage } {
+    c.fill(ink(STOCK))
+    let (a, b) = (leave(t - 0.3, 900.0, weight: .Light), leave(t - 1.5, 900.0, weight: .Light))
+    c.path(if t < 1.5 { s.heart.at(a) } else { s.bolt.at(b) }, ink(RED))
+    let face = bold(250.0)
+    let words = morph(draw.text_path(s.from, 540.0, 1090.0, face, .Center), draw.text_path(s.to, 540.0, 1090.0, face, .Center))
+    c.path(words.at(leave(t - 1.0, 500.0, weight: .Heavy)), ink(KEY))
+}
+
+// --- 7: keys ----------------------------------------------------------------------------------
+
+fn keyed(s: Press, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    let (t, on) = (at.sec(60), s.cue.t(s.keys))
+    c.fill(ink(BLUE))
+    let box = play(t, [
+        key(on + 0.2, around(300.0, 400.0, 260.0, 260.0))
+        key(on + 0.8, around(540.0, 520.0, 860.0, 520.0), .Spring { bounce: 0.12 })
+        key(on + 1.5, around(540.0, 520.0, 860.0, 520.0), .Hold)
+        key(on + 2.1, around(780.0, 840.0, 300.0, 700.0), .Curve { x1: 0.7, y1: 0.0, x2: 0.2, y2: 1.0 })
+    ])
+    let color = play(t, [key(on + 0.2, RED), key(on + 1.5, RED, .Hold), key(on + 2.1, STOCK)])
+    c.round(box, 36.0, ink(color))
+    // Through every point without a stop.
+    let (x, y) = play(t, [key(on, point(110.0, 1230.0)), key(on + 0.6, point(330.0, 940.0), .Flow), key(on + 1.2, point(560.0, 1130.0), .Flow), key(on + 1.8, point(330.0, 1220.0), .Flow), key(on + 2.3, point(150.0, 900.0), .Flow)])
+    c.circle(x, y, 34.0, ink(STOCK))
+    let crisp_t = crisp(at).sec(60)
+    reveal(mut c, lay(s.keyed, rect(90.0, 110.0, 900.0, 140.0), bold(130.0)), ink(STOCK), crisp_t - on, style: .Settle)
+}
+
+// --- 8: other scripts -------------------------------------------------------------------------
+
+fn scripts(s: Press, t: f64, mut c: draw.Canvas) needs { draw.Stage } {
+    c.fill(ink(STOCK))
+    let copy = [s.arabic.clone(), s.khmer.clone(), s.emoji.clone()]
+    for i in 0..copy.len() {
+        let l = lay(copy[i], rect(90.0, 210.0 + 330.0 * i.to_f64(), 900.0, 260.0), if i == 1 { font("Khmer MN", 104.0, weight: 700.0) } else { bold(118.0, 700.0) }, align: .Center, down: 0.5)
+        letters(mut c, l, ink(KEY), t - 0.15 * i.to_f64(), gap: 0.035) { u =>
+            let k = land(u.t, u.size, weight: .Light)
+            Pose { dy: u.size * 0.45 * (1.0 - k), turn: 0.12 * (1.0 - k), opacity: ramp(u.t, 0.0, 0.14), color: RED.fade(1.0 - ramp(u.t, 0.15, 0.6)) }
+        }
+    }
+}
+
+// --- 9: a picture inside a word ---------------------------------------------------------------
+
+fn named(s: Press, t: f64, mut c: draw.Canvas) needs { draw.Stage } {
+    c.fill(ink(STOCK))
+    let word = draw.text_path(s.name, 540.0, 730.0, bold(206.0), .Center)
+    c.group() { mut c =>
+        c.clip_path(word)
+        // The paper takes two passes of ink, darker where they meet.
+        c.blend(.Multiply)
+        for i in 0..2 {
+            let k = land(t - 0.3 - 0.15 * i.to_f64(), 1200.0, weight: .Light)
+            c.circle(lerp(if i == 0 { -300.0 } else { 1380.0 }, 350.0 + 380.0 * i.to_f64(), k), 660.0, 330.0, ink(if i == 0 { RED } else { hex(0x2F6BFF) }))
+        }
+    }
+}

@@ -7,12 +7,16 @@
 
 typedef struct { simd_float2 a, b; } Seg;
 
-// Append-only GPU storage for outlines. Ids stay valid until `studio_close`.
+// GPU storage for outlines. An id stays valid while `add` or `keep` named it in this frame or the one before.
 @interface Outlines : NSObject
 @property(readonly) id<MTLBuffer> shapes, bands, segs;
 - (instancetype)initWithDevice:(id<MTLDevice>)device;
 - (uint32_t)add:(CGPathRef)path tolerance:(float)tolerance;
 - (struct Shape)shape:(uint32_t)index;
+- (void)keep:(uint32_t)index;
+- (bool)has:(uint32_t)index;
+// Once they take a lot of room, drops the outlines last named before `epoch` and closes the gaps.
+- (bool)sweepBefore:(uint64_t)epoch;
 @end
 
 @interface Studio : NSObject

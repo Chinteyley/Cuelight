@@ -52,7 +52,16 @@ static void flat_visit(void *ctx, const CGPathElement *e) {
 @implementation Outlines {
     id<MTLDevice> _device;
     NSUInteger _shapeCount, _bandCount, _segCount;
+    // Per shape: the last frame that named it, its segments, and whether its place is taken.
+    NSMutableData *_marks;
+    NSMutableIndexSet *_gone;
+    NSUInteger _limit;
 }
+
+typedef struct { uint64_t used; uint32_t segs, live; } Mark;
+- (Mark *)mark:(uint32_t)index { return (Mark *)_marks.mutableBytes + index; }
+- (void)keep:(uint32_t)index { if (index < _shapeCount) [self mark:index]->used = Studio.shared.epoch; }
+- (bool)has:(uint32_t)index { return index < _shapeCount && [self mark:index]->live; }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device {
     self = [super init];
@@ -60,6 +69,9 @@ static void flat_visit(void *ctx, const CGPathElement *e) {
     _shapes = [device newBufferWithLength:4096 * sizeof(struct Shape) options:MTLResourceStorageModeShared];
     _bands = [device newBufferWithLength:1 << 20 options:MTLResourceStorageModeShared];
     _segs = [device newBufferWithLength:4 << 20 options:MTLResourceStorageModeShared];
+    _marks = [NSMutableData new];
+    _gone = [NSMutableIndexSet new];
+    _limit = 1 << 20; // segments: 16 MB
     return self;
 }
 
@@ -73,6 +85,35 @@ static void flat_visit(void *ctx, const CGPathElement *e) {
 
 - (struct Shape)shape:(uint32_t)index { return ((struct Shape *)_shapes.contents)[index]; }
 
+- (bool)sweepBefore:(uint64_t)epoch {
+    if (_segCount < _limit) return false;
+    // Frames already submitted hold the old buffers, so the living move into new ones.
+    id<MTLBuffer> shapes = [_device newBufferWithLength:_shapes.length options:MTLResourceStorageModeShared];
+    id<MTLBuffer> bands = [_device newBufferWithLength:_bands.length options:MTLResourceStorageModeShared];
+    id<MTLBuffer> segs = [_device newBufferWithLength:_segs.length options:MTLResourceStorageModeShared];
+    NSUInteger band = 0, seg = 0;
+    for (uint32_t k = 0; k < _shapeCount; k++) {
+        Mark *m = [self mark:k];
+        if (!m->live) continue;
+        if (k && m->used < epoch) { *m = (Mark){0}; [_gone addIndex:k]; continue; }
+        struct Shape s = [self shape:k];
+        simd_uint2 *from = (simd_uint2 *)_bands.contents + s.meta.x, *to = (simd_uint2 *)bands.contents + band;
+        if (s.meta.y) {
+            uint32_t first = from[0].x;
+            memcpy((Seg *)segs.contents + seg, (Seg *)_segs.contents + first, m->segs * sizeof(Seg));
+            for (uint32_t b = 0; b < s.meta.y; b++) to[b] = simd_make_uint2((uint32_t)seg + from[b].x - first, from[b].y);
+        }
+        s.meta.x = (uint32_t)band;
+        band += s.meta.y;
+        seg += m->segs;
+        ((struct Shape *)shapes.contents)[k] = s;
+    }
+    _shapes = shapes; _bands = bands; _segs = segs;
+    _bandCount = band; _segCount = seg;
+    _limit = MAX(1 << 20, 2 * seg);
+    return true;
+}
+
 - (uint32_t)add:(CGPathRef)path tolerance:(float)tolerance {
     Flat f = {.tolerance = MAX(tolerance, 1e-6f)};
     CGPathApply(path, &f, flat_visit);
@@ -85,7 +126,7 @@ static void flat_visit(void *ctx, const CGPathElement *e) {
     }
     struct Shape s = {0};
     float height = hi.y - lo.y;
-    uint32_t nbands = 0;
+    uint32_t nbands = 0, segs = 0;
     if (f.count && height > 0) {
         nbands = (uint32_t)MAX(1, MIN(256, (int)(f.count / 3)));
         float bh = height / nbands;
@@ -122,10 +163,20 @@ static void flat_visit(void *ctx, const CGPathElement *e) {
         s.bounds = simd_make_float4(lo.x, lo.y, hi.x, hi.y);
         _bandCount += nbands;
         _segCount += total;
+        segs = (uint32_t)total;
     }
     free(f.items);
-    _shapes = [self grow:_shapes used:_shapeCount * sizeof(struct Shape) need:(_shapeCount + 1) * sizeof(struct Shape)];
-    ((struct Shape *)_shapes.contents)[_shapeCount] = s;
-    return (uint32_t)_shapeCount++;
+    uint32_t id = (uint32_t)_shapeCount;
+    if (_gone.count) {
+        id = (uint32_t)_gone.firstIndex;
+        [_gone removeIndex:id];
+    } else {
+        _shapes = [self grow:_shapes used:_shapeCount * sizeof(struct Shape) need:(_shapeCount + 1) * sizeof(struct Shape)];
+        _shapeCount++;
+        _marks.length = _shapeCount * sizeof(Mark);
+    }
+    ((struct Shape *)_shapes.contents)[id] = s;
+    *[self mark:id] = (Mark){Studio.shared.epoch, segs, 1};
+    return id;
 }
 @end
