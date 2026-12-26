@@ -53,10 +53,11 @@ priv fn seen_flat(solid: bool) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, dra
         if !solid { painted(mut c); return }
         let p = shot("flat", t, c.w, c.h, samples: 16, denoise: 0.0) { _ =>
             let table = flat(c.w, c.h, 0.30, place: HERE.pitch(-90.0))
-            let all = draw.rect(0.0, 0.0, c.w, c.h)
+            // A little past the frame, whose outermost pixels would else see beside it
+            let all = draw.rect(-4.0, -4.0, c.w + 8.0, c.h + 8.0)
             let s = Scene.new(table.camera(), Sky { level: 0.0 })
             let face = table.piece("face", all) { mut c => painted(mut c) }
-            s.display(0.30, 0.30, 0.0, .Some(face), 1.0, table.on(all))
+            s.display(table.size(all.w), table.size(all.h), 0.0, .Some(face), 1.0, table.on(all))
             s
         }
         c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
