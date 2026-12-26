@@ -239,7 +239,7 @@ pub struct Played {
     /// The film's seconds its hits are on, for a face, a light or a sound.
     pub hits: Vec<f64>
     poses: Vec<Pose>
-    /// For [[Played.faults]]: how deep each hand is in the body on every frame, and how fast each planted foot slides.
+    /// For [[Played.faults]]: how deep each hand is in the body on every frame, and how fast each foot on the ground slides.
     deep: Vec<f64>
     /// The same for each raised foot in the belly.
     kicked: Vec<f64>
@@ -271,7 +271,7 @@ pub fn Played.faults(p: Played) -> str {
     if through * 50 > p.kicked.len() { out = "$out${if out == "" { "" } else { "; " }}feet are inside the belly for ${(through * 100 / p.kicked.len()).to_i64()}% of it" }
     let sum = p.slide.fold(0.0, { s, x => s + x })
     let mean = if p.slide.is_empty() { 0.0 } else { sum / p.slide.len().to_f64() }
-    if mean > 0.02 { out = "$out${if out == "" { "" } else { "; " }}planted feet slide ${cut2(mean * 100.0)} hundredths of the file's metre a second" }
+    if mean > 0.02 { out = "$out${if out == "" { "" } else { "; " }}feet slide on the ground ${cut2(mean * 100.0)} hundredths of the file's metre a second" }
     out
 }
 
@@ -503,7 +503,7 @@ priv fn to_lens(head: [math.Quat], chest: [math.Quat], share: f64) -> Vec<math.Q
 struct Footing { hip: Vec<math.Vec3>, feet: [Vec<math.Vec3>; 2], toes: [Vec<math.Vec3>; 2], planted: [Vec<bool>; 2], tall: Vec<f64> }
 
 priv fn Build.leg(b: Build, s: u64) -> f64 { b.thigh[s].distance(b.shin[s]).to_f64() + b.shin[s].distance(b.foot[s]).to_f64() }
-priv fn level_of(v: math.Vec3) -> math.Vec3 { math.Vec3.new(v.x, 0.0, v.z) }
+fn level_of(v: math.Vec3) -> math.Vec3 { math.Vec3.new(v.x, 0.0, v.z) }
 
 /// How far a sole is off the ground: a raised heel is not a raised foot.
 priv fn Act.lift(act: Act, p: [math.Vec3], s: u64) -> f64 { std.f64.max(std.f32.min(p[ANKLE + s].y - act.rest[ANKLE + s].y, p[TOE + s].y - act.rest[TOE + s].y).to_f64(), 0.0) }
@@ -549,11 +549,15 @@ fn Danced.ground(d: Danced, act: Act, clock: ActClock, b: Build, v: Loud) -> Foo
         }
         toes[s] = eased(toes[s], 0.06 * PLAYED)
     }
+    carry(d, act, feet, off, [a * whole * more > 0.02 for a in air], mut planted)
     for _ in 0..3u64 {
         for s in 0..2u64 { pin_foot(mut feet[s], planted[s], b.foot[s].y) }
         part_feet(mut feet, planted, b.apart)
     }
-    for s in 0..2u64 { pin_foot(mut feet[s], planted[s], b.foot[s].y) }
+    for s in 0..2u64 {
+        pin_foot(mut feet[s], planted[s], b.foot[s].y)
+        step_over(mut feet[s], planted[s], b.foot[s].y, b.thick)
+    }
 
     // The hips over the feet, no lower than the legs fold; what they can't do the whole body does, by squashing
     let hip: Vec<math.Vec3> = []
@@ -568,10 +572,12 @@ fn Danced.ground(d: Danced, act: Act, clock: ActClock, b: Build, v: Loud) -> Foo
     let pull = Vec.filled(n, math.Vec3.ZERO)
     for round_ in 0..14u64 {
         for i in 0..n { for s in 0..2u64 {
-            if !planted[s][i] { continue }
+            // Over a foot that steps the body comes up, or there is no room to lift it. A kick needs none
+            let steps = !planted[s][i]
+            if steps && (feet[s][i].y - b.foot[s].y).to_f64() > b.thick * STEP * 1.2 { continue }
             let to = feet[s][i].sub(hip[i].add(pull[i]).add(d.hips[i].mul_vec3(b.thigh[s].sub(b.hips))))
             let far = to.length().to_f64()
-            let off = far - std.f64.clamp(far, b.leg(s) * 0.7, b.leg(s) * 0.985)
+            let off = if steps { std.f64.min(far - b.leg(s) * 0.64, 0.0) } else { far - std.f64.clamp(far, b.leg(s) * 0.7, b.leg(s) * 0.985) }
             pull[i] = pull[i].add(to.normalize_or_zero().scale(off.to_f32()))
         } }
         if round_ < 12 { pull = eased(pull, if round_ < 8 { 3.0 } else { 1.2 }) }
@@ -607,8 +613,8 @@ fn Footing.around(mut g: Footing, d: Danced, t: ActTrunk) {
         for round_ in 0..24u64 {
             for i in 0..d.n {
                 if g.planted[s][i] { by[i] = math.Vec3.ZERO; continue }
-                // Out rather than down, so that a kick stays a kick; down where the leg is too short for it. A foot on the ground is under the belly, not in it
-                let high = soft((first[i].y - b.foot[s].y).to_f64() / b.thick)
+                // Out rather than down, so that a kick stays a kick; down where the leg is too short for it. A foot that stands or steps is under the belly, not in it
+                let high = soft(((first[i].y - b.foot[s].y).to_f64() / b.thick - STEP) / 0.6)
                 let c = t.lap(i, g.instep(b, s, i))
                 by[i] = by[i].add((if round_ < 14 { level_of(c.1).add(g.toes[s][i].scale(0.3)) } else { c.1.normalize_or_zero().sub(math.Vec3.Y.scale(0.7)) }).normalize_or_zero().scale((high * std.f64.max(0.02 - c.0, 0.0)).to_f32()))
             }
@@ -617,10 +623,12 @@ fn Footing.around(mut g: Footing, d: Danced, t: ActTrunk) {
                 if g.planted[s][i] { continue }
                 let top = g.hip[i].add(d.hips[i].mul_vec3(b.thigh[s].sub(b.hips)))
                 let to = first[i].add(by[i]).sub(top)
-                g.feet[s][i] = top.add(to.normalize_or_zero().scale(std.f64.clamp(to.length().to_f64(), b.leg(s) * 0.62, b.leg(s) * 0.985).to_f32()))
+                g.feet[s][i] = top.add(to.normalize_or_zero().scale(std.f64.clamp(to.length().to_f64(), b.leg(s) * if (first[i].y - b.foot[s].y).to_f64() < b.thick * STEP * 1.2 { 0.54 } else { 0.62 }, b.leg(s) * 0.985).to_f32()))
                 g.feet[s][i].y = std.f32.max(g.feet[s][i].y, b.foot[s].y)
             }
         }
+        // Going round reaches into the landing
+        settle(mut g.feet[s], g.planted[s])
     }
 }
 
@@ -748,7 +756,7 @@ fn Actor.fit(a: Actor, act: Act, b: Build, starts: f64, how: Playing) -> Played 
             pose.hold(foot, Held { turn: last[3 + s] })
             p.deep.push(std.f64.max(-t.clear(i, arms[s].palm(b, i), b.grip).0, 0.0))
             p.kicked.push(if (g.feet[s][i].y - b.foot[s].y).to_f64() < b.thick * 1.5 { 0.0 } else { std.f64.max(-t.lap(i, g.instep(b, s, i)).0, 0.0) })
-            if i > 0 && g.planted[s][i] && g.planted[s][i - 1] { p.slide.push(sole.distance(stood[s]).to_f64() * PLAYED) }
+            if i > 0 && std.f64.max(sole.y.to_f64(), stood[s].y.to_f64()) < b.foot[s].y.to_f64() + b.thick * 0.15 { p.slide.push(level_of(sole.sub(stood[s])).length().to_f64() * PLAYED) }
             stood[s] = sole
         }
         p.poses.push(move pose)
@@ -782,6 +790,108 @@ priv fn pin_foot(mut foot: Vec<math.Vec3>, planted: [bool], ground: f32) {
         k = next
     }
     for q in 0..n { foot[q] = foot[q].add(moved[q]); if foot[q].y < ground { foot[q].y = ground } }
+}
+
+/// How fast a point goes over the ground on every sample, in a second.
+priv fn over_ground(p: [math.Vec3]) -> Vec<f64> {
+    let last = p.len() - 1
+    let v = eased([{ let (a, b) = (if i == 0 { 0 } else { i - 1 }, std.num.min(i + 1, last)); v3(level_of(p[b].sub(p[a])).length().to_f64() * PLAYED / std.f64.max((b - a).to_f64(), 1.0), 0.0, 0.0) } for i in 0..p.len()], 2.0)
+    [q.x.to_f64() for q in v]
+}
+
+/// Whoever isn't in the air stands on a foot, also in a step too quick to be a stand in the file: the lower and
+/// slower of the two carries him, until the other does it clearly better or it has gone too far to have stood.
+priv fn carry(d: Danced, act: Act, feet: [Vec<math.Vec3>; 2], off: [f64], air: [bool], mut planted: [Vec<bool>; 2]) {
+    let goes = [over_ground(feet[0]), over_ground(feet[1])]
+    let on: Option<u64> = .None
+    let from = math.Vec3.ZERO
+    // A foot that let go needs a moment to get somewhere
+    let rests = [0u64, 0u64]
+    for i in 0..d.n {
+        if air[i] { on = .None; continue }
+        let bad = [(act.lift(d.shown[i], s) - off[i]) / 0.03 + goes[s][i] / 0.5 for s in 0..2u64]
+        if on is .Some(s) {
+            if level_of(feet[s][i].sub(from)).length() > 0.15 { rests[s] = i + 9; on = .None }
+            else if bad[1 - s] + 0.6 < bad[s] && i >= rests[1 - s] { rests[s] = i + 9; on = .None }
+        }
+        if on is .None {
+            let s = if bad[0] <= bad[1] { 0u64 } else { 1u64 }
+            let s = if i >= rests[s] { s } else { 1 - s }
+            if i >= rests[s] { on = .Some(s); from = feet[s][i] }
+        }
+        if on is .Some(s) { planted[s][i] = true }
+    }
+    for s in 0..2u64 { planted[s] = with_steps(feet[s], planted[s]) }
+}
+
+/// From which sample to which a foot stands, the end not counted.
+priv fn stands_of(planted: [bool]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for i in 0..planted.len() {
+        if !planted[i] { continue }
+        if i > 0 && planted[i - 1] { out[out.len() - 1].1 = i + 1 } else { out.push((i, i + 1)) }
+    }
+    out
+}
+
+/// Leaves each step the time it takes, off the stands before and after it. Two stands in one place are one.
+priv fn with_steps(foot: [math.Vec3], planted: [bool]) -> Vec<bool> {
+    let runs: Vec<(u64, u64)> = []
+    let spots: Vec<math.Vec3> = []
+    for found in stands_of(planted) {
+        let r = found
+        let spot = level_of(mean3(foot[r.0..r.1].to_vec()))
+        let k = runs.len()
+        if k > 0 {
+            let far = spot.distance(spots[k - 1]).to_f64()
+            let gap = r.0 - runs[k - 1].1
+            if far < 0.05 && gap < 12 { runs[k - 1].1 = r.1; continue }
+            // As quick as a small body's steps look right, and never quicker than a seventh of a second
+            let needs_ = std.f64.max(far / 1.6 * PLAYED, 9.0).to_u64()
+            if needs_ > gap {
+                let short = needs_ - gap
+                let (before, after) = (runs[k - 1].1 - runs[k - 1].0, r.1 - r.0)
+                let first = short * before / (before + after)
+                runs[k - 1].1 -= std.num.min(first, before - 1)
+                r.0 += std.num.min(short - first, after - 1)
+            }
+        }
+        runs.push(r); spots.push(spot)
+    }
+    let out = Vec.filled(planted.len(), false)
+    // Shorter than a twentieth of a second is no stand
+    for r in runs { if r.1 - r.0 >= 3 { for i in r.0..r.1 { out[i] = true } } }
+    out
+}
+
+/// A foot that goes somewhere is lifted: a dancer's toes brush the ground on the way, and a flat foot would skate.
+priv fn step_over(mut foot: Vec<math.Vec3>, planted: [bool], ground: f32, thick: f64) {
+    let goes = over_ground(foot)
+    for i in 0..foot.len() { if !planted[i] { foot[i].y = std.f32.max(foot[i].y, ground + (thick * STEP * soft(std.f64.clamp(goes[i] / 0.6, 0.0, 1.0))).to_f32()) } }
+    settle(mut foot, planted)
+}
+
+/// A foot comes up before it leaves a stand, and is there before it lands.
+priv fn settle(mut foot: Vec<math.Vec3>, planted: [bool]) {
+    let runs = stands_of(planted)
+    for k in 0..runs.len() {
+        let (from, to) = (foot[runs[k].0], foot[runs[k].1 - 1])
+        for e in 1..LANDS {
+            let after = runs[k].1 - 1 + e
+            if after < foot.len() && !planted[after] { foot[after] = near_stand(to, foot[after], e) }
+            if e <= runs[k].0 && !planted[runs[k].0 - e] { foot[runs[k].0 - e] = near_stand(from, foot[runs[k].0 - e], e) }
+        }
+    }
+}
+/// How high a step is, in thicknesses of the foot: more, and it is in a round belly.
+const STEP: f64 = 0.8
+/// The samples a foot takes to leave a stand, or to come to one.
+const LANDS: u64 = 6
+priv fn near_stand(stand: math.Vec3, p: math.Vec3, e: u64) -> math.Vec3 {
+    let along = soft((e - 1).to_f64() / (LANDS - 1).to_f64())
+    let q = stand.lerp(p, (along * along).to_f32())
+    q.y = stand.y + (p.y - stand.y) * soft(e.to_f64() / LANDS.to_f64()).to_f32()
+    q
 }
 
 /// Keeps two feet from standing in each other: the one in the air goes round, or both give way.
