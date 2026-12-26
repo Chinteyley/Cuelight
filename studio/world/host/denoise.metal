@@ -188,6 +188,33 @@ kernel void finish(uint2 px [[thread_position_in_grid]], constant Frame &f [[buf
     out.write(o, px);
 }
 
+// Hands the light to a trained denoiser and takes it back. What the camera sees directly (`clean`: screens,
+// lamps, sky) has no noise in it and stays out, so type on a display is never touched.
+kernel void hand_over(uint2 px [[thread_position_in_grid]], constant Pass &p [[buffer(0)]], constant uint2 &size [[buffer(1)]],
+                      device half4 *color [[buffer(2)]], device half4 *albedo [[buffer(3)]], device half4 *normal [[buffer(4)]],
+                      texture2d<float> diff [[texture(0)]], texture2d<float> spec [[texture(1)]], texture2d<float> seen [[texture(2)]],
+                      texture2d<float> shine [[texture(3)]], texture2d<float> lit_albedo [[texture(4)]], texture2d<float> lit_gloss [[texture(5)]], texture2d<float> facing [[texture(6)]]) {
+    float3 a = seen.read(px).rgb / p.samples, g = shine.read(px).rgb / p.samples, n = facing.read(px).xyz;
+    // Few samples gather light and all of them look, so the light is spread over what all of them saw.
+    // A pixel none of the gathering ones landed on borrows from around it.
+    float3 d = 0, s = 0;
+    float whole = 0;
+    for (int r = 0; r <= 2 && whole == 0; r++) for (int y = -r; y <= r; y++) for (int x = -r; x <= r; x++) {
+        uint2 q = uint2(clamp(int2(px) + int2(x, y), 0, int2(size) - 1));
+        float4 la = lit_albedo.read(q);
+        if (la.a == 0) continue;
+        d += share(diff.read(q).rgb, la.rgb); s += share(spec.read(q).rgb, lit_gloss.read(q).rgb); whole += 1;
+    }
+    if (whole > 0) { d /= whole; s /= whole; }
+    uint at = px.y * size.x + px.x;
+    color[at] = half4(half3(clamp(d * a + s * g, 0.0, 65000.0)), 1);
+    albedo[at] = half4(half3(saturate(a + g)), 0);
+    normal[at] = half4(half3(n / max(length(n), 1e-3) * (any(n != 0) ? 1.0 : 0.0)), 0);
+}
+kernel void take_back(uint2 px [[thread_position_in_grid]], constant uint2 &size [[buffer(1)]], device const half4 *color [[buffer(2)]], texture2d<float, access::write> out [[texture(0)]]) {
+    out.write(float4(max(float3(color[px.y * size.x + px.x].rgb), 0.0), 0), px);
+}
+
 // Outlines come from a limited number of samples too, so they arrive slightly frayed. Where a pixel
 // is unsure, average along the edge, never across it.
 kernel void comb(uint2 px [[thread_position_in_grid]], constant Pass &p [[buffer(0)]],

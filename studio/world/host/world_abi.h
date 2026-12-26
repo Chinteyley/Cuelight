@@ -5,6 +5,7 @@
 #include <metal_stdlib>
 typedef metal::float4 v4;
 typedef metal::uint4 u4;
+typedef uint uint32_t;
 #else
 #include <simd/simd.h>
 typedef simd_float4 v4;
@@ -53,8 +54,17 @@ struct Frame {
     v4 horizon; // rgb, height of the horizon band
     v4 ground;  // rgb, when this dispatch starts within the shutter
     v4 back;    // backdrop colour as it should look on screen, how much of the shutter it covers
-    u4 pace;    // one sample in this many gathers light, the others only look; how many do; _, _
+    u4 pace;    // one sample in this many gathers light, the others only look; how many do; glowing things to look for, bounces in a hundred aimed at them
 };
+
+// A thing that gives off light without being a lamp, at one place it stands.
+struct Glow {
+    v4 x, y, z, o; // axes and origin; x.w: how many samples look for it, y.w: running share of all the light
+    v4 light;      // what it gives off
+    u4 refs;       // item, mesh, triangles, flags
+};
+// One triangle's odds in an alias table: this one below `keep`, else `other`. `share` is its part of the area.
+struct Slot { float keep, share; uint32_t other, _; };
 
 struct Vertex { float px, py, pz, nx, ny, nz, u, v; };
 
@@ -62,3 +72,6 @@ enum { ITEM_CATCHER = 1, ITEM_THIN = 2, ITEM_PRINTED = 4 };
 enum { FRAME_OPAQUE = 1, FRAME_SKY = 2, FRAME_CATCHER = 4, FRAME_GLASS = 8 };
 enum { LAMP_RECT = 0, LAMP_SUN = 1, LAMP_SPHERE = 2 };
 enum { SEE_CAMERA = 1, SEE_LIGHT = 2, SEE_SHADOW = 4, SEE_GLASS = 8 };
+enum { GLOW_BOTH = 1, GLOW_FLIP = 2, GLOW_MOST = 8 };
+// Parts of the tracer few shots need. Each set is compiled by itself, so the others don't pay for it.
+enum { WITH_GLOW = 1, WITH_AIM = 2 };

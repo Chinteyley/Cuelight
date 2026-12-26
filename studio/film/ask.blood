@@ -72,7 +72,15 @@ pub fn Ask.run<S>(a: Ask, f: draw.Format, m: Marks, s: S, paint: (S, cues.Time, 
             let got = f.record(part, { at, mut c => paint(s, at, mut c) }, how)?
             std.sys.Fs.rename(part, a.out)?
             let ms = (std.sys.Clock.now() - began) / 1000000
-            std.sys.Stdio.write_out("${a.out}: ${got.frames} frames (${got.held} held, ${got.instants} drawn) in ${fixed(ms.to_f64() / 1000.0, 2)} s\n")?
+            std.sys.Fs.make_dir_all(".build")?
+            let o = cues.Out.new(false)
+            o.open('{')
+            o.str("out", a.out)
+            o.int("frames", got.frames)
+            o.str("denoiser", world.World.denoiser())
+            o.close('}')
+            std.sys.write_text(".build/render.json", "${o.finish()}\n")?
+            std.sys.Stdio.write_out("${a.out}: ${got.frames} frames (${got.held} held, ${got.instants} drawn) in ${fixed(ms.to_f64() / 1000.0, 2)} s${cleaned()}\n")?
         }
         .Check => {
             world.World.blank()
@@ -83,16 +91,22 @@ pub fn Ask.run<S>(a: Ask, f: draw.Format, m: Marks, s: S, paint: (S, cues.Time, 
             if a.times.len() > 1 { fail oops("still draws one moment; use sheet for several") }
             let n = m.frame(a.times[0])?
             f.still(n, a.out, { at, mut c => paint(s, at, mut c) }, a.how)?
-            std.sys.Stdio.write_out("${a.out}: ${m.name(n)}\n")?
+            std.sys.Stdio.write_out("${a.out}: ${m.name(n)}${cleaned()}\n")?
         }
         .Sheet => {
             let frames: Vec<i64> = []
             for t in a.times { for n in m.frames(t)? { frames.push(n) } }
             let unit = f.w.to_f64() / a.tile.to_f64()
             f.sheet(frames, a.out, { at, mut c => paint(s, at, mut c); label(mut c, m.name(at.frame), unit) }, cols: a.cols, tile: a.tile, shutter: a.how.shutter)?
-            std.sys.Stdio.write_out("${a.out}: ${frames.len()} frames\n")?
+            std.sys.Stdio.write_out("${a.out}: ${frames.len()} frames${cleaned()}\n")?
         }
     }
+}
+
+/// Machines differ in which denoiser they have, and so in their pixels: say which one ran.
+priv fn cleaned() -> str needs { world.World } {
+    let name = world.World.denoiser()
+    if name == "" { "" } else { ", 3D cleaned by $name" }
 }
 
 /// Names the tile's moment in its corner. `unit` is one sheet pixel in canvas units.

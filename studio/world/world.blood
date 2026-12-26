@@ -26,7 +26,9 @@ pub struct Shot {
     pub samples: u32 = 0
     /// How many times light may bounce before the rest is estimated. Glass needs more.
     pub bounces: u32 = 3
-    /// 0 leaves the grain in.
+    /// 0 leaves the grain in. Open Image Denoise does the work when this Mac has it (Blender brings it
+    /// along), else the studio's own, which is a little rougher in dim light; `launch` says which one ran.
+    /// `LAUNCH_DENOISER=own` keeps to the studio's own, for the same pixels on every machine.
     pub denoise: f64 = 1.0
 }
 
@@ -45,6 +47,9 @@ pub service World {
     /// The film's shutter, for every shot that doesn't choose its own. 0 turns blur off everywhere.
     fn shutter(share: f64) -> ();
     fn film_shutter() -> f64;
+    /// What took the grain out of the shots so far, or nothing if none was drawn. Open Image Denoise
+    /// when this Mac has it, else the studio's own.
+    fn denoiser() -> str;
     fn letters(text: str, face: draw.Type) -> Outline;
     fn trace(verbs: [u8], points: [f32], even_odd: bool, tolerance: f64) -> Outline;
     fn model(path: str) -> Model;

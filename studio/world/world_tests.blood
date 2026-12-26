@@ -196,3 +196,32 @@ test "nothing 3D is loaded until a shot asks, and the same shot is the same pict
         assert cost().1 > 0.0
     }
 }
+
+/// How bright a floor is on average, 0 to 255, when all its light comes from one small glowing ball.
+priv fn lit_by_a_glow(samples: u32) -> f64 needs { std.sys.Fs, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
+    let path = "/tmp/studio-world-test-glow.png"
+    let f = draw.Format { w: 64, h: 64, fps: 30, frames: 1 }
+    f.still(0, path, { t, c =>
+        let p = shot("glow", t, c.w, c.h, samples: samples, denoise: 0.0) { _ =>
+            let s = Scene.new(Camera { at: (0.0, 0.5, 0.01), to: (0.0, 0.0, 0.0), lens: 100.0 }, Sky { level: 0.0 })
+            s.add(block(2.0, 0.02, 2.0, 0.0), plastic(draw.hex(0xBBBBBB)), at(0.0, -0.01, 0.0))
+            s.add(ball(0.002), light(4000.0, draw.WHITE), at(0.2, 0.1, 0.0))
+            s
+        }
+        c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
+    })?
+    let got = image.decode(std.sys.Fs.read(path)?.view_of(), image.Caps {})?
+    std.sys.Fs.remove(path)?
+    let sum = 0.0
+    for i in 0u64..4096 { sum += got.pixels[i * 4].to_f64() }
+    sum / 4096.0
+}
+
+test "few samples are enough to find the light of something small that glows" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let few = lit_by_a_glow(64)?
+        let many = lit_by_a_glow(512)?
+        assert many > 40.0 && many < 220.0
+        assert std.f64.abs(few - many) < 3.0
+    }
+}
