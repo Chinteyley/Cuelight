@@ -111,7 +111,7 @@ c.image(pic, rect(0.0, 0.0, c.w, c.h))
 
 The rest of the parts, for building your own:
 
-- Sizes are metres. There are laptops, phones, keycaps, coins, boxes, a mug, a desk lamp, a desk, light through a window, extruded letters and logos, `.glb` models, and solids to build your own; `cue parts world` lists them with materials and lights.
+- Sizes are metres. There are laptops, phones, keycaps, coins, boxes, a mug, a desk lamp, a desk, light through a window, extruded letters and logos, `.glb` models with their animation, and solids to build your own; `cue parts world` lists them with materials and lights.
 - `world.screen("app", w, h) { mut c => ... }` draws the picture for a display. `Camera.project`, `Laptop.on_screen` and `Phone.on_screen` say where a 2D label goes.
 - To go into a screen, ease `wide.toward(laptop.close_up(place, w, h), k)` from 0 to 1. `Phone.close_up` does the same for a phone. Start the display's drawing with `world.as_stage(mut c, w, h)`, so the same function draws the screen and the 2D scene after it (the `inside` shot).
 - For an object over a flat ground, set `s.behind = .Clear` and add `s.shadow_floor()`.
@@ -121,11 +121,12 @@ The rest of the parts, for building your own:
 - Motion blur follows the film's `--shutter`; `Shot.shutter` overrides it for one shot.
 - **A lens**: `optics: .Clean`, `.Vintage` or `.Anamorphic` on the shot (`world.shot("desk", at, c.w, c.h, optics: .Clean)`) adds the glow, soft corners and colour edges of real glass, from the light itself, so only what is truly bright glows. Anamorphic also draws a faint line through lamps and makes out-of-focus discs oval. `optics_by` weakens it. Off by default; it never touches 2D over the shot.
 - Light and roughness follow the same rules as in Blender: `baku-3d.md` §3.
-- Weak spots: thin rims fray a little, glass throws no focused light, and there are no people.
+- Weak spots: thin rims fray a little, glass throws no focused light, and there are no people but the ones a `.glb` brings.
 - `studio/world/examples/shots` is one film with seven shots to copy from, an event each, and `examples/looks` is seven more for the parts below.
 - **Your own material**: `Material { shader: .Some(world.shader("scene/glaze.metal", t)) }` runs `void surface(thread Look &s, Spot p)`, and `float bump(Spot p)` for relief. `cue check` names a mistake by the file's own line.
 - **Air**: `s.fog = .Some(world.Fog { density: 0.3 })`, with `clouds` and `drift` for mist, and `s.spot(...)` for a beam in it. **Surroundings**: `Sky { around: .Some(world.STUDIO) }`, `WINDOW`, `DUSK`, or `world.environment("assets/room.hdr")`; they light the scene and show only with `s.behind = .Sky`.
 - **Light through things**: `skin()`, `wax()`, `marble()` and `milk()`, or `deep` in metres on any closed shape. `film` (nanometres) is a soap film's colours, `prism` splits light in glass. All are quiet by default; keep them so.
+- **Models that move**: `s.model(world.moving("assets/fox.glb", s.cue.since(at, s.go), clip: "Walk"), place, 0.4)` plays a clip from a `.glb`: moving parts, bones and shape keys, with motion blur. It loops; `once: true` stops on the last pose. Leave `clip` out for the first one; a wrong name is answered with the names there are, and `model.clips` has their lengths. The size you give is the model's at rest, so it doesn't pump. For a walk across the picture, take a clip that walks on the spot and move the place with it, at the speed its feet go.
 - **Crowds**: `s.crowd(shape, material, 20000) { i => world.One { place, tint } }` costs about what a desk scene does. **Changing shapes**: `.fine(step)`, then `.twist`, `.bend`, `.ripple`, `.flag` or `.toward(other, k)`, all with motion blur. `toward` needs both shapes to have the same triangles.
 - Low light, fog and wax cost up to half as much again. Open Image Denoise cleans the grain when Blender is installed, and `cue` names the denoiser it used. Set `LAUNCH_DENOISER=own` when two Macs must draw the same pixels.
 - **Simulated smoke and steam** come from Bloodshot, if you have it. Put a Bloodshot film in `bloodshot/steam.blood` and draw `world.bloodshot("steam", s.cue.since(at, s.go))`. `cue` makes the clip when the shot changes and keeps it: half size until the first full `render`. A path-traced shot is cut out when it has a `ground` parameter, as in `studio/world/examples/steam`. Without Bloodshot, `cue` says what to run. Expect 2 to 5 seconds for each full-size frame.

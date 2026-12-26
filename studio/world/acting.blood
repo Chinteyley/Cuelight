@@ -1,0 +1,224 @@
+/// The motion in a glTF file: its clips move parts, bones bend skin, and shape keys change a face. A
+/// clip at a given second is always the same pose, so films stay a pure function of time.
+namespace world
+
+/// What [[moving]] plays, and how.
+pub struct Play {
+    /// The clip's name; empty is the file's first.
+    pub clip: str = ""
+    /// Stop on the last pose instead of starting over.
+    pub once: bool = false
+}
+
+/// A clip in a model file, for choosing one and for cutting on its length.
+pub struct Clip { pub name: str, pub seconds: f64, first: f64 }
+
+/// Where one node is against its parent, and how much of each shape key it shows.
+struct Stance {
+    t: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    r: math.Quat = math.Quat {}
+    s: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    fixed: Option<math.Transform> = .None
+    weights: Vec<f64> = []
+}
+
+fn Stance.place(s: Stance) -> math.Transform {
+    if s.fixed is .Some(m) { m } else { math.Transform.from_scale_rotation_translation(s.s, s.r, s.t) }
+}
+
+priv fn list(v: std.json.Value, key: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if v.get_view(key) is .Some(l) { for i in 0..l.len() { out.push(nth(l, i, 0.0)) } }
+    out
+}
+
+/// Every node as the file leaves it, before any clip.
+fn resting(g: std.json.Value) -> Vec<Stance> {
+    let out: Vec<Stance> = []
+    let .Some(nodes) = g.get_view("nodes") else { return out }
+    for i in 0..nodes.len() {
+        let .Some(n) = nodes.at_view(i) else { continue }
+        let s = Stance {}
+        if n.get_view("matrix") is .Some(q) {
+            s.fixed = .Some(math.Transform.from_cols(v3(nth(q, 0, 1.0), nth(q, 1, 0.0), nth(q, 2, 0.0)), v3(nth(q, 4, 0.0), nth(q, 5, 1.0), nth(q, 6, 0.0)), v3(nth(q, 8, 0.0), nth(q, 9, 0.0), nth(q, 10, 1.0)), v3(nth(q, 12, 0.0), nth(q, 13, 0.0), nth(q, 14, 0.0))))
+        }
+        if n.get_view("translation") is .Some(t) { s.t = v3(nth(t, 0, 0.0), nth(t, 1, 0.0), nth(t, 2, 0.0)) }
+        if n.get_view("rotation") is .Some(r) { s.r = quat([nth(r, 0, 0.0), nth(r, 1, 0.0), nth(r, 2, 0.0), nth(r, 3, 1.0)]) }
+        if n.get_view("scale") is .Some(k) { s.s = v3(nth(k, 0, 1.0), nth(k, 1, 1.0), nth(k, 2, 1.0)) }
+        s.weights = list(n, "weights")
+        if s.weights.is_empty() { if index(n, "mesh") is .Some(k) { if g.get_view("meshes") is .Some(all) { if all.at_view(k) is .Some(mesh) { s.weights = list(mesh, "weights") } } } }
+        out.push(move s)
+    }
+    out
+}
+
+priv fn quat(q: [f64]) -> math.Quat { math.Quat.from_xyzw(q[0].to_f32(), q[1].to_f32(), q[2].to_f32(), q[3].to_f32()).normalize_or_identity() }
+
+/// The file's clips, from their first key to their last, which the file must state. Many exports leave a
+/// frame of nothing before the first, which would show as a hitch in every round of a loop.
+fn clips_of(g: std.json.Value) -> Vec<Clip> {
+    let out: Vec<Clip> = []
+    let .Some(all) = g.get_view("animations") else { return out }
+    let .Some(accessors) = g.get_view("accessors") else { return out }
+    for i in 0..all.len() {
+        let .Some(a) = all.at_view(i) else { continue }
+        let first = 1e30
+        let last = 0.0
+        if a.get_view("samplers") is .Some(ss) { for k in 0..ss.len() {
+            if ss.at_view(k) is .Some(s) { if accessors.at_view(whole(s, "input")) is .Some(times) { 
+            if times.get_view("min") is .Some(m) { first = std.f64.min(first, nth(m, 0, 0.0)) }
+            if times.get_view("max") is .Some(m) { last = std.f64.max(last, nth(m, 0, 0.0)) }
+        } }
+        } }
+        first = std.f64.min(first, last)
+        out.push(Clip { name: if a.get_view("name") is .Some(n) { n.as_str() ?? "" } else { "" }, seconds: last - first, first })
+    }
+    out
+}
+
+/// The moment on a clip's own clock after `t` seconds of playing it.
+fn Clip.second(c: Clip, t: f64, once: bool) -> f64 {
+    if c.seconds <= 0.0 { return c.first }
+    c.first + (if once { std.f64.clamp(t, 0.0, c.seconds) } else { t - std.f64.floor(t / c.seconds) * c.seconds })
+}
+
+/// The two keys around a moment and how far it is from one to the other.
+struct Between { a: Vec<f64>, b: Vec<f64>, k: f64 }
+
+/// `n` numbers in a row, starting at number `from`.
+priv fn Run.some(r: Run, bin: [u8], from: u64, n: u64) -> Vec<f64> {
+    let out = Vec.with_capacity<f64>(n)
+    for i in from..(from + n) { out.push(r.at(bin, i / r.width, i % r.width)) }
+    out
+}
+
+priv fn between(g: std.json.Value, sampler: std.json.Value, bin: [u8], t: f64) -> Option<Between> {
+    let times = named(g, sampler, "input")?
+    let values = named(g, sampler, "output")?
+    if times.count == 0 { return .None }
+    let how = if sampler.get_view("interpolation") is .Some(n) { n.as_str() ?? "" } else { "" }
+    let cubic = how == "CUBICSPLINE"
+    let width = values.count * values.width / times.count / (if cubic { 3 } else { 1 })
+    if width == 0 { return .None }
+    // The last key that isn't after `t`
+    let lo: u64 = 0
+    let hi = times.count
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if times.at(bin, mid, 0) <= t { lo = mid } else { hi = mid }
+    }
+    let next = std.num.min(lo + 1, times.count - 1)
+    let from = times.at(bin, lo, 0)
+    let gap = times.at(bin, next, 0) - from
+    let k = if gap > 0.0 { std.f64.clamp((t - from) / gap, 0.0, 1.0) } else { 0.0 }
+    if !cubic { return .Some(Between { a: values.some(bin, lo * width, width), b: values.some(bin, next * width, width), k: if how == "STEP" { 0.0 } else { k } }) }
+    // Each key holds how it is entered, its value, and how it is left
+    let p = values.some(bin, (lo * 3 + 1) * width, width)
+    let out_ = values.some(bin, (lo * 3 + 2) * width, width)
+    let q = values.some(bin, (next * 3 + 1) * width, width)
+    let in_ = values.some(bin, next * 3 * width, width)
+    let k2 = k * k
+    let k3 = k2 * k
+    for i in 0..width { p[i] = (2.0 * k3 - 3.0 * k2 + 1.0) * p[i] + gap * (k3 - 2.0 * k2 + k) * out_[i] + (3.0 * k2 - 2.0 * k3) * q[i] + gap * (k3 - k2) * in_[i] }
+    .Some(Between { b: p.clone(), a: move p, k: 0.0 })
+}
+
+/// Moves the nodes a clip moves to where it has them after `t` seconds.
+fn act(mut all: Vec<Stance>, g: std.json.Value, bin: [u8], clip: u64, t: f64) {
+    let .Some(clips) = g.get_view("animations") else { return }
+    let .Some(a) = clips.at_view(clip) else { return }
+    let .Some(channels) = a.get_view("channels") else { return }
+    let .Some(samplers) = a.get_view("samplers") else { return }
+    for i in 0..channels.len() {
+        let .Some(c) = channels.at_view(i) else { continue }
+        let .Some(target) = c.get_view("target") else { continue }
+        let .Some(node) = index(target, "node") else { continue }
+        let .Some(s) = samplers.at_view(whole(c, "sampler")) else { continue }
+        if node >= all.len() { continue }
+        let .Some(v) = between(g, s, bin, t) else { continue }
+        let path = if target.get_view("path") is .Some(p) { p.as_str() ?? "" } else { "" }
+        if path == "weights" {
+            for j in 0..v.a.len() { v.a[j] = v.a[j] + (v.b[j] - v.a[j]) * v.k }
+            all[node].weights = v.a.clone()
+        } else if path == "rotation" && v.a.len() == 4 {
+            all[node].r = quat(v.a).slerp(quat(v.b), v.k.to_f32())
+        } else if v.a.len() == 3 {
+            let p = v3(v.a[0], v.a[1], v.a[2]).lerp(v3(v.b[0], v.b[1], v.b[2]), v.k.to_f32())
+            if path == "translation" { all[node].t = p } else if path == "scale" { all[node].s = p }
+        }
+    }
+}
+
+/// What each bone of a piece does to the corners that hang on it. Empty if it has none.
+fn bones(g: std.json.Value, p: Piece, bin: [u8], places: [math.Transform]) -> Vec<math.Transform> {
+    let out: Vec<math.Transform> = []
+    let .Some(skin) = p.skin else { return out }
+    let .Some(all) = g.get_view("skins") else { return out }
+    let .Some(s) = all.at_view(skin) else { return out }
+    let .Some(joints) = s.get_view("joints") else { return out }
+    let back = named(g, s, "inverseBindMatrices")
+    for i in 0..joints.len() {
+        let node = nth(joints, i, 0.0).to_u64()
+        let m = if node < places.len() { places[node] } else { math.Transform {} }
+        if back is .Some(r) { if r.width == 16 {
+            m = m.mul(math.Transform.from_cols(v3(r.at(bin, i, 0), r.at(bin, i, 1), r.at(bin, i, 2)), v3(r.at(bin, i, 4), r.at(bin, i, 5), r.at(bin, i, 6)), v3(r.at(bin, i, 8), r.at(bin, i, 9), r.at(bin, i, 10)), v3(r.at(bin, i, 12), r.at(bin, i, 13), r.at(bin, i, 14))))
+        } }
+        out.push(m)
+    }
+    out
+}
+
+/// Whether a primitive's corners move by themselves, not only with their node.
+fn bends(p: Piece, prim: std.json.Value) -> bool { p.skin.is_some() || prim.get_view("targets").is_some() }
+
+/// A primitive's triangles with its shape keys and bones applied. With bones they are where the scene
+/// has them, else where the node has them.
+fn posed(g: std.json.Value, prim: std.json.Value, bin: [u8], weights: [f64], skin: [math.Transform]) -> Mesh {
+    let m = mesh_raw(g, prim, bin)
+    let .Some(attrs) = prim.get_view("attributes") else { return m }
+    let facing_ = attrs.get_view("NORMAL").is_some()
+    if prim.get_view("targets") is .Some(keys) { for k in 0..std.num.min(keys.len(), weights.len()) {
+        let w = weights[k].to_f32()
+        if w == 0.0 { continue }
+        let .Some(key) = keys.at_view(k) else { continue }
+        let push = numbers(g, key, "POSITION", bin)
+        for i in 0..std.num.min(m.verts.len(), push.len() / 3) { m.verts[i].p = m.verts[i].p.add(v3(push[i * 3], push[i * 3 + 1], push[i * 3 + 2]).scale(w)) }
+        if !facing_ { continue }
+        let turn = numbers(g, key, "NORMAL", bin)
+        for i in 0..std.num.min(m.verts.len(), turn.len() / 3) { m.verts[i].n = m.verts[i].n.add(v3(turn[i * 3], turn[i * 3 + 1], turn[i * 3 + 2]).scale(w)) }
+    } }
+    // Smoothing gives every triangle its own three corners, in the order of the old list
+    let from: Vec<u32> = []
+    if !facing_ { from = m.tris.clone(); m = m.smooth(30.0) }
+    if !skin.is_empty() {
+        let hung: Vec<(Run, Run)> = []
+        for set in [("JOINTS_0", "WEIGHTS_0"), ("JOINTS_1", "WEIGHTS_1")] {
+            if named(g, attrs, set.0) is .Some(j) { if named(g, attrs, set.1) is .Some(w) { hung.push((j, w)) } }
+        }
+        for i in 0..m.verts.len() {
+            let at_ = if from.is_empty() { i } else { from[i].to_u64() }
+            let x = math.Vec3.ZERO
+            let y = math.Vec3.ZERO
+            let z = math.Vec3.ZERO
+            let o = math.Vec3.ZERO
+            let sum = 0.0f32
+            for h in hung { for c in 0..4u64 {
+                let w = h.1.at(bin, at_, c).to_f32()
+                let j = h.0.at(bin, at_, c).to_u64()
+                if w <= 0.0 || j >= skin.len() { continue }
+                let b = skin[j]
+                x = x.add(b.x_axis.scale(w)); y = y.add(b.y_axis.scale(w)); z = z.add(b.z_axis.scale(w)); o = o.add(b.translation.scale(w))
+                sum += w
+            } }
+            if sum <= 0.0 { continue }
+            let p = m.verts[i].p
+            let n = m.verts[i].n
+            m.verts[i].p = x.scale(p.x).add(y.scale(p.y)).add(z.scale(p.z)).add(o).scale(1.0 / sum)
+            // Normals turn with the surface, also where a bone stretches it
+            let side = if x.cross(y).dot(z) < 0.0 { -1.0f32 } else { 1.0f32 }
+            m.verts[i].n = y.cross(z).scale(n.x).add(z.cross(x).scale(n.y)).add(x.cross(y).scale(n.z)).scale(side)
+        }
+    }
+    for v in mut m.verts { v.n = v.n.normalize_or_zero() }
+    m
+}

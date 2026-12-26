@@ -34,8 +34,8 @@ priv enum Make {
     /// Another shape cut finer, and one with its corners moved. (`from` holds one; a shape can't hold itself.)
     Fine { from: Vec<Shape>, step: f64 }
     Changed { from: Vec<Shape>, how: Change }
-    /// Already on the GPU, from a file.
-    Loaded
+    /// Already on the GPU, from a file. `like` names the pose it shares its triangles with.
+    Loaded { like: u64 }
 }
 
 /// What a thing is shaped like. `key` names its content, so equal shapes share one copy on the GPU.
@@ -163,7 +163,7 @@ pub fn Shape.mesh(s: Shape) -> Mesh {
             let to = if how is .Toward { shape, .. } { shape[0].mesh().verts } else { [] }
             Mesh { verts: how.apply(move m.verts, to), tris: move m.tris }
         }
-        .Loaded => Mesh.new()
+        .Loaded { .. } => Mesh.new()
     }
 }
 
