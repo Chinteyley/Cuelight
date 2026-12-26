@@ -1,0 +1,109 @@
+namespace world
+
+/// A strip on two bones, which its first clip bends to the left at the middle, and whose shape key
+/// brings the top toward you. Keys start at 1 s.
+priv const STRIP: str = "{\"scenes\":[{\"nodes\":[0,1]}],\"nodes\":[{\"mesh\":0,\"skin\":0},{\"children\":[2]},{\"translation\":[0,1,0]}],\"skins\":[{\"joints\":[1,2],\"inverseBindMatrices\":4}],\"meshes\":[{\"weights\":[0],\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"JOINTS_0\":2,\"WEIGHTS_0\":3},\"targets\":[{\"POSITION\":5}]}]}],\"animations\":[{\"name\":\"bend\",\"channels\":[{\"sampler\":0,\"target\":{\"node\":2,\"path\":\"rotation\"}},{\"sampler\":1,\"target\":{\"node\":0,\"path\":\"weights\"}}],\"samplers\":[{\"input\":6,\"output\":7},{\"input\":6,\"output\":8,\"interpolation\":\"STEP\"}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,2,0]},{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":2,\"componentType\":5121,\"count\":3,\"type\":\"VEC4\"},{\"bufferView\":3,\"componentType\":5121,\"normalized\":true,\"count\":3,\"type\":\"VEC4\"},{\"bufferView\":4,\"componentType\":5126,\"count\":2,\"type\":\"MAT4\"},{\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"sparse\":{\"count\":1,\"indices\":{\"bufferView\":5,\"componentType\":5121},\"values\":{\"bufferView\":6}}},{\"bufferView\":7,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\",\"min\":[1],\"max\":[3]},{\"bufferView\":8,\"componentType\":5126,\"count\":2,\"type\":\"VEC4\"},{\"bufferView\":9,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"}],\"bufferViews\":[{\"byteOffset\":0},{\"byteOffset\":36},{\"byteOffset\":72},{\"byteOffset\":84},{\"byteOffset\":96},{\"byteOffset\":224},{\"byteOffset\":228},{\"byteOffset\":240},{\"byteOffset\":248},{\"byteOffset\":280}]}"
+
+priv fn strip_bin() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for x in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0] { bits(mut out, x.to_bits()) }
+    for b in [0u8, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0] { out.push(b) }
+    for up in [0.0f32, -1.0] { for x in [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, up, 0.0, 1.0] { bits(mut out, x.to_bits()) } }
+    for b in [2u8, 0, 0, 0] { out.push(b) }
+    // The shape key, the times, a quarter turn about z, and the shape key's two strengths
+    let half = std.f32.sqrt(0.5)
+    for x in [0.0f32, 0.0, 0.5, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, half, half, 0.0, 1.0] { bits(mut out, x.to_bits()) }
+    out
+}
+priv fn bits(mut out: Vec<u8>, b: u32) { for k in [0u32, 8, 16, 24] { out.push(((b >> k) & 255).to_u8()) } }
+
+/// Where the strip's top is, `t` seconds into the clip.
+priv fn top(t: f64, once: bool = false, file: str = STRIP) -> math.Vec3 fails { std.json.Bad } {
+    let g = std.json.Value.parse(file)?
+    let bin = strip_bin()
+    let now = resting(g)
+    act(mut now, g, bin, 0, clips_of(g)[0].second(t, once))
+    let (all, places) = pieces(g, now)
+    let .Some(prim) = prim_of(g, all[0]) else { return math.Vec3.ZERO }
+    posed(g, prim, bin, now[0].weights, bones(g, all[0], bin, places)).verts[2].p
+}
+
+priv fn is_at(a: math.Vec3, x: f64, y: f64, z: f64) -> bool { a.distance(v3(x, y, z)) < 0.0001 }
+priv fn shape_of(m: Model) -> Shape { Shape { key: m.parts[0].key, make: .Loaded { like: m.parts[0].like, from: Source {} } } }
+
+test "a clip bends skin over its bones, shows shape keys, and loops from its first key to its last" {
+    let r = std.f64.sqrt(0.5)
+    assert is_at(top(0.0)?, 0.0, 2.0, 0.0)
+    assert is_at(top(1.0)?, -r, 1.0 + r, 0.0) // an eighth of a turn about the middle, and the step hasn't come
+    assert is_at(top(2.0, true)?, -1.0, 1.0, 0.5)
+    assert is_at(top(9.0, true)?, -1.0, 1.0, 0.5)
+    assert is_at(top(5.0)?, -r, 1.0 + r, 0.0)
+}
+
+test "a damaged model is a wrong picture at worst, never a crash" {
+    for (good, bad) in [
+        ("\"componentType\":5126,\"count\":2,\"type\":\"VEC4\"", "\"componentType\":5126,\"count\":9223372036854775808,\"type\":\"VEC4\"")
+        ("\"componentType\":5126,\"count\":2,\"type\":\"VEC4\"", "\"componentType\":5126,\"count\":1000000000,\"type\":\"VEC4\"")
+        ("\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"sparse\":{\"count\":1", "\"componentType\":5126,\"count\":4000000000,\"type\":\"VEC3\",\"sparse\":{\"count\":1000000000")
+        ("{\"byteOffset\":228}", "{\"byteOffset\":18446744073709551615}")
+        ("{\"byteOffset\":84}", "{\"byteOffset\":84,\"byteStride\":1000000000000}")
+        ("\"joints\":[1,2]", "\"joints\":[1,-7]")
+        ("\"children\":[2]", "\"children\":[2,2,1,0,99]")
+    ] {
+        let file = STRIP.replace(good, bad)
+        assert file != STRIP
+        let p = top(2.0, true, file)?
+        assert std.f32.abs(p.x) < 100.0
+    }
+}
+
+test "a model may skip its normals, list only the keys that differ, and hang on a long chain" {
+    let g = std.json.Value.parse(STRIP.replace("\"NORMAL\":1,", ""))?
+    let bin = strip_bin()
+    let .Some(prim) = prim_of(g, Piece { mesh: 0, prim: 0, node: 0, m: math.Transform {}, skin: .None }) else { return }
+    // The top comes forward by as much as it is high, so the face leans back by an eighth of a turn
+    let n = posed(g, prim, bin, [4.0], []).verts[2].n
+    let r = std.f64.sqrt(0.5)
+    assert is_at(n, 0.0, -r, r)
+
+    let links = "{\"translation\":[0,0,3]}"
+    for i in 1..200u64 { links = "{\"children\":[${200 - i}]},$links" }
+    let long = std.json.Value.parse("{\"scenes\":[{\"nodes\":[0]}],\"nodes\":[$links]}")?
+    let (_, places) = pieces(long, resting(long))
+    assert places[199].translation.z == 3.0
+
+    // The shape key's two strengths: nothing, and a 1 for the second key
+    let few = STRIP.replace("{\"bufferView\":9,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"}", "{\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\",\"sparse\":{\"count\":1,\"indices\":{\"bufferView\":2,\"byteOffset\":8,\"componentType\":5121},\"values\":{\"bufferView\":9,\"byteOffset\":4}}}")
+    assert few != STRIP && is_at(top(2.0, true, few)?, -1.0, 1.0, 0.5)
+
+    // 1.2 in the text is a little more in the keys, and the last one has to be reached
+    let odd = std.json.Value.parse(STRIP.replace("\"max\":[3]", "\"max\":[1.2]"))?
+    assert clips_of(odd)[0].second(50.0, true) == 1.2f32.to_f64()
+}
+
+test "a model in motion keeps its size, and its poses blur into each other" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let path = "/tmp/studio-world-test-strip.glb"
+        let text = std.bytes.of_str(STRIP)
+        while text.len() % 4 != 0 { text.push(32) }
+        let bin = strip_bin()
+        let file: Vec<u8> = []
+        for w in [0x46546C67u32, 2, (28 + text.len() + bin.len()).to_u32(), text.len().to_u32(), 0x4E4F534A] { bits(mut file, w) }
+        for b in text { file.push(b) }
+        bits(mut file, bin.len().to_u32()); bits(mut file, 0x004E4942)
+        for b in bin { file.push(b) }
+        std.sys.Fs.write(path, file)?
+        let f = draw.Format { w: 32, h: 32, fps: 30, frames: 1 }
+        f.still(0, "/tmp/studio-world-test-strip.png", { _, c =>
+            c.fill(draw.ink(draw.WHITE))
+            let still = model(path)
+            let a = moving(path, 0.5, clip: "bend")
+            let b = moving(path, 0.6, clip: "bend")
+            assert still.clips[0].name == "bend" && still.clips[0].seconds == 2.0
+            assert still.high == v3(1.0, 2.0, 0.0) && a.high == still.high && a.low == b.low
+            assert a.parts[0].key != b.parts[0].key && shape_of(a).pairs_with(shape_of(b)) && shape_of(still).pairs_with(shape_of(a))
+        })?
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.remove("/tmp/studio-world-test-strip.png")?
+    }
+}

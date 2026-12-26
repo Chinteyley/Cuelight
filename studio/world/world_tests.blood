@@ -161,9 +161,11 @@ test "a dropped box comes to rest flat on the floor, the same way every time" {
 
 test "a glTF node carries its children, and limits cover them" {
     let g = std.json.Value.parse("{\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"translation\":[1,0,0],\"children\":[1]},{\"mesh\":0,\"scale\":[2,2,2]}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}},{\"mode\":1,\"attributes\":{\"POSITION\":0}}]}],\"accessors\":[{\"min\":[-1,0,-1],\"max\":[1,3,1]}]}")?
-    let all = pieces(g)
+    let (all, _) = pieces(g, resting(g))
     assert all.len() == 1 // the lines are left out
-    let q = limits(g, all)
+    let box_ = Bounds {}
+    for p in all { if prim_of(g, p) is .Some(prim) { box_.stated(g, prim, p.m) } }
+    let q = box_.ends()
     assert q.0 == math.Vec3.new(-1.0, 0.0, -2.0) && q.1 == math.Vec3.new(3.0, 6.0, 2.0)
 }
 
