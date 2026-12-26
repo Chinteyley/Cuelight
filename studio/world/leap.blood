@@ -202,11 +202,12 @@ pub fn Actor.looks(a: Actor, t: f64, at: [Glance]) -> Pose {
     p.turn(a.eyes.0, x: -ey * fit, y: ex * fit).turn(a.eyes.1, x: -ey * fit, y: ex * fit)
 }
 
-/// A pose to be hit at a second. `over` is how long the way there takes, `wind` how far it draws back first.
-pub struct KeyPose { pub at: f64, pub pose: Pose, pub over: f64 = 0.20, pub wind: f64 = 0.12 }
+/// A pose to be hit at a second. `over` is how long the way there takes, `wind` how far it draws back first, and
+/// `ring` how soon it stops swinging once [[Actor.pop]] is there: 0.2 wobbles on, 0.7 stops dead.
+pub struct KeyPose { pub at: f64, pub pose: Pose, pub over: f64 = 0.20, pub wind: f64 = 0.12, pub ring: f64 = 0.33 }
 @derive(Copy)
-pub struct Going { pub over: f64 = 0.20, pub wind: f64 = 0.12 }
-pub fn key_pose(at: f64, move pose: Pose, how: Going = Going {}) -> KeyPose { KeyPose { at, pose: move pose, over: how.over, wind: how.wind } }
+pub struct Going { pub over: f64 = 0.20, pub wind: f64 = 0.12, pub ring: f64 = 0.33 }
+pub fn key_pose(at: f64, move pose: Pose, how: Going = Going {}) -> KeyPose { KeyPose { at, pose: move pose, over: how.over, wind: how.wind, ring: how.ring } }
 
 /// From one key pose to the next, each hit on its second: it draws back, goes, and never quite stops. Before
 /// the first it stands in it. Two that are close together get less time for the way, never a late hit.
@@ -235,4 +236,29 @@ pub fn Actor.act(a: Actor, t: f64, keys: [KeyPose]) -> Pose {
 priv fn drifting(p: Pose, from: Option<Pose>, s: f64) -> Pose {
     let .Some(f) = from else { return p.clone() }
     f.toward(p, 1.0 + 0.04 * (1.0 - std.f64.exp(-std.f64.max(s, 0.0) / 0.6)))
+}
+
+/// How long before its second a pose lets go, and how long it draws back before that.
+const SNAP: f64 = 0.07
+const DRAWN: f64 = 0.11
+
+/// A cartoon's way from pose to pose: it draws back, is there in four frames, goes past and rings. The poses need
+/// to be shapes that differ, and a quarter of a second each. `over` says nothing here. Put it in [[Actor.alive]]
+/// with `quick: 2.6`, or the springs there soften it.
+pub fn Actor.pop(a: Actor, t: f64, keys: [KeyPose]) -> Pose {
+    if keys.is_empty() { return Pose.new() }
+    let line = [i for i in 0..keys.len()]
+    line.sort_by_key({ i => keys[i].at })
+    let on: u64 = 0
+    for i in 0..line.len() { if t >= keys[line[i]].at - SNAP - DRAWN { on = i } }
+    let q = keys[line[on]]
+    if on == 0 { return q.pose.clone() }
+    let last = keys[line[on - 1]].pose
+    let s = t - q.at + SNAP
+    if s < 0.0 { return last.toward(q.pose, -q.wind * soft((s + DRAWN) / DRAWN)) }
+    // Five swings a second, let go where it was drawn back to
+    let ring = std.f64.clamp(q.ring, 0.05, 0.95)
+    let w = 5.0 * std.f64.TAU
+    let wd = w * std.f64.sqrt(1.0 - ring * ring)
+    last.toward(q.pose, 1.0 - (1.0 + q.wind) * std.f64.exp(-ring * w * s) * (std.f64.cos(wd * s) + ring * w / wd * std.f64.sin(wd * s)))
 }
