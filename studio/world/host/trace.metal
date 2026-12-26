@@ -19,6 +19,7 @@ struct Recipe { texture2d<float> color, slope, extra, coat; };
 struct World {
     Accel accel;
     const device Item *items;
+    const device Body *bodies;
     const device MeshRef *meshes;
     constant Lamp *lamps;
     constant Eye *eyes;
@@ -26,7 +27,7 @@ struct World {
     const device Recipe *recipes;
     constant Frame &f;
     const device Glow *glows;
-    const device float *picks; // per item: how many samples look for its light
+    const device float *picks; // per body: how many samples look for its light
     const device float *dials; // what the film's shaders are given, `DIALS` for each
     const device Slot *cells;
     texture2d<float> around;
@@ -108,9 +109,12 @@ struct Surf {
     float2 uv;
     float3 deep;
     float film, prism;
-    uint item;
+    uint item, body;
     bool thin, back, catcher;
 };
+
+// The tint of one of a crowd.
+static float3 tinted(uint c) { return (c & 0xFFFFFF) == 0xFFFFFF ? 1 : srgb_decode(unpack_unorm4x8_to_float(c).rgb); }
 
 // Split-sum fit of how much GGX reflects in total (Karis): F0 * x + y.
 static float2 env_fit(float rough, float nv) {
@@ -415,8 +419,8 @@ static Aim glow_aim(constant World &w, const device Glow &g, float3 p, float2 u)
         const device float *dials = w.dials + q.live.y;
         Spot at_ = {b0 * float3(va.px, va.py, va.pz) + b1 * float3(vb.px, vb.py, vb.pz) + b2 * float3(vc.px, vc.py, vc.pz),
                     normalize(b0 * float3(va.nx, va.ny, va.nz) + b1 * float3(vb.nx, vb.ny, vb.nz) + b2 * float3(vc.nx, vc.ny, vc.nz)),
-                    pa + b1 * e1 + b2 * e2, b0 * float2(va.u, va.v) + b1 * float2(vb.u, vb.v) + b2 * float2(vc.u, vc.v), a.far * 0.02, dials[0], dials + 1};
-        Look k = {q.base.rgb, q.spec.x, q.base.w, q.coat.x, a.light};
+                    pa + b1 * e1 + b2 * e2, b0 * float2(va.u, va.v) + b1 * float2(vb.u, vb.v) + b2 * float2(vc.u, vc.v), a.far * 0.02, dials[0], dials + 1, (g.refs.w >> 8) - q.live.z};
+        Look k = {q.base.rgb * tinted(w.bodies[g.refs.w >> 8].tint), q.spec.x, q.base.w, q.coat.x, a.light};
         film_surface(q.live.x, k, at_);
         a.light = max(k.glow, 0.0);
     }
@@ -425,7 +429,7 @@ static Aim glow_aim(constant World &w, const device Glow &g, float3 p, float2 u)
 
 // The chance `glow_aim` had of choosing the point a ray ran into.
 static float glow_pdf(constant World &w, thread const Hit &h, float3 d) {
-    const device MeshRef &m = w.meshes[w.items[h.instance_id].refs.x];
+    const device MeshRef &m = w.meshes[w.items[w.bodies[h.instance_id].item].refs.x];
     uint3 tri = uint3(m.tri[h.primitive_id]);
     Vertex va = m.v[tri.x], vb = m.v[tri.y], vc = m.v[tri.z];
     float3 pa = {va.px, va.py, va.pz};
@@ -485,8 +489,9 @@ struct Patch { float3 mid, right, down; float blur; };
 
 static Surf surface(constant World &w, thread const Hit &h, float3 o, float3 d, float spread, uint depth, thread const Patch *near_) {
     Surf s;
-    s.item = h.instance_id;
-    const device Item &it = w.items[h.instance_id];
+    s.body = h.instance_id;
+    s.item = w.bodies[s.body].item;
+    const device Item &it = w.items[s.item];
     const device Matter &m = it.matter;
     const device MeshRef &mesh = w.meshes[it.refs.x];
     uint3 tri = uint3(mesh.tri[h.primitive_id]);
@@ -540,11 +545,12 @@ static Surf surface(constant World &w, thread const Hit &h, float3 o, float3 d, 
 
     float foot = spread / max(abs(dot(d, s.n)), 0.15); // size of the ray's footprint in metres
 
-    s.base = m.base.rgb; s.metal = m.base.w;
+    float3 tint = tinted(w.bodies[s.body].tint);
+    s.base = m.base.rgb * tint; s.metal = m.base.w;
     s.rough = m.spec.x; s.diffuse = m.spec.y; s.ior = m.spec.z;
     s.coat = m.coat.x; s.coat_rough = m.coat.y;
     s.fuzz = m.fuzz.rgb; s.fuzz_w = m.fuzz.w; s.fuzz_r = m.misc.x;
-    s.sss = m.misc.y; s.trans = m.misc.z; s.glow = m.glow.rgb; s.absorb = m.absorb.rgb;
+    s.sss = m.misc.y; s.trans = m.misc.z; s.glow = m.glow.rgb * tint; s.absorb = m.absorb.rgb;
     s.thin = it.refs.w & ITEM_THIN; s.catcher = it.refs.w & ITEM_CATCHER;
     s.nc = s.n;
     float2 uv = s.uv * m.uv.xy + m.uv.zw;
@@ -586,7 +592,7 @@ static Surf surface(constant World &w, thread const Hit &h, float3 o, float3 d, 
     }
     if (SHADES && m.live.x) {
         const device float *u = w.dials + m.live.y;
-        Spot q = {po, normalize(no), s.on, s.uv, foot, u[0], u + 1};
+        Spot q = {po, normalize(no), s.on, s.uv, foot, u[0], u + 1, s.body - m.live.z};
         Look k = {s.base, s.rough, s.metal, s.coat, s.glow};
         film_surface(m.live.x, k, q);
         s.base = max(k.color, 0.0); s.rough = saturate(k.rough); s.metal = saturate(k.metal); s.coat = saturate(k.coat); s.glow = max(k.glow, 0.0);
@@ -673,8 +679,8 @@ static float3 reach(constant World &w, float3 p, float3 d, float far) {
     for (int k = 0; k < 6; k++) {
         Hit h = cast(w, r, SEE_GLASS, false);
         if (h.type == intersection_type::none) break;
-        const device Matter &m = w.items[h.instance_id].matter;
-        pass *= mix(float3(1), sqrt(m.base.rgb), 1.0) * 0.94;
+        Body b = w.bodies[h.instance_id];
+        pass *= sqrt(w.items[b.item].matter.base.rgb * tinted(b.tint)) * 0.94;
         r.min_distance = h.distance + 2e-6;
         if (r.min_distance >= far) break;
     }
@@ -919,7 +925,7 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
             if (last >= 0 && which) {
                 float2 uv; float pdf;
                 if (lamp_hit(w.lamps[which - 1], o, d, uv, pdf) > 0) weight = last / (last + pdf);
-            } else if (GLOWS && last >= 0 && w.picks[s.item] > 0) weight = last / (last + w.picks[s.item] * glow_pdf(w, h, d));
+            } else if (GLOWS && last >= 0 && w.picks[s.body] > 0) weight = last / (last + w.picks[s.body] * glow_pdf(w, h, d));
             ADD(s.glow * weight);
         }
 

@@ -89,7 +89,7 @@ pub fn shot(name: str, t: cues.Time, w: f64, h: f64, how: Shot = Shot {}, scene:
 
 priv fn same_things(a: Scene, b: Scene) -> bool {
     if a.things.len() != b.things.len() || a.lamps.len() != b.lamps.len() { return false }
-    for i in 0..a.things.len() { if a.things[i].shape.key != b.things[i].shape.key { return false } }
+    for i in 0..a.things.len() { if !a.things[i].shape.pairs_with(b.things[i].shape) || a.things[i].crowd.len() != b.things[i].crowd.len() { return false } }
     true
 }
 
@@ -97,13 +97,18 @@ priv fn same_things(a: Scene, b: Scene) -> bool {
 priv fn widest_turn(a: Scene, b: Scene) -> f64 {
     let worst = 1.0
     for i in 0..a.things.len() {
-        let p = a.things[i].m
-        let q = b.things[i].m
-        for c in [(p.x_axis, q.x_axis), (p.y_axis, q.y_axis), (p.z_axis, q.z_axis)] {
-            worst = std.f64.min(worst, c.0.normalize_or_zero().dot(c.1.normalize_or_zero()).to_f64())
-        }
+        worst = std.f64.min(worst, facing_apart(a.things[i].m, b.things[i].m))
+        for k in 0..a.things[i].crowd.len() { worst = std.f64.min(worst, facing_apart(a.things[i].crowd[k].m, b.things[i].crowd[k].m)) }
     }
     std.f64.acos(std.f64.clamp(worst, -1.0, 1.0)) * 180.0 / std.f64.PI
+}
+
+priv fn facing_apart(p: math.Transform, q: math.Transform) -> f64 {
+    let worst = 1.0
+    for c in [(p.x_axis, q.x_axis), (p.y_axis, q.y_axis), (p.z_axis, q.z_axis)] {
+        worst = std.f64.min(worst, c.0.normalize_or_zero().dot(c.1.normalize_or_zero()).to_f64())
+    }
+    worst
 }
 
 /// Draws a picture for a display inside the scene, right away: `screen("app", 1512.0, 982.0) { c => .. }`.

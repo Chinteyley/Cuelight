@@ -24,7 +24,7 @@ struct Matter {
     v4 uv;     // scale x, y, offset x, y
     u4 maps;   // colour picture, recipe (0: none), roughness+metal picture, normal picture
     u4 more;   // glow picture, flags, light index + 1, _
-    u4 live;   // the film's own shader, its first number, _, _
+    u4 live;   // the film's own shader, its first number, its first body, _
     v4 deep;   // how far each colour of light wanders inside in metres (0: not at all), thin film in nanometres
     v4 prism;  // how much more blue bends than red, _, _, _
 };
@@ -33,6 +33,9 @@ struct Item {
     u4 refs; // mesh, first transform key, visibility mask, flags
     struct Matter matter;
 };
+
+// One place a thing stands in, and a tint over its colour (sRGB, red lowest).
+struct Body { uint32_t item, tint; };
 
 struct Lamp {
     v4 at;    // centre (sun: direction to it), kind
@@ -69,7 +72,7 @@ struct Frame {
 struct Glow {
     v4 x, y, z, o; // axes and origin; x.w: how many samples look for it, y.w: running share of all the light
     v4 light;      // what it gives off
-    u4 refs;       // item, mesh, triangles, flags
+    u4 refs;       // item, mesh, triangles, flags and from bit 8 its body
 };
 // One triangle's odds in an alias table: this one below `keep`, else `other`. `share` is its part of the area.
 struct Slot { float keep, share; uint32_t other, _; };
