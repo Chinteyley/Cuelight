@@ -15,11 +15,13 @@ struct Ask {
     how: draw.Options
     /// Rough 3D too
     draft: bool
+    /// Draw every frame, whatever the last render left
+    fresh: bool
 }
 
 priv const SOUND: str = "assets/soundtrack.wav"
 priv const USAGE: str = "usage:
-  render <out.mp4> [--from T] [--to T] [--draft] [--quality 0.78] [--codec h264|hevc|prores|prores-hq] [--hdr hlg|pq] [--scale 2] [--alpha] [--shutter 0.5]
+  render <out.mp4> [--from T] [--to T] [--draft] [--quality 0.78] [--codec h264|hevc|prores|prores-hq] [--hdr hlg|pq] [--scale 2] [--alpha] [--shutter 0.5] [--fresh]
   still  <out.png> <T> [--scale 1]
   check  -
   sheet  <out.png> <T or T..T/n>... [--cols 6] [--tile 320]
@@ -28,13 +30,14 @@ T is an event id (win.1, win.1+0.4, win.1-6f), 3:1, 2.5s, 90f or end"
 pub fn Ask.read(args: Vec<str>) -> Ask fails { Wrong } {
     if args.len() < 2 { fail oops(USAGE) }
     let job: Job = match args[0] { "render" => .Render, "still" => .Still, "sheet" => .Sheet, "check" => .Check, _ => fail oops(USAGE) }
-    let ask = Ask { job, out: args[1].clone(), times: [], from: "", to: "", cols: 6, tile: 320, how: draw.Options {}, draft: false }
+    let ask = Ask { job, out: args[1].clone(), times: [], from: "", to: "", cols: 6, tile: 320, how: draw.Options {}, draft: false, fresh: false }
     let i: u64 = 2
     while i < args.len() {
         let flag = args[i].clone()
         i += 1
         if !flag.starts_with("--") { ask.times.push(flag); continue }
         if flag == "--alpha" { ask.how.alpha = true; continue }
+        if flag == "--fresh" { ask.fresh = true; continue }
         // Half size, no motion blur, grainy 3D: for judging timing, not looks.
         if flag == "--draft" { ask.how.scale = 0.5; ask.how.shutter = 0.0; ask.draft = true; continue }
         if i >= args.len() { fail oops("$flag needs a value") }
@@ -70,10 +73,12 @@ pub fn Ask.run<S>(a: Ask, f: draw.Format, m: Marks, s: S, paint: (S, cues.Time, 
             let began = std.sys.Clock.now()
             // A render that fails or is stopped leaves the last good film alone.
             let part = "${a.out}.part"
+            if !a.fresh { how.former = former(a.out) }
             let got = f.record(part, { at, mut c => paint(s, at, mut c) }, how)?
             std.sys.Fs.rename(part, a.out)?
             let ms = (std.sys.Clock.now() - began) / 1000000
             std.sys.Fs.make_dir_all(".build")?
+            note(a.out, got.prints)?
             let o = cues.Out.new(false)
             o.open('{')
             o.str("out", a.out)
@@ -81,7 +86,7 @@ pub fn Ask.run<S>(a: Ask, f: draw.Format, m: Marks, s: S, paint: (S, cues.Time, 
             o.str("denoiser", world.World.denoiser())
             o.close('}')
             std.sys.write_text(".build/render.json", "${o.finish()}\n")?
-            std.sys.Stdio.write_out("${a.out}: ${got.frames} frames (${got.held} held, ${got.instants} drawn) in ${fixed(ms.to_f64() / 1000.0, 2)} s${cleaned()}\n")?
+            std.sys.Stdio.write_out("${a.out}: ${got.frames} frames (${got.reused} reused, ${got.held} held, ${got.instants} drawn) in ${fixed(ms.to_f64() / 1000.0, 2)} s${cleaned()}\n")?
         }
         .Check => {
             world.World.blank()

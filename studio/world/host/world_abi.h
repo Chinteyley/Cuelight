@@ -87,6 +87,6 @@ enum { LAMP_RECT = 0, LAMP_SUN = 1, LAMP_SPHERE = 2, LAMP_SPOT = 3 };
 enum { SEE_CAMERA = 1, SEE_LIGHT = 2, SEE_SHADOW = 4, SEE_GLASS = 8, SEE_DEEP = 16 };
 enum { GLOW_BOTH = 1, GLOW_FLIP = 2, GLOW_MOST = 8 };
 // Parts of the tracer few shots need. Each set is compiled by itself, so the others don't pay for it.
-enum { WITH_GLOW = 1, WITH_AIM = 2, WITH_SHADER = 4, WITH_FOG = 8, WITH_AROUND = 16, WITH_DEEP = 32, WITH_RAINBOW = 64, WITH_SPOT = 128 };
+enum { WITH_GLOW = 1, WITH_AIM = 2, WITH_SHADER = 4, WITH_FOG = 8, WITH_AROUND = 16, WITH_DEEP = 32, WITH_RAINBOW = 64, WITH_SPOT = 128, WITH_HDR = 256, WITH_OVAL = 512 };
 enum { AROUND_W = 256, AROUND_H = 128 }; // cells the surroundings are divided into, to look for light in the brightest
 enum { DIALS = 33 }; // what a film's shader is given: seconds, then its 32 numbers
