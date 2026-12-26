@@ -37,7 +37,7 @@ test "a film renders the same bytes every time, exactly as long as its frames" {
 }
 
 /// How loud a mix is over the 40 ms that end 10 ms before it does.
-priv fn ending(xs: [f32]) -> f64 {
+priv fn last_level(xs: [f32]) -> f64 {
     let sum = 0.0
     for x in xs[xs.len - 4800..xs.len - 960] { sum += x.to_f64() * x.to_f64() }
     std.f64.sqrt(sum / 3840.0)
@@ -49,7 +49,7 @@ test "a film that loops plays on to its last samples, any other dies away" {
         let once = render(f, [])?
         f.loops = true
         let round_ = render(f, [])?
-        assert ending(round_.mix) > 3.0 * ending(once.mix)
+        assert last_level(round_.mix) > 3.0 * last_level(once.mix)
         // Down to nothing at the very end all the same: a cut would click
         assert round_.mix[round_.mix.len() - 1].abs() < 0.01
     }
@@ -121,5 +121,273 @@ test "a film with only room tone isn't raised to full loudness" {
         let take = render(f, [])?
         let m = master(std.mem.take(mut take.mix), f.target_lufs)
         if m.gain_db != 0.0 || m.true_peak > -40.0 { std.r#test.fail_msg("${m.raw_lufs} LUFS raised by ${m.gain_db} dB to a peak of ${m.true_peak}") }
+    }
+}
+
+/// A stand-in for every recording `f` plays, so the tests need no library: a tone at the key it is
+/// filed under that never stops, or a low one that peaks at its attack for what has no pitch.
+priv fn stand_ins(f: Film) -> Vec<File> needs { std.tasks.Tasks } fails { Error } {
+    let archive = Archive.new()
+    let out: Vec<File> = []
+    let wanted = f.recordings()?
+    for id in 0..archive.takes.len() {
+        let path = archive.file(id)
+        if !wanted.contains(path) { continue }
+        let t = archive.takes[id]
+        let hz = midi_hz(if t.key > 1 { t.key.to_f64() - t.cents / 100.0 } else { 45.0 }) / archive.rate(id)
+        let xs: Vec<f32> = []
+        for i in 0..t.frames {
+            let v = 0.1 * sine(i.to_f64() * hz) * (if t.key > 1 { 1.0 } else { expo(-std.f64.abs(i.to_f64() - t.lead.to_f64()) / 4000.0) })
+            xs.push(v.to_f32())
+            xs.push(v.to_f32())
+        }
+        out.push(File { path: move path, bytes: wav(t.frames, xs, 2, [], []), recorded: true })
+    }
+    out
+}
+
+priv const LIVE: str = """
+    , "sections": [{ "fromFrame": 0, "toFrame": 60, "drums": "half", "fill": true }, { "fromFrame": 60, "toFrame": 120, "drums": "drive" }]
+    , "bassline": [{ "sample": 0, "durSec": 0.4, "midi": 36 }]
+    , "chords": [{ "fromFrame": 0, "toFrame": 120, "midi": [48, 55, 60], "gain": 0.2 }]
+    , "melody": [{ "sample": 24000, "durSec": 0.4, "midi": 72 }]
+    """
+
+priv fn live(style: str, score: str, events: str = "") -> Film fails { Error } {
+    let f = film(score, events)?
+    Film { style: style.clone(), ..f }
+}
+
+test "a live palette plays the same notes every time, and each film its own way" {
+    provide { std.tasks.PoolTasks } {
+        for style in ["live-band", "live-playful"] {
+            let f = live(style, LIVE, "{ \"id\": \"a\", \"sample\": 24000, \"audio\": { \"sfx\": \"whoosh.long\" } }")?
+            let a = render(f, stand_ins(f)?)?
+            assert a.mix == render(f, stand_ins(f)?)?.mix
+            assert peak(a.drums) > 0.02 && peak(a.bass) > 0.02 && peak(a.music) > 0.02 && peak(a.foley) > 0.02
+            let other = Film { seed: 8, ..f.clone() }
+            assert a.mix != render(other, stand_ins(other)?)?.mix
+        }
+    }
+}
+
+test "without its recordings a live film says how to get them, and the others don't ask" {
+    provide { std.tasks.PoolTasks } {
+        let said = try { let _ = render(live("live-band", LIVE)?, [])?; "" } catch { Error { at, message } => "$at: $message" }
+        assert said.starts_with(ARCHIVE_DIR) && said.contains("cue instruments")
+        assert film(BUSY)?.recordings()?.is_empty()
+    }
+}
+
+test "every recorded effect plays, on any palette" {
+    provide { std.tasks.PoolTasks } {
+        for n in PROPS {
+            let f = film("", "{ \"id\": \"a\", \"sample\": 48000, \"audio\": { \"sfx\": \"$n\" } }")?
+            let top = peak(render(f, stand_ins(f)?)?.foley)
+            if !(top > 0.005 && top < 2.0) { std.r#test.fail_msg("$n peaks at $top") }
+        }
+    }
+}
+
+/// How loud `hz` is in the left channel of `xs` from sample `from`, over a quarter second.
+priv fn tone(xs: [f32], from: u64, hz: f64) -> f64 {
+    let a = 0.0
+    let b = 0.0
+    for i in 0..12000u64 {
+        let w = 0.5 - 0.5 * sine(i.to_f64() / 12000.0 + 0.25)
+        let x = xs[(from + i) * 2].to_f64() * w
+        a += x * sine(i.to_f64() * hz / SR)
+        b += x * sine(i.to_f64() * hz / SR + 0.25)
+    }
+    std.f64.sqrt(a * a + b * b) / 3000.0
+}
+
+/// Two seconds of a tone, in frames that could loop between `from` and `to`.
+priv fn reel(hz: f64, from: u64, to: u64) -> (Vec<f32>, Recording) {
+    let xs: Vec<f32> = []
+    for i in 0..96000u64 { for _ in 0..2u64 { xs.push((0.5 * sine(i.to_f64() * hz / SR)).to_f32()) } }
+    (xs, Recording { key: 60, layer: 0, cents: 0.0, gain_db: 0.0, lead: 0, start: 0, frames: 96000, loop_from: from, loop_to: to })
+}
+
+test "a recording pitched up lands on the note and folds nothing back" {
+    let (xs, t) = reel(1000.0, 0, 0)
+    let up = std.f64.exp2(3.0 / 12.0)
+    let out = played(xs, t, Played { id: 0, step: up })
+    let on = tone(out, 12000, 1000.0 * up)
+    assert std.f64.abs(on - 0.5) < 0.005
+    // Four cents off is already less than on it
+    assert tone(out, 12000, 1000.0 * up * 1.0024) < on && tone(out, 12000, 1000.0 * up / 1.0024) < on
+    // 21 kHz up a fourth would be 28 kHz, which folds to 20 kHz
+    let (high, u) = reel(21000.0, 0, 0)
+    assert peak(played(high, u, Played { id: 0, step: 4.0 / 3.0 })[4000..80000]) < 0.001
+}
+
+test "a held note outlasts its recording without a seam, then lets go to nothing" {
+    // Loop points a third of a wave apart in phase: joined bare, they'd click
+    let (xs, t) = reel(220.0, 30000, 90073)
+    let out = played(xs, t, Played { id: 0, step: 1.0, hold: 6.0, release: 0.3 })
+    assert out.len() == (6.3 * SR).to_u64() * 2
+    let steepest = 0.5 * std.f64.TAU * 220.0 / SR
+    let i: u64 = 100
+    while i < 280000 {
+        let jump = std.f64.abs((out[i * 2] - out[i * 2 - 2]).to_f64())
+        if jump > steepest * 1.15 { std.r#test.fail_msg("jumps by $jump at $i") }
+        i += 1
+    }
+    assert peak(out[out.len() - 200..out.len()]) < 0.001
+}
+
+test "a note two microphones heard in opposite phase survives a phone" {
+    let (xs, t) = reel(440.0, 0, 0)
+    for i in 0..(xs.len() / 2) { xs[i * 2 + 1] = -0.8 * xs[i * 2 + 1] }
+    agree(mut xs, t)
+    assert std.f64.abs((xs[1001 * 2] * 0.8 - xs[1001 * 2 + 1]).to_f64()) < 0.001
+}
+
+test "a fast repeated mallet note is never the same stroke twice" {
+    for name in ["marimba", "vibraphone", "kalimba"] {
+        let notes = ""
+        for i in 0..12u64 { notes.push("${if i > 0 { ", " } else { "" }}{ \"sample\": ${i * 6400}, \"durSec\": 0.1, \"midi\": 79, \"instrument\": \"$name\" }") }
+        let plan = live("live-band", ", \"melody\": [$notes]")?.plan()?
+        let last = std.u64.MAX
+        let count: u64 = 0
+        for s in plan.stamps {
+            if s.bus != .Music { continue }
+            assert s.patch != last
+            last = s.patch
+            count += 1
+        }
+        assert count == 12
+    }
+}
+
+test "a chord of one note plays under every pattern" {
+    for style in ["live-band", "live-playful"] {
+        for drums in ["none", "heartbeat", "half", "groove", "broken", "four", "drive"] {
+            let score = ", \"sections\": [{ \"fromFrame\": 0, \"toFrame\": 120, \"drums\": \"$drums\" }], \"chords\": [{ \"fromFrame\": 0, \"toFrame\": 60, \"midi\": [60] }, { \"fromFrame\": 60, \"toFrame\": 120, \"midi\": [60] }]"
+            assert live(style, score)?.plan()?.stamps.len() > 0
+        }
+    }
+}
+
+test "what is muted stays silent on the last chord too" {
+    for style in ["live-band", "live-playful"] {
+        let end = ", \"sections\": [{ \"fromFrame\": 0, \"toFrame\": 120, \"drums\": \"none\" }], \"chords\": [{ \"fromFrame\": 0, \"toFrame\": 60, \"midi\": [60, 64] }, { \"fromFrame\": 60, \"toFrame\": 120, \"midi\": [60, 64] }]"
+        let plan = live(style, "$end, \"mute\": [\"sections\", \"bassline\"]")?.plan()?
+        assert plan.stamps.len() > 0 && !plan.stamps.any { s => s.bus == .Drums || s.bus == .Bass || s.bus == .KickTap || s.bus == .SnareTap }
+        assert live(style, end)?.plan()?.stamps.any { s => s.bus == .Drums }
+    }
+}
+
+test "a note at no gain isn't played" {
+    let score = ", \"bassline\": [{ \"sample\": 0, \"durSec\": 0.4, \"midi\": 36, \"gain\": 0 }], \"melody\": [{ \"sample\": 0, \"durSec\": 0.4, \"midi\": 72, \"gain\": 0, \"instrument\": \"marimba\" }]"
+    assert live("live-band", score)?.plan()?.stamps.is_empty()
+}
+
+test "a film's own file may sit in a folder called instruments" {
+    provide { std.tasks.PoolTasks } {
+        let f = film("", "{ \"id\": \"a\", \"sample\": 0, \"audio\": { \"file\": \"instruments/bell.wav\" } }")?
+        let bell: Vec<f32> = [sine(i.to_f64() / 100.0).to_f32() for i in 0..9600u64]
+        assert peak(render(f, [File { path: "instruments/bell.wav", bytes: wav(4800, bell, 2, [], []) }])?.foley) > 0.1
+    }
+}
+
+test "a note that slides still lands on its cue" {
+    // Silence, then the tone from the attack on
+    let (xs, t) = reel(1000.0, 0, 0)
+    for i in 0..9600u64 { xs[i] = 0.0 }
+    let reaches: [f64; 2] = [100.0, 0.05]
+    let glides: [f64; 3] = [5.0, -5.0, 0.0]
+    for reach in reaches {
+        for glide in glides {
+            let p = Played { id: 0, step: 0.9, glide, reach }
+            let late = Recording { lead: 4800, ..t }
+            let out = played(xs, late, p)
+            let first: i64 = 0
+            while std.f64.abs(out[first.to_u64() * 2].to_f64()) < 0.1 { first += 1 }
+            let off = first - p.lead(late)
+            if off < -24 || off > 24 { std.r#test.fail_msg("off by $off samples at a glide of $glide") }
+        }
+    }
+}
+
+/// The note of pitch class `pc` closest to `near`.
+priv fn on_pc(pc: f64, near: f64) -> f64 { pc + 12.0 * std.f64.floor((near - pc) / 12.0 + 0.5) }
+
+test "a tuned effect takes the sheet's note on a live palette too" {
+    let chord = ", \"chords\": [{ \"fromFrame\": 0, \"toFrame\": 120, \"midi\": [48, 55, 60], \"instrument\": \"piano\" }]"
+    let effects: [(str, f64); 3] = [("ui.pop", 76.0), ("impact.boom", 40.5), ("sub.drop", 36.5)]
+    let classes: [f64; 2] = [2.0, 9.0]
+    for (sfx, near) in effects {
+        for pc in classes {
+            let plan = live("live-band", chord, "{ \"id\": \"a\", \"sample\": 48000, \"audio\": { \"sfx\": \"$sfx\", \"tunePc\": $pc } }")?.plan()?
+            let instrument = if sfx == "ui.pop" { "marimba" } else { "tom-low" }
+            let heard: u64 = 0
+            for s in plan.stamps {
+                if s.bus != .Foley { continue }
+                match plan.patches[s.patch] {
+                    .Recorded { play } => {
+                        if !plan.archive.file(play.id).contains("/$instrument/") { continue }
+                        let t = plan.archive.takes[play.id]
+                        let home = if instrument == "marimba" { t.key.to_f64() - t.cents / 100.0 } else { TOM }
+                        let midi = home + 12.0 * std.f64.log2(play.step * SR / plan.archive.rate(play.id))
+                        assert std.f64.abs(midi - on_pc(pc, near)) < 0.1
+                        heard += 1
+                    }
+                    .Foley { name, pitch, .. } => {
+                        let midi = 69.0 + 12.0 * std.f64.log2((tonal_hz(name) ?? 0.0) * pitch / 440.0)
+                        assert std.f64.abs(midi - on_pc(pc, midi)) < 0.01
+                        heard += 1
+                    }
+                    _ => {}
+                }
+            }
+            assert heard == (if sfx == "ui.pop" { 1 } else { 2 })
+        }
+    }
+}
+
+/// A quiet ending. Its last chord is six beats long: past the fourth, where the upright has its last word.
+priv fn ending(kit: f64, bass: f64) -> str {
+    ", \"sections\": [{ \"fromFrame\": 0, \"toFrame\": 360, \"drums\": \"none\", \"gain\": $kit }], \"bassline\": [{ \"sample\": 144000, \"durSec\": 1, \"midi\": 36, \"gain\": $bass }], \"chords\": [{ \"fromFrame\": 0, \"toFrame\": 180, \"midi\": [60, 64] }, { \"fromFrame\": 180, \"toFrame\": 360, \"midi\": [60, 64] }]"
+}
+
+test "what has no gain stays silent on the last chord, and nothing builds up to it" {
+    for style in ["live-band", "live-playful"] {
+        let none = live(style, ending(0.0, 0.0))?.plan()?
+        assert none.stamps.len() > 0 && !none.stamps.any { s => s.bus == .Drums || s.bus == .KickTap || s.bus == .Bass }
+        let both = live(style, ending(1.0, 0.26))?.plan()?
+        assert both.stamps.any { s => s.bus == .Drums } && both.stamps.any { s => s.bus == .Bass }
+        // A silent section is no bigger than the one before it: no fill, no build, no cymbals
+        let into = live(style, ", \"sections\": [{ \"fromFrame\": 0, \"toFrame\": 120, \"drums\": \"none\" }, { \"fromFrame\": 120, \"toFrame\": 240, \"drums\": \"drive\", \"gain\": 0 }]")?
+        assert into.plan()?.stamps.is_empty()
+    }
+}
+
+/// The pitch of each part of effect `sfx`, tuned to C, in semitones from wherever that part starts.
+priv fn pitches(sfx: str, pitch: f64) -> Vec<f64> fails { Error } {
+    let chord = ", \"chords\": [{ \"fromFrame\": 0, \"toFrame\": 120, \"midi\": [48, 52, 55], \"instrument\": \"piano\" }]"
+    let plan = live("live-band", chord, "{ \"id\": \"a\", \"sample\": 48000, \"audio\": { \"sfx\": \"$sfx\", \"tunePc\": 0, \"pitch\": $pitch } }")?.plan()?
+    let out: Vec<f64> = []
+    for s in plan.stamps {
+        if s.bus != .Foley { continue }
+        match plan.patches[s.patch] {
+            .Recorded { play } => {
+                let t = plan.archive.takes[play.id]
+                out.push((if t.key > 1 { t.key.to_f64() - t.cents / 100.0 } else { 0.0 }) + 12.0 * std.f64.log2(play.step * SR / plan.archive.rate(play.id)))
+            }
+            .Foley { pitch, .. } => { out.push(12.0 * std.f64.log2(pitch)) }
+            _ => {}
+        }
+    }
+    out
+}
+
+test "an effect's own pitch comes on top of the note it is tuned to" {
+    for sfx in ["ui.pop", "bounce", "confirm.chime", "chimes", "ember.ping", "bell.strike", "glass.tap", "alert.error", "impact.boom", "cinema.hit", "sub.drop"] {
+        let plain = pitches(sfx, 1.0)?
+        let up = pitches(sfx, std.f64.exp2(1.0 / 12.0))?
+        assert plain.len() > 0 && plain.len() == up.len()
+        for i in 0..plain.len() { if std.f64.abs(up[i] - plain[i] - 1.0) > 0.05 { std.r#test.fail_msg("a part of $sfx moves ${up[i] - plain[i]} semitones, not one") } }
     }
 }

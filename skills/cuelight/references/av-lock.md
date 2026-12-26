@@ -68,6 +68,7 @@ Every timestamp is written once as `"bar:beat"` (1-indexed, e.g. `"1:1"` = 0.0 s
 - **UI & DevTools:** `key.mech`, `key.burst` (`count`, `stepFrames`), `ui.click`, `ui.switch`, `ui.pop`, `alert.error`, `confirm.chime`
 - **Transitions & Impacts:** `whoosh.short` *(auto pre-roll so peak hits cue frame)*, `whoosh.long`, `riser` *(leads cleanly into cue frame)*, `sub.drop`, `impact.boom`
 - **Soul & Tactile:** `pencil.touch`, `pencil.stroke`, `flint`, `wood.creak`, `bulb.hum`, `glass.shatter`, `ember.ping`
+- **Recorded** *(run `cue instruments` once; any palette)*: `snap`, `clap`, `stomp`, `tick`, `card`, `coins`, `latch`, `thud`, `slap`, `swish`, `whoosh`, `swell` *(leads into its frame)*, `chimes`, `boing`, `bounce`
 
 ### Audio files and voice (`audio.file`, `audio.voice`)
 - `"audio": { "file": "assets/sfx/scrape.wav", "gain": 0.8, "pan": 0.2, "align": "attack" }` places a recorded or generated sound (`cue gen sfx`) so its attack lands on the frame. `"align": "peak"` lands the main hit of a build-up sound, `"hitSec"` names the moment in the file, and `"align": "start"` starts the file on the frame. `"bus": "voice"` puts it on the voice stem.
