@@ -1,24 +1,39 @@
 /// Models made elsewhere: binary glTF (`.glb`), the format every 3D tool and shop exports. Sizes,
-/// parts, colours, textures, roughness, metal, clear coat and glass come along; animation, bones and
-/// compressed geometry do not.
+/// parts, colours, textures, roughness, metal, clear coat, glass, clips, bones and shape keys come along;
+/// compressed geometry does not.
 ///
 /// ```blood
 /// let shoe = world.model("assets/shoe.glb")
 /// s.model(shoe, at(0.0, 0.0, 0.0).yaw(30.0), 0.12)
+/// s.model(world.moving("assets/fox.glb", s.cue.since(t, s.go), clip: "Walk"), at(0.3, 0.0, 0.0), 0.4)
 /// ```
 namespace world
 
-struct Part { key: u64, matter: Material, m: math.Transform }
+/// What a pose was made from, to make it again once the GPU has dropped it.
+struct Source { path: str = "", t: f64 = 0.0, play: Option<Play> = .None }
+
+/// `like` is the part at rest, which every pose of it shares its triangles with.
+struct Part { key: u64, like: u64, matter: Material, m: math.Transform }
 
 /// A loaded file. Asking for the same one again on every frame is cheap: its geometry stays on the GPU.
 pub struct Model {
     parts: Vec<Part>
-    /// The corners of its bounding box, in the file's own metres.
+    from: Source
+    /// The motion in the file, for [[moving]].
+    pub clips: Vec<Clip> = []
+    /// The corners of its bounding box at rest, in the file's own metres. A clip doesn't change them, so
+    /// a model that moves keeps its size and its place.
     pub low: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     pub high: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
 }
 
-pub fn model(path: str) -> Model needs { World } { World.model(path) }
+/// The model at rest.
+pub fn model(path: str) -> Model needs { World } { World.model(path, 0.0, .None) }
+
+/// The model `t` seconds into one of its clips, starting over at the end. It is blurred like anything
+/// else that moves. A walk that travels jumps back when it starts over: use one that walks on the spot
+/// and move its place, or `once: true`.
+pub fn moving(path: str, t: f64, move how: Play = Play {}) -> Model needs { World } { World.model(path, t, .Some(how)) }
 
 /// Stands a model on the floor at `where_`, centred, scaled to be `tall` metres high (0 keeps the
 /// file's size). `finish` replaces every material in the file.
@@ -29,107 +44,159 @@ pub fn Scene.model(mut s: Scene, m: Model, where_: Place = HERE, tall: f64 = 0.0
     let base = where_.size(k).shift(-mid.x.to_f64(), -m.low.y.to_f64(), -mid.z.to_f64())
     for p in m.parts {
         let matter = if finish is .Some(f) { f } else { p.matter }
-        s.things.push(Thing { shape: Shape { key: p.key, make: .Loaded }, matter, m: s.pen.m.mul(base.m).mul(p.m) })
+        s.things.push(Thing { shape: Shape { key: p.key, make: .Loaded { like: p.like, from: m.from.clone() } }, matter, m: s.pen.m.mul(base.m).mul(p.m) })
     }
 }
 
 // --- reading --------------------------------------------------------------------------------
 
-/// One drawable piece: which primitive, and where its node puts it.
-struct Piece { mesh: u64, prim: u64, m: math.Transform }
+/// One drawable piece: which primitive, where its node puts it, and the bones it hangs on.
+struct Piece { mesh: u64, prim: u64, node: u64, m: math.Transform, skin: Option<u64> }
 
-/// Numbers in the binary half: `count` items of `width` components, `step` bytes apart.
-struct Run { from: u64, count: u64, step: u64, width: u64, kind: u64, scaled: bool }
+/// Numbers in the binary half: `count` items of `width` components, `step` bytes apart. Or its `own`.
+struct Run { from: u64, count: u64, step: u64, width: u64, kind: u64, scaled: bool, own: Vec<f64> = [] }
 
 priv fn num(v: std.json.Value, key: str, or: f64) -> f64 { if v.get_view(key) is .Some(n) { n.as_f64() ?? or } else { or } }
-priv fn index(v: std.json.Value, key: str) -> Option<u64> { if v.get_view(key) is .Some(n) { n.as_u64() } else { .None } }
-priv fn nth(v: std.json.Value, i: u64, or: f64) -> f64 { if v.at_view(i) is .Some(n) { n.as_f64() ?? or } else { or } }
-priv fn whole(v: std.json.Value, key: str) -> u64 { index(v, key) ?? 0 }
+/// A whole number. One larger than any file is no number, so sums of a few can't run over.
+fn index(v: std.json.Value, key: str) -> Option<u64> { if v.get_view(key) is .Some(n) { if n.as_u64() is .Some(x) { if x < (1 << 40) { return .Some(x) } } }; .None }
+fn nth(v: std.json.Value, i: u64, or: f64) -> f64 { if v.at_view(i) is .Some(n) { n.as_f64() ?? or } else { or } }
+fn whole(v: std.json.Value, key: str) -> u64 { index(v, key) ?? 0 }
 
 fn u32_at(b: [u8], at: u64) -> u32 {
     if at + 4 > b.len() { return 0 }
     b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
 }
 
-priv fn node_place(n: std.json.Value) -> math.Transform {
-    if n.get_view("matrix") is .Some(q) {
-        return math.Transform.from_cols(v3(nth(q, 0, 1.0), nth(q, 1, 0.0), nth(q, 2, 0.0)), v3(nth(q, 4, 0.0), nth(q, 5, 1.0), nth(q, 6, 0.0)), v3(nth(q, 8, 0.0), nth(q, 9, 0.0), nth(q, 10, 1.0)), v3(nth(q, 12, 0.0), nth(q, 13, 0.0), nth(q, 14, 0.0)))
-    }
-    let m = math.Transform {}
-    if n.get_view("translation") is .Some(t) { m = m.mul(math.Transform.from_translation(v3(nth(t, 0, 0.0), nth(t, 1, 0.0), nth(t, 2, 0.0)))) }
-    if n.get_view("rotation") is .Some(r) { m = m.mul(math.Transform.from_quat(math.Quat.from_xyzw(nth(r, 0, 0.0).to_f32(), nth(r, 1, 0.0).to_f32(), nth(r, 2, 0.0).to_f32(), nth(r, 3, 1.0).to_f32()))) }
-    if n.get_view("scale") is .Some(k) { m = m.mul(math.Transform.from_scale(v3(nth(k, 0, 1.0), nth(k, 1, 1.0), nth(k, 2, 1.0)))) }
-    m
-}
-
-priv fn walk(g: std.json.Value, node: u64, above: math.Transform, deep: u64, mut out: Vec<Piece>) {
-    let .Some(nodes) = g.get_view("nodes") else { return }
-    let .Some(n) = nodes.at_view(node) else { return }
-    let m = above.mul(node_place(n))
-    if index(n, "mesh") is .Some(k) {
-        if g.get_view("meshes") is .Some(all) { if all.at_view(k) is .Some(mesh) { if mesh.get_view("primitives") is .Some(ps) {
-            // Points and lines have no surface to light.
-            for i in 0..ps.len() { if ps.at_view(i) is .Some(p) { if num(p, "mode", 4.0) == 4.0 { out.push(Piece { mesh: k, prim: i, m }) } } }
-        } } }
-    }
-    if deep > 64 { return } // a file whose nodes contain each other
-    if n.get_view("children") is .Some(c) { for i in 0..c.len() { walk(g, nth(c, i, 0.0).to_u64(), m, deep + 1, mut out) } }
-}
-
-/// Every piece of the file's scene.
-fn pieces(g: std.json.Value) -> Vec<Piece> {
+/// Every piece of the file's scene with its nodes standing as `all` says, and where each node ends up.
+fn pieces(g: std.json.Value, all: [Stance]) -> (Vec<Piece>, Vec<math.Transform>) {
     let out: Vec<Piece> = []
-    let .Some(scenes) = g.get_view("scenes") else { return out }
-    let .Some(s) = scenes.at_view(whole(g, "scene")) else { return out }
-    let .Some(roots) = s.get_view("nodes") else { return out }
-    for i in 0..roots.len() { walk(g, nth(roots, i, 0.0).to_u64(), math.Transform {}, 0, mut out) }
-    out
+    let places = Vec.filled(all.len(), math.Transform {})
+    let .Some(scenes) = g.get_view("scenes") else { return (out, places) }
+    let .Some(s) = scenes.at_view(whole(g, "scene")) else { return (out, places) }
+    let .Some(roots) = s.get_view("nodes") else { return (out, places) }
+    let .Some(nodes) = g.get_view("nodes") else { return (out, places) }
+    // A node has one parent, so one seen before is a damaged file going round in circles
+    let seen = Vec.filled(all.len(), false)
+    let next: Vec<(u64, math.Transform)> = []
+    for i in 0..roots.len() { next.push((nth(roots, roots.len() - 1 - i, 0.0).to_u64(), math.Transform {})) }
+    while !next.is_empty() {
+        let (node, above) = next.pop() ?? (0, math.Transform {})
+        if node >= all.len() || seen[node] { continue }
+        seen[node] = true
+        let .Some(n) = nodes.at_view(node) else { continue }
+        let m = above.mul(all[node].place())
+        places[node] = m
+        if index(n, "mesh") is .Some(k) {
+            if g.get_view("meshes") is .Some(meshes) { if meshes.at_view(k) is .Some(mesh) { if mesh.get_view("primitives") is .Some(ps) {
+                // Points and lines have no surface to light.
+                for i in 0..ps.len() { if ps.at_view(i) is .Some(p) { if num(p, "mode", 4.0) == 4.0 { out.push(Piece { mesh: k, prim: i, node, m, skin: index(n, "skin") }) } } }
+            } } }
+        }
+        if n.get_view("children") is .Some(c) { for i in 0..c.len() { next.push((nth(c, c.len() - 1 - i, 0.0).to_u64(), m)) } }
+    }
+    (out, places)
 }
 
-fn run_of(g: std.json.Value, accessor: u64) -> Option<Run> {
+/// The numbers of an accessor. Most stay where they are in the binary half; one that lists only what
+/// differs, as shape keys do, is written out.
+fn run_of(g: std.json.Value, accessor: u64, bin: [u8]) -> Option<Run> {
     let .Some(all) = g.get_view("accessors") else { return .None }
     let .Some(a) = all.at_view(accessor) else { return .None }
+    if a.get_view("sparse") is .Some(few) { return written_out(g, a, few, bin) }
+    run_in(g, a, whole(a, "componentType"), width_of(a), whole(a, "count"), bin)
+}
+
+priv fn width_of(a: std.json.Value) -> u64 {
+    let name = if a.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+    match name { "SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, "MAT4" => 16, _ => 0 }
+}
+
+priv fn is_scaled(a: std.json.Value) -> bool { if a.get_view("normalized") is .Some(n) { n is .Bool { value: true } } else { false } }
+
+/// The numbers `a` points at, through its view of the binary half. None if they aren't all there.
+priv fn run_in(g: std.json.Value, a: std.json.Value, kind: u64, width: u64, count: u64, bin: [u8]) -> Option<Run> {
     let .Some(which) = index(a, "bufferView") else { return .None }
     let .Some(views) = g.get_view("bufferViews") else { return .None }
     let .Some(v) = views.at_view(which) else { return .None }
-    let kind = whole(a, "componentType")
-    let name = if a.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
-    let width: u64 = match name { "SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, _ => return .None }
     let bytes: u64 = match kind { 5120 | 5121 => 1, 5122 | 5123 => 2, 5125 | 5126 => 4, _ => return .None }
-    let step = whole(v, "byteStride")
-    .Some(Run { from: whole(v, "byteOffset") + whole(a, "byteOffset"), count: whole(a, "count"), step: if step > 0 { step } else { width * bytes }, width, kind, scaled: if a.get_view("normalized") is .Some(n) { n is .Bool { value: true } } else { false } })
+    if width == 0 { return .None }
+    let stride = whole(v, "byteStride")
+    let step = if stride > 0 { stride } else { width * bytes }
+    let from = whole(v, "byteOffset") + whole(a, "byteOffset")
+    if count > 0 && (count > bin.len() || step > bin.len() || from + (count - 1) * step + width * bytes > bin.len()) { return .None }
+    .Some(Run { from, count, step, width, kind, scaled: is_scaled(a) })
 }
 
-priv fn named(g: std.json.Value, among: std.json.Value, key: str) -> Option<Run> {
+/// An accessor that says which few of its numbers differ from another list, or from 0.
+priv fn written_out(g: std.json.Value, a: std.json.Value, few: std.json.Value, bin: [u8]) -> Option<Run> {
+    let width = width_of(a)
+    let count = whole(a, "count")
+    // It may claim any size with nothing in the file to show for it
+    if width == 0 || count > (1 << 24) / width { return .None }
+    let own = Vec.filled<f64>(count * width, 0.0)
+    let kind = whole(a, "componentType")
+    if a.get_view("bufferView").is_some() {
+        let r = run_in(g, a, kind, width, count, bin)?
+        for i in 0..own.len() { own[i] = r.at(bin, i / width, i % width) }
+    }
+    let n = whole(few, "count")
+    let to = run_in(g, few.get_view("indices")?, whole(few.get_view("indices")?, "componentType"), 1, n, bin)?
+    let v = run_in(g, few.get_view("values")?, kind, width, n, bin)?
+    v.scaled = is_scaled(a)
+    for k in 0..n {
+        let i = to.at(bin, k, 0).to_u64()
+        if i < count { for c in 0..width { own[i * width + c] = v.at(bin, k, c) } }
+    }
+    .Some(Run { from: 0, count, step: 0, width, kind, scaled: false, own: move own })
+}
+
+fn named(g: std.json.Value, among: std.json.Value, key: str, bin: [u8]) -> Option<Run> {
     let .Some(i) = index(among, key) else { return .None }
-    run_of(g, i)
+    run_of(g, i, bin)
 }
 
-priv fn Run.at(r: Run, bin: [u8], i: u64, c: u64) -> f64 {
+fn Run.at(r: Run, bin: [u8], i: u64, c: u64) -> f64 {
+    if !r.own.is_empty() { let k = i * r.width + c; return if c < r.width && k < r.own.len() { r.own[k] } else { 0.0 } }
     let p = r.from + i * r.step
     match r.kind {
         5126 => std.f32.from_bits(u32_at(bin, p + c * 4)).to_f64()
         5125 => u32_at(bin, p + c * 4).to_f64()
         5123 => { let q = p + c * 2; if q + 2 > bin.len() { return 0.0 }; (bin[q].to_f64() + bin[q + 1].to_f64() * 256.0) / (if r.scaled { 65535.0 } else { 1.0 }) }
+        5122 => { let q = p + c * 2; if q + 2 > bin.len() { return 0.0 }; let x = bin[q].to_f64() + bin[q + 1].to_f64() * 256.0; signed(x, 65536.0, r.scaled) }
+        5120 => { let q = p + c; if q >= bin.len() { return 0.0 }; signed(bin[q].to_f64(), 256.0, r.scaled) }
         5121 => { let q = p + c; if q >= bin.len() { return 0.0 }; bin[q].to_f64() / (if r.scaled { 255.0 } else { 1.0 }) }
         _ => 0.0
     }
 }
 
+priv fn signed(x: f64, all: f64, scaled: bool) -> f64 {
+    let y = if x >= all * 0.5 { x - all } else { x }
+    if scaled { std.f64.max(y / (all * 0.5 - 1.0), -1.0) } else { y }
+}
+
+/// Models without normals of their own blend faces that meet at less than this, in degrees.
+const SOFT: f64 = 30.0
+
 /// The triangles of one primitive. `bin` is the file's binary half.
 fn mesh_of(g: std.json.Value, prim: std.json.Value, bin: [u8]) -> Mesh {
+    let m = mesh_raw(g, prim, bin)
+    if prim.get_view("attributes") is .Some(attrs) { if attrs.get_view("NORMAL").is_some() { return m } }
+    m.smooth(SOFT)
+}
+
+/// The same with its corners as the file lists them. Without normals of its own they all face up.
+fn mesh_raw(g: std.json.Value, prim: std.json.Value, bin: [u8]) -> Mesh {
     let m = Mesh.new()
     let .Some(attrs) = prim.get_view("attributes") else { return m }
-    let .Some(pos) = named(g, attrs, "POSITION") else { return m }
-    let normals = named(g, attrs, "NORMAL")
-    let uvs = named(g, attrs, "TEXCOORD_0")
-    if pos.from + pos.count * 12 > bin.len() + 12 { return m }
+    let .Some(pos) = named(g, attrs, "POSITION", bin) else { return m }
+    let normals = named(g, attrs, "NORMAL", bin)
+    let uvs = named(g, attrs, "TEXCOORD_0", bin)
     for i in 0..pos.count {
         let n = if normals is .Some(r) { v3(r.at(bin, i, 0), r.at(bin, i, 1), r.at(bin, i, 2)) } else { math.Vec3.Y }
         let uv = if uvs is .Some(r) { v2(r.at(bin, i, 0), r.at(bin, i, 1)) } else { v2(0.0, 0.0) }
         let _ = m.put(v3(pos.at(bin, i, 0), pos.at(bin, i, 1), pos.at(bin, i, 2)), n, uv)
     }
-    let picks = named(g, prim, "indices")
+    let picks = named(g, prim, "indices", bin)
     let count = if picks is .Some(r) { r.count } else { pos.count }
     let last = pos.count.to_u32()
     for t in 0..(count / 3) {
@@ -137,7 +204,6 @@ fn mesh_of(g: std.json.Value, prim: std.json.Value, bin: [u8]) -> Mesh {
         for c in 0..3u64 { q[c] = if picks is .Some(r) { r.at(bin, t * 3 + c, 0).to_u32() } else { (t * 3 + c).to_u32() } }
         if q[0] < last && q[1] < last && q[2] < last { m.tri(q[0], q[1], q[2]) }
     }
-    if normals is .None { return m.smooth(30.0) }
     m
 }
 
@@ -183,25 +249,23 @@ fn matter_of(g: std.json.Value, prim: std.json.Value, get: (u64) -> Option<draw.
     out
 }
 
-/// The box around every piece, from the limits the file must state for its positions.
-fn limits(g: std.json.Value, all: [Piece]) -> (math.Vec3, math.Vec3) {
-    let lo = v3(1e30, 1e30, 1e30)
-    let hi = v3(-1e30, -1e30, -1e30)
-    for p in all {
-        let .Some(prim) = prim_of(g, p) else { continue }
-        let .Some(attrs) = prim.get_view("attributes") else { continue }
-        let .Some(list) = g.get_view("accessors") else { continue }
-        let .Some(a) = list.at_view(whole(attrs, "POSITION")) else { continue }
-        let .Some(small) = a.get_view("min") else { continue }
-        let .Some(large) = a.get_view("max") else { continue }
-        for k in 0..8u64 {
-            let q = p.m.transform_point3(v3(nth(if k & 1 == 0 { small } else { large }, 0, 0.0), nth(if k & 2 == 0 { small } else { large }, 1, 0.0), nth(if k & 4 == 0 { small } else { large }, 2, 0.0)))
-            lo = lo.min(q)
-            hi = hi.max(q)
-        }
+/// A box that grows around what it is given.
+@derive(Copy)
+struct Bounds { lo: math.Vec3 = math.Vec3 { x: 1e30, y: 1e30, z: 1e30 }, hi: math.Vec3 = math.Vec3 { x: -1e30, y: -1e30, z: -1e30 } }
+
+fn Bounds.hold(mut b: Bounds, p: math.Vec3) { b.lo = b.lo.min(p); b.hi = b.hi.max(p) }
+fn Bounds.ends(b: Bounds) -> (math.Vec3, math.Vec3) { if b.lo.x > b.hi.x { (math.Vec3.ZERO, math.Vec3.ZERO) } else { (b.lo, b.hi) } }
+
+/// A primitive at `m`, from the limits the file must state for its positions.
+fn Bounds.stated(mut b: Bounds, g: std.json.Value, prim: std.json.Value, m: math.Transform) {
+    let .Some(attrs) = prim.get_view("attributes") else { return }
+    let .Some(list) = g.get_view("accessors") else { return }
+    let .Some(a) = list.at_view(whole(attrs, "POSITION")) else { return }
+    let .Some(small) = a.get_view("min") else { return }
+    let .Some(large) = a.get_view("max") else { return }
+    for k in 0..8u64 {
+        b.hold(m.transform_point3(v3(nth(if k & 1 == 0 { small } else { large }, 0, 0.0), nth(if k & 2 == 0 { small } else { large }, 1, 0.0), nth(if k & 4 == 0 { small } else { large }, 2, 0.0))))
     }
-    if lo.x > hi.x { return (math.Vec3.ZERO, math.Vec3.ZERO) }
-    (lo, hi)
 }
 
 fn prim_of(g: std.json.Value, p: Piece) -> Option<view std.json.Value> {
@@ -212,8 +276,8 @@ fn prim_of(g: std.json.Value, p: Piece) -> Option<view std.json.Value> {
 }
 
 /// Loads what isn't on the GPU yet, and describes the rest.
-fn native_model(path: str) -> Model needs { Native } {
-    let none = Model { parts: [] }
+fn native_model(path: str, t: f64, play: Option<Play>) -> Model needs { Native } {
+    let none = Model { parts: [], from: Source {} }
     let head = native_read(path, 0, 20)
     if head.len() < 20 { return none } // the host already said why
     if u32_at(head, 0) != 0x46546C67 || u32_at(head, 16) != 0x4E4F534A { Native.fail_("$path is not a .glb model"); return none }
@@ -231,23 +295,78 @@ fn native_model(path: str) -> Model needs { Native } {
     for i in 0..path.len() { id.word(path.byte(i).to_u64()) }
     let start = 28 + size // past the binary chunk's own header
     let bin: Vec<u8> = []
-    let all = pieces(g)
+    let clips = clips_of(g)
+    let still = resting(g)
+    let (all, places) = pieces(g, still)
+    let now = still.clone()
+    // The pose's own name; at rest it is 0
+    let pose: u64 = 0
+    if play is .Some(p) {
+        let .Some(which) = chosen(path, clips, p.clip) else { return none }
+        let second = clips[which].second(t, p.once)
+        bin = native_read(path, start, 1 << 40)
+        act(mut now, g, bin, which, second)
+        let d = Digest {}
+        d.word(which); d.num(second)
+        pose = d.h
+    }
+    let (moved, places_now) = pieces(g, now)
+    let box_ = Bounds {}
     let parts: Vec<Part> = []
-    for p in all {
+    for i in 0..all.len() {
+        let p = all[i]
         let .Some(prim) = prim_of(g, p) else { continue }
         let d = Digest { h: id.h }
         d.word(p.mesh); d.word(p.prim)
-        if Native.mesh(d.h) == 0 {
-            if bin.is_empty() { bin = native_read(path, start, 1 << 40) }
-            let m = mesh_of(g, prim, bin)
-            if m.tris.is_empty() { continue }
-            let _ = Native.mesh_add(d.h, m.verts, m.tris, 1)
+        let matter = matter_of(g, prim, { i => native_picture(path, g, start, id.h, i) })
+        if !bends(p, prim) {
+            if Native.mesh(d.h) == 0 {
+                if bin.is_empty() { bin = native_read(path, start, 1 << 40) }
+                let m = mesh_of(g, prim, bin)
+                if m.tris.is_empty() { continue }
+                let _ = Native.mesh_add(d.h, m.verts, m.tris, 1)
+            }
+            box_.stated(g, prim, p.m)
+            parts.push(Part { key: d.h, like: d.h, matter, m: moved[i].m })
+            continue
         }
-        parts.push(Part { key: d.h, matter: matter_of(g, prim, { i => native_picture(path, g, start, id.h, i) }), m: p.m })
+        // Another node may show the same mesh in another pose
+        d.word(p.node); d.word(0x2222)
+        let like = d.h
+        let base = Native.mesh(like)
+        if base == 0 {
+            if bin.is_empty() { bin = native_read(path, start, 1 << 40) }
+            let m = posed(g, prim, bin, still[p.node].weights, bones(g, p, bin, places))
+            if m.tris.is_empty() { continue }
+            base = Native.mesh_add(like, m.verts, m.tris, 1)
+        }
+        // Bones put corners straight into the scene
+        let (m, then) = if p.skin.is_some() { (math.Transform {}, math.Transform {}) } else { (p.m, moved[i].m) }
+        for v in read_back(base).verts { box_.hold(m.transform_point3(v.p)) }
+        if pose != 0 {
+            d.word(pose)
+            if Native.mesh(d.h) == 0 {
+                let _ = Native.mesh_moved(d.h, posed(g, prim, bin, now[p.node].weights, bones(g, p, bin, places_now)).verts, base)
+            }
+        }
+        parts.push(Part { key: d.h, like, matter, m: then })
     }
     if parts.is_empty() { Native.fail_("$path has nothing to draw") }
-    let box_ = limits(g, all)
-    Model { parts: move parts, low: box_.0, high: box_.1 }
+    let (low, high) = box_.ends()
+    Model { parts: move parts, from: Source { path: path.clone(), t, play: play.clone() }, clips: move clips, low, high }
+}
+
+/// Which clip a name means. A wrong one is told which there are.
+priv fn chosen(path: str, clips: [Clip], name: str) -> Option<u64> needs { Native } {
+    if clips.is_empty() { Native.fail_("$path has no clips to play"); return .None }
+    if name.is_empty() { return .Some(0) }
+    let known = ""
+    for i in 0..clips.len() {
+        if clips[i].name == name { return .Some(i) }
+        known = "$known${if i > 0 { ", " } else { "" }}\"${clips[i].name}\""
+    }
+    Native.fail_("$path has no clip \"$name\"; it has $known")
+    .None
 }
 
 priv fn native_picture(path: str, g: std.json.Value, start: u64, id: u64, i: u64) -> Option<draw.Image> needs { Native } {
