@@ -48,7 +48,7 @@ Asked for ideas one at a time, everyone gives the likeliest ones. Write them all
 3. **Directions.** Take the 8 to 10 that fit best and write each out whole (the table below). A direction no fact asks for is a costume: `because` names the fact.
 4. **`cue pitch <film>`** makes `pitch/pitch.json` and a scene the first time. Put the facts, seeds and directions there. It codes each direction on 12 axes (space, camera, cadence, force and material weigh double), takes the six farthest from each other and from the last five films, and refuses a pair under 0.55 or one that shares both camera and force.
 5. **Draw the same three seconds six ways**, the product's own moment, with the same events. Each cell gets its own function and its own layout, not a recoloured one. Look with `--at <event>` until each could be a different studio's work, then render.
-6. **Show the owner `pitch/grid.mp4`.** Each cell is framed and heard once. They answer "4, with 2's sound"; `cue pitch <film> --take 4 --sound 2` writes that into `cues.json`.
+6. **Show the owner `pitch/grid.mp4`.** Each cell is framed and heard once. They answer "4, with 2's sound"; `cue pitch <film> --take 4 --sound 2` writes that into `cues.json`. The numbers are those of the last grid drawn. It changes `direction`, the score's `style` and the sounds of events both share, says what had no place, and changes nothing when the film would fail lint: give the film the event its `break` names first.
 
 `fit` (0 to 1) on a cell is how well it serves the product. It breaks ties; it doesn't outvote distance. Skip the pitch only when the owner already named a direction, or for another film in a series.
 

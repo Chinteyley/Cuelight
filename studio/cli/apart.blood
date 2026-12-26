@@ -48,13 +48,14 @@ fn unsaid(d: cues.Direction) -> Vec<str> {
 /// The words that say something, each once.
 priv fn telling(s: str) -> Vec<str> {
     let out: Vec<str> = []
-    let word = ""
+    let from: u64 = 0
     let low = "${std.text.lower(s)} "
     for i in 0..low.len() {
         let c = low.byte(i)
-        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c >= 128 { word.push(low[i..i + 1]); continue }
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c >= 128 { continue }
+        let word = low[from..i]
+        from = i + 1
         if word != "" && !one_of(["a", "an", "the", "of", "on", "in", "at", "to", "and", "or", "with", "by", "is", "it", "its", "for", "from", "no", "only"], word) && !out.contains(word) { out.push(word.clone()) }
-        word = ""
     }
     out
 }
@@ -95,19 +96,20 @@ priv fn inks_apart(a: [u32], b: [u32]) -> f64 {
 }
 
 /// Which `n` of the directions to show: the best fit first, then always the one farthest from those
-/// already in and from `recent` films, with a little for how well it fits. In the order written.
+/// already in and from `recent` films. Fit only chooses between two that are as far, to a hundredth.
+/// In the order written.
 fn farthest(all: Vec<cues.Direction>, fit: [f64], recent: Vec<cues.Direction>, n: u64) -> Vec<u64> {
     let picked: Vec<u64> = []
     while picked.len() < std.num.min(n, all.len()) {
-        let best: Option<(u64, f64)> = .None
+        let best: Option<(u64, f64, f64)> = .None
         for i in 0..all.len() {
             if picked.contains(i) { continue }
             let near = 1.0
             for k in picked { near = std.f64.min(near, apart(all[i], all[k]).by) }
             for r in recent { near = std.f64.min(near, apart(all[i], r).by) }
-            let worth = near + 0.3 * fit[i]
-            if best is .Some(b) { if b.1 >= worth { continue } }
-            best = .Some((i, worth))
+            near = rounded(near, 2)
+            if best is .Some(b) { if b.1 > near || (b.1 == near && b.2 >= fit[i]) { continue } }
+            best = .Some((i, near, fit[i]))
         }
         if best is .Some(b) { picked.push(b.0) }
     }
