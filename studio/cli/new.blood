@@ -1,0 +1,145 @@
+/// `launch new`: a film that already compiles and renders, with nothing decided for it.
+namespace studio.cli
+
+/// Tempos whose beat is a whole number of frames at 60 fps, or repeats within two beats.
+priv const TEMPOS: str = "80, 90, 100, 112.5, 120, 144 or 150"
+
+pub fn new(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let w = Words { list: args }
+    let slug = w.next("the film's name")?
+    for i in 0..slug.len() {
+        let c = slug.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') || slug.starts_with("-") {
+            fail Stop { why: "\"$slug\": use small letters, digits and dashes, like coin-return-r1", code: 2 }
+        }
+    }
+    let bpm = w.take("--bpm")?
+    let style = w.take("--style")?
+    // Older notes ask for a template: a shape and a length
+    let (shape, long) = match w.take("--template")? ?? "x-launch" {
+        "x-launch" => ("4:5", "24"),
+        "hackathon-demo" => ("16:9", "48"),
+        "soul" => ("1:1", "24"),
+        other => fail Stop { why: "there is no template \"$other\"; use --size and --seconds", code: 2 },
+    }
+    let from_shape = match w.take("--aspect")? ?? shape {
+        "4:5" => "1080x1350",
+        "1:1" => "1080x1080",
+        "9:16" => "1080x1920",
+        "16:9" => "1920x1080",
+        other => fail Stop { why: "--aspect is 4:5, 1:1, 9:16 or 16:9, not \"$other\"; --size takes any width x height", code: 2 },
+    }
+    let size = w.take("--size")? ?? from_shape
+    let written = w.take("--seconds")? ?? long
+    let seconds = std.num.parse_f64(written) catch { std.Malformed { .. } => 0.0 }
+    if !(seconds >= 1.0 && seconds <= 600.0) { fail Stop { why: "--seconds is a length from 1 to 600, not \"$written\"", code: 2 } }
+    let out = w.take("--out")? ?? "${home()?}/films/$slug"
+    if !w.list.is_empty() { fail Stop { why: "launch new doesn't know \"${w.list[0]}\"", code: 2 } }
+    if bpm is .None || style is .None {
+        fail Stop { why: "launch new needs --bpm ($TEMPOS) and --style (launch palettes), chosen for this product. Run \"launch siblings <any film>\" first to see what recent films used.", code: 2 }
+    }
+    let styles = [x.clone() for x in studio.audio.STYLES]
+    if !one_of(styles, style ?? "") { fail Stop { why: "\"${style ?? ""}\" is not a style; use one of ${std.text.join(styles, ", ")}", code: 2 } }
+    let tempo = std.num.parse_f64(bpm ?? "") catch { std.Malformed { .. } => 0.0 }
+    if tempo < 40.0 || tempo > 220.0 { fail Stop { why: "--bpm must be a tempo, such as $TEMPOS", code: 2 } }
+    let sides = size.split("x")
+    if sides.len() != 2 { fail Stop { why: "--size is width x height, like 1080x1920", code: 2 } }
+    let width = whole(sides[0], "--size")?
+    let height = whole(sides[1], "--size")?
+    if width % 2 == 1 || height % 2 == 1 { fail Stop { why: "--size needs even numbers, video can't hold odd ones", code: 2 } }
+    // `launch intake` may have been here first; its notes stay
+    for f in ["cues.json", "scene", "index.html", ".gitignore", "AGENTS.md", "CLAUDE.md"] { if std.sys.Fs.exists("$out/$f")? { fail Stop { why: "$out already has a film in it ($f)" } } }
+
+    let bars = std.f64.ceil(seconds * tempo / 240.0 - 1e-6).to_i64()
+    let look = [quoted(k, "") for k in ["product", "audience", "structure", "hook", "payoff", "payoffShape", "ground", "type", "layout", "shine", "texture"]]
+    look.push(quoted("palette", style ?? ""))
+    for k in ["key", "musicSource", "musicBrief", "voice", "signatureSound", "signatureVisual", "ending"] { look.push(quoted(k, "")) }
+    std.sys.Fs.make_dir_all("$out/scene")?
+    std.sys.Fs.make_dir_all("$out/assets/fonts")?
+    std.sys.write_text("$out/cues.json", "{
+  \"title\": \"$slug\",
+  \"slug\": \"$slug\",
+  \"product\": \"${product(slug)}\",
+  \"schema\": 3,
+  \"width\": $width,
+  \"height\": $height,
+  \"fps\": 60,
+  \"sampleRate\": 48000,
+  \"bpm\": $tempo,
+  \"beatsPerBar\": 4,
+  \"durationSec\": $seconds,
+  \"seed\": 7,
+  \"masterTargetLufs\": -13.5,
+  \"treatment\": {
+    ${std.text.join(look, ",\n    ")}
+  },
+  \"acts\": [{ \"id\": \"film\", \"from\": \"1:1\", \"to\": \"${bars + 1}:1\", \"label\": \"Film\", \"energy\": 0.5, \"timeMode\": \"\", \"timeCue\": \"\" }],
+  \"score\": { ${quoted("style", style ?? "")}, \"sections\": [], \"chords\": [], \"bassline\": [], \"melody\": [] },
+  \"events\": [{ \"id\": \"open\", \"at\": \"1:1\", \"visual\": { \"kind\": \"placeholder\" } }]
+}
+")?
+    std.sys.write_text("$out/scene/package.blood", PACKAGE)?
+    std.sys.write_text("$out/scene/scene.blood", SCENE)?
+    std.sys.write_text("$out/.gitignore", "/.build/\n")?
+    std.sys.write_text("$out/AGENTS.md", NOTE)?
+    std.sys.write_text("$out/CLAUDE.md", NOTE)?
+    std.sys.Stdio.write_out("scaffolded $out (${width}x$height, $seconds s at $tempo BPM, ${style ?? ""})
+Next: fill in \"treatment\" in cues.json (launch lint lists what's missing), then write the score and scene/scene.blood.
+")?
+}
+
+priv fn quoted(key: str, value: str) -> str { "${std.json.encode(key)}: ${std.json.encode(value)}" }
+
+priv fn whole(s: str, flag: str) -> i64 fails { Stop } {
+    let n = std.num.parse_i64(s) catch { _ => 0 }
+    if n < 1 || n > 8192 { fail Stop { why: "$flag needs a whole number, not \"$s\"", code: 2 } }
+    n
+}
+
+/// `coin-return` for `coin-return-r2`: takes of one film share a product.
+priv fn product(slug: str) -> str {
+    let k = slug.len()
+    while k > 0 && slug.byte(k - 1) >= '0' && slug.byte(k - 1) <= '9' { k -= 1 }
+    if k == slug.len() || k < 3 { return slug.clone() }
+    let mark = slug[k - 2..k]
+    if mark == "-r" || mark == "-v" { slug[0..k - 2].clone() } else { slug.clone() }
+}
+
+priv const NOTE: str = "# Launch Studio film
+
+Built with the `launch-studio` skill and the `launch` command. Read that skill's SKILL.md before editing. `cues.json` holds every time and every word; `scene/scene.blood` draws any moment from it.
+"
+
+priv const PACKAGE: str = "Package {
+    name: \"scene\"
+    entry: \"scene.main\"
+    deps: [
+        Dep { name: \"cues\" },
+        Dep { name: \"draw\", allow_ffi: true },
+        Dep { name: \"kit\", allow_ffi: true },
+        Dep { name: \"world\", allow_ffi: true },
+        Dep { name: \"film\", allow_ffi: true, caps: [.Fs, .Env, .Stdio, .Clock] },
+    ]
+}
+"
+
+priv const SCENE: str = "/// The whole picture as a function of time. This placeholder has no look on purpose: ground, type,
+/// layout and motion come from the treatment in cues.json. Replace all of it.
+namespace scene
+
+struct Scene { cue: cues.Cue, open: cues.Event }
+
+/// Looks up every cue and every word once, so a misspelt id is an error before the first frame.
+fn setup(move f: film.Film) -> Scene fails { cues.Error } {
+    Scene { open: f.cue.event(\"open\")?, cue: f.cue }
+}
+
+fn paint(s: Scene, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    c.fill(draw.ink(draw.hex(0x808080)))
+    let since = s.cue.since(at, s.open)
+    c.fade(draw.ramp(since, 0.0, 0.3))
+    let _ = c.text(\"write scene/scene.blood\", c.w * 0.5, c.h * 0.5, draw.font(\"mono\", 40.0), draw.ink(draw.BLACK), .Center)
+}
+
+pub fn main() -> u8 { provide { film.Live } { film.run({ move f => try setup(move f) }, paint) } }
+"

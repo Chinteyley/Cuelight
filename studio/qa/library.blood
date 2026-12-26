@@ -1,0 +1,103 @@
+/// The studio's other films, read from disk for the sibling check.
+namespace studio.qa.report
+
+/// Names in a folder, sorted; none when it isn't there.
+priv fn names(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(dir) ?? [] { out.push(e.name.clone()) }
+    out.sort()
+    out
+}
+
+/// `path` with its links followed.
+priv fn resolved(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?? path.clone() }
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat(resolved(path)) { .Ok(s) => s.kind == .Dir, .Err(_) => false }
+}
+
+/// Every font file under `dir`.
+priv fn font_files(dir: str, mut out: Vec<studio.qa.FontFile>) needs { std.sys.Fs } {
+    for n in names(dir) {
+        let path = std.path.join(dir, n)
+        if is_folder(path) { if n != "node_modules" { font_files(path, mut out) }; continue }
+        let low = n.lower()
+        if !(low.ends_with(".woff2") || low.ends_with(".woff") || low.ends_with(".ttf") || low.ends_with(".otf")) { continue }
+        if (try std.sys.Fs.read(path)) is .Ok(b) { out.push(studio.qa.FontFile { stem: studio.qa.stem_of(n), bytes: b.view_of().to_vec() }) }
+    }
+}
+
+priv fn maybe_text(path: str) -> str needs { std.sys.Fs } { read_text(path) ?? "" }
+
+/// The scene's code: `assets/scene*.js`, `compositions/*.html` and `index.html`.
+priv fn scene_code(film: str) -> str needs { std.sys.Fs } {
+    let out = ""
+    for n in names(std.path.join(film, "assets")) { if n.starts_with("scene") && n.ends_with(".js") { out.push(maybe_text(std.path.join(film, "assets/$n"))); out.push("\n") } }
+    for n in names(std.path.join(film, "compositions")) { if n.ends_with(".html") { out.push(maybe_text(std.path.join(film, "compositions/$n"))); out.push("\n") } }
+    out.push(maybe_text(std.path.join(film, "index.html")))
+    for n in names(std.path.join(film, "scene")) { if n.ends_with(".blood") { out.push(maybe_text(std.path.join(film, "scene/$n"))); out.push("\n") } }
+    out
+}
+
+/// Hard cuts per minute from the film's last QA.
+priv fn known_pace(film: str) -> Option<f64> needs { std.sys.Fs } {
+    let v = std.json.Value.parse(maybe_text(std.path.join(film, ".build/seams.json"))) ?? return .None
+    studio.qa.pace(v)
+}
+
+/// Where a render's look is remembered. The name is the file's identity, size and time, so a new render is a new entry.
+priv fn look_entry(cache: str, mp4: str) -> Option<str> needs { std.sys.Fs } {
+    let s = std.sys.Fs.stat(resolved(mp4)) ?? return .None
+    .Some(std.path.join(cache, "look-${s.dev}-${s.inode}-${s.len}-${s.modified.ns}.json"))
+}
+
+priv fn remember(cache: str, mp4: str, look: studio.qa.Look) needs { std.sys.Fs } {
+    let .Some(at) = look_entry(cache, mp4) else { return }
+    // The cache only saves time: a folder that can't be written costs the next run a decode.
+    let _ = std.sys.Fs.make_dir_all(cache) ?? ()
+    let _ = std.sys.Fs.write_atomic(at, std.bytes.of_str(std.json.encode(look))) ?? ()
+}
+
+/// A render's look, decoding it only the first time.
+priv fn look_of(cache: str, mp4: str) -> Option<studio.qa.Look> needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    if !exists(mp4) { return .None }
+    if look_entry(cache, mp4) is .Some(at) {
+        match try std.json.decode<studio.qa.Look>(maybe_text(at)) { .Ok(l) => return .Some(l), .Err(_) => {} }
+    }
+    let said = output("ffprobe", ["-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", mp4.clone()])?
+    let n = std.num.parse_u64(said.trim()) ?? 0
+    if n < 16 { return .None }
+    let frames = small_frames(mp4, studio.qa.look_frames(n))?
+    let look = studio.qa.Look.of(frames)
+    if look is .Some(l) { remember(cache, mp4, l) }
+    look
+}
+
+/// One film's fingerprint; `.None` for a folder that isn't a film.
+priv fn fingerprint(film: str, cache: str, look: Option<studio.qa.Look>, pace: Option<f64>) -> Option<studio.qa.Fingerprint> needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let path = std.path.join(film, "cues.json")
+    if !exists(path) { return .None }
+    let fonts: Vec<studio.qa.FontFile> = []
+    font_files(std.path.join(film, "assets"), mut fonts)
+    let changed = match try std.sys.Fs.stat(resolved(path)) { .Ok(s) => s.modified.ns.to_f64() / 1e9, .Err(_) => 0.0 }
+    studio.qa.Fingerprint.of(studio.qa.FilmFiles {
+        name: std.path.file_name(resolved(film)) ?? film.clone(), sheet: read_text(path)?, resolved: maybe_text(std.path.join(film, "cues.resolved.json")),
+        code: scene_code(film), fonts, changed,
+        // A film that is still rendering has no look yet; that says nothing about this one.
+        look: if look.is_some() { look.clone() } else { match try look_of(cache, std.path.join(film, "out.mp4")) { .Ok(l) => l, .Err(_) => .None } },
+        cuts_per_min: if pace.is_some() { pace } else { known_pace(film) },
+    })
+}
+
+/// Compares `film` with every other film under `root`. `.None` when it has no sheet.
+priv fn siblings(film: str, root: str, cache: str, look: Option<studio.qa.Look>, pace: Option<f64>) -> Option<studio.qa.Siblings> needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let .Some(me) = fingerprint(film, cache, look, pace)? else { return .None }
+    let others: Vec<studio.qa.Fingerprint> = []
+    let mine = resolved(film)
+    for n in names(root) {
+        let dir = std.path.join(root, n)
+        if !is_folder(dir) || resolved(dir) == mine { continue }
+        if fingerprint(dir, cache, .None, .None)? is .Some(f) { others.push(f) }
+    }
+    .Some(studio.qa.Siblings.check(me, others))
+}

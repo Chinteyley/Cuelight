@@ -1,0 +1,294 @@
+/// Whether the file itself is deliverable: codec, cadence, colour tags, loudness, an opening that
+/// moves. Gates the film.
+namespace studio.qa
+
+/// What `ffprobe -show_format -show_streams` says, with `""` and 0 for anything missing.
+pub struct Probe {
+    pub duration: f64
+    pub bytes: f64
+    pub video: Option<Probe.Video>
+    pub audio: Option<Probe.Audio>
+}
+
+pub struct Probe.Video {
+    pub codec: str
+    pub profile: str
+    pub pixels: str
+    pub w: u64
+    pub h: u64
+    pub fps: f64
+    pub start: f64
+    pub duration: f64
+    pub space: str
+    pub primaries: str
+    pub transfer: str
+    pub range: str
+}
+
+pub struct Probe.Audio { pub codec: str, pub rate: u64, pub channels: u64, pub start: f64, pub duration: f64 }
+
+/// ffprobe writes most numbers as text.
+priv fn loose(v: std.json.Value, key: str, or: f64) -> f64 {
+    let .Some(x) = part(v, key) else { return or }
+    if x.as_f64() is .Some(n) { return n }
+    let s = x.as_str() ?? ""
+    std.num.parse_f64(s) ?? or
+}
+
+/// `"60/1"` or `"59.94"`, 0 when it says nothing.
+priv fn frame_rate(s: str) -> f64 {
+    let p = s.split("/")
+    if p.len() != 2 { return std.num.parse_f64(s) ?? 0.0 }
+    let d = std.num.parse_f64(p[1]) ?? 0.0
+    if d > 0.0 { (std.num.parse_f64(p[0]) ?? 0.0) / d } else { 0.0 }
+}
+
+pub fn Probe.parse(source: str) -> Probe fails { std.json.Bad } {
+    let v = std.json.Value.parse(source)?
+    let out = Probe { duration: 0.0, bytes: 0.0, video: .None, audio: .None }
+    if part(v, "format") is .Some(f) { out.duration = loose(f, "duration", 0.0); out.bytes = loose(f, "size", 0.0) }
+    let .Some(streams) = part(v, "streams") else { return out }
+    for i in 0..streams.len() {
+        let .Some(s) = streams.at_view(i) else { continue }
+        let kind = text(s, "codec_type")
+        if kind == "video" && out.video.is_none() {
+            let avg = frame_rate(text(s, "avg_frame_rate"))
+            out.video = .Some(Probe.Video {
+                codec: text(s, "codec_name"), profile: text(s, "profile"), pixels: text(s, "pix_fmt"),
+                w: loose(s, "width", 0.0).to_u64(), h: loose(s, "height", 0.0).to_u64(),
+                fps: if avg > 0.0 { avg } else { frame_rate(text(s, "r_frame_rate")) },
+                start: loose(s, "start_time", 0.0), duration: loose(s, "duration", out.duration),
+                space: text(s, "color_space"), primaries: text(s, "color_primaries"), transfer: text(s, "color_transfer"), range: text(s, "color_range"),
+            })
+        }
+        if kind == "audio" && out.audio.is_none() {
+            out.audio = .Some(Probe.Audio {
+                codec: text(s, "codec_name"), rate: loose(s, "sample_rate", 0.0).to_u64(), channels: loose(s, "channels", 0.0).to_u64(),
+                start: loose(s, "start_time", 0.0), duration: loose(s, "duration", out.duration),
+            })
+        }
+    }
+    out
+}
+
+/// Whether the index comes before the media, so a player can start at once. `head` reads 16 bytes
+/// at an offset, or fewer at the end.
+pub fn index_first(size: u64, head: u64 -> Vec<u8>) -> Option<bool> {
+    let index: Option<u64> = .None
+    let media: Option<u64> = .None
+    let pos: u64 = 0
+    while pos + 8 <= size {
+        let b = head(pos)
+        if b.len() < 8 { break }
+        let len = big_endian(b, 0, 4)
+        if len == 1 { if b.len() < 16 { break }; len = big_endian(b, 8, 8) } else if len == 0 { len = size - pos }
+        if b[4] == 'm' && b[5] == 'o' && b[6] == 'o' && b[7] == 'v' && index.is_none() { index = .Some(pos) }
+        if b[4] == 'm' && b[5] == 'd' && b[6] == 'a' && b[7] == 't' && media.is_none() { media = .Some(pos) }
+        if len < 8 || len > size - pos { break }
+        pos += len
+    }
+    match (index, media) { (.Some(a), .Some(b)) => .Some(a < b), _ => .None }
+}
+
+priv fn big_endian(b: [u8], at: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v = (v << 8) | b[at + i].to_u64() }
+    v
+}
+
+/// What the film was meant to be.
+@derive(Copy)
+pub struct Spec {
+    pub fps: f64
+    pub w: u64
+    pub h: u64
+    pub frames: u64
+    /// A deep walkthrough: no pacing warning.
+    pub long: bool = false
+    /// No sound on purpose.
+    pub silent: bool = false
+}
+
+@derive(Copy)
+pub struct Loudness { pub lufs: f64, pub peak: f64 }
+
+/// Reads the summary ffmpeg's `ebur128` filter prints. `.None` for silence, which has no level.
+pub fn Loudness.parse(log: str) -> Option<Loudness> {
+    let lufs: Option<f64> = .None
+    let peak: Option<f64> = .None
+    let words = log.split_whitespace()
+    for i in 0..words.len() {
+        if i + 2 >= words.len() { break }
+        if words[i] == "I:" && words[i + 2] == "LUFS" { lufs = .Some(std.num.parse_f64(words[i + 1]) ?? -1e9) }
+        if words[i] == "Peak:" && words[i + 2] == "dBFS" { peak = .Some(std.num.parse_f64(words[i + 1]) ?? -1e9) }
+    }
+    match (lufs, peak) { (.Some(l), .Some(p)) => if l > -1e6 && l < 1e6 && p > -1e6 && p < 1e6 { .Some(Loudness { lufs: l, peak: p }) } else { .None }, _ => .None }
+}
+
+/// Everything measured about the file.
+pub struct Delivery {
+    pub probe: Probe
+    /// Presentation times in order.
+    pub pts: Vec<f64>
+    pub index_first: Option<bool>
+    /// What the decoder complained about, or `""`.
+    pub errors: str
+    pub black: bool
+    pub frozen: bool
+    pub loudness: Option<Loudness>
+}
+
+pub struct Video {
+    pub lines: Vec<str>
+    pub findings: Vec<Finding>
+    pub fails: u64
+    pub warns: u64
+}
+
+priv fn Video.line(mut v: Video, level: str, tag: str, message: str) {
+    if level == "FAIL" { v.fails += 1 }
+    if level == "WARN" { v.warns += 1 }
+    v.lines.push("${left(level, 5)} ${left(tag, 8)} $message")
+}
+
+/// The worst cadence error in milliseconds and its frame, or `.None` when every interval holds.
+priv fn cadence(pts: Vec<f64>, fps: f64) -> Option<(f64, u64)> {
+    let step = 1.0 / fps
+    let far: (f64, u64) = (0.0, 0)
+    let jump: (f64, u64) = (0.0, 0)
+    for i in 0..pts.len() {
+        let e = std.f64.abs(pts[i] - pts[0] - i.to_f64() * step)
+        if e > far.0 { far = (e, i) }
+        if i == 0 { continue }
+        let d = std.f64.abs(pts[i] - pts[i - 1] - step)
+        if d > jump.0 { jump = (d, i) }
+    }
+    if jump.0 > std.f64.max(0.002, 0.15 * step) { return .Some((jump.0 * 1000.0, jump.1)) }
+    if far.0 > std.f64.max(0.003, 0.5 * step) { return .Some((far.0 * 1000.0, far.1)) }
+    .None
+}
+
+/// One wrong property: what it is, and the fix.
+priv struct Wrong { message: str, fix: str }
+
+/// `messages` on one line, and one finding each.
+priv fn Video.fail(mut v: Video, tag: str, wrongs: Vec<Wrong>, suffix: str) {
+    let parts: Vec<str> = []
+    for w in wrongs {
+        parts.push(w.message.clone())
+        v.findings.push(Finding { check: "video.$tag", severity: .Fail, at_frame: .None, message: w.message.clone(), fix: w.fix.clone() })
+    }
+    v.line("FAIL", tag, "${std.text.join(parts, "; ")}$suffix")
+}
+
+priv fn or_unset(s: str) -> str { if s == "" { "unset" } else { s.clone() } }
+
+/// A number the way Python's `:g` writes a frame rate.
+priv fn short(x: f64) -> str { if x == std.f64.floor(x) { fix(x, 0) } else { "$x" } }
+
+pub fn Video.check(d: Delivery, spec: Spec) -> Video {
+    let out = Video { lines: [], findings: [], fails: 0, warns: 0 }
+    if d.probe.video is .Some(v) { check_stream(mut out, d, v, spec) } else {
+        out.fail("video", [Wrong { message: "no video stream", fix: "render the film again" }], "")
+    }
+    if d.errors != "" {
+        out.fail("decode", [Wrong { message: d.errors.clone(), fix: "the file is damaged: encode it again" }], "")
+    } else { out.line("ok", "decode", "full stream decoded with zero errors") }
+    if d.probe.video.is_some() && d.pts.len() > 0 {
+        if d.black || d.frozen {
+            let m = if d.black { "black frame stretch detected in opening 0.65 s (check qa-strip-hook.png)" } else { "frozen opening >= 0.50 s detected (hook should move by 0.5 s; check qa-strip-hook.png)" }
+            out.line("WARN", "hook", m)
+            out.findings.push(Finding { check: "video.hook", severity: .Warn, at_frame: .Some(0), message: m, fix: "start on the picture, already moving: frame 0 is the thumbnail" })
+        } else { out.line("ok", "hook", "opening 0.65 s has visible non-black motion") }
+    }
+    check_audio(mut out, d, spec)
+    out
+}
+
+priv fn check_stream(mut out: Video, d: Delivery, v: Probe.Video, spec: Spec) {
+    let bad: Vec<Wrong> = []
+    if v.codec != "h264" { bad.push(Wrong { message: "codec=${v.codec} (want h264)", fix: "encode with libx264 or h264_videotoolbox" }) }
+    if v.profile != "High" { bad.push(Wrong { message: "profile=${or_unset(v.profile)} (want High)", fix: "encode with -profile:v high" }) }
+    if v.pixels != "yuv420p" { bad.push(Wrong { message: "pix_fmt=${v.pixels} (want yuv420p)", fix: "encode with -pix_fmt yuv420p" }) }
+    if v.fps <= 0.0 || std.f64.abs(v.fps - spec.fps) > 0.05 { bad.push(Wrong { message: "fps=${fix(v.fps, 2)} (want ${short(spec.fps)})", fix: "render at the cue sheet's frame rate" }) }
+    if d.pts.len() > 0 {
+        if cadence(d.pts, spec.fps) is .Some(c) { bad.push(Wrong { message: "VFR/cadence drift ${fix(c.0, 1)}ms at frame ${c.1} (expected constant ${short(spec.fps)} fps)", fix: "encode with -fps_mode cfr" }) }
+    } else { bad.push(Wrong { message: "could not read video packet PTS to verify constant frame rate", fix: "encode the film again" }) }
+    if spec.w > 0 && v.w != spec.w { bad.push(Wrong { message: "width=${v.w} (want ${spec.w})", fix: "render at the composition's size, or fix data-width" }) }
+    if spec.h > 0 && v.h != spec.h { bad.push(Wrong { message: "height=${v.h} (want ${spec.h})", fix: "render at the composition's size, or fix data-height" }) }
+    if spec.frames > 0 && d.pts.len() != spec.frames { bad.push(Wrong { message: "frames=${d.pts.len()} (want ${spec.frames})", fix: "render the whole cue sheet, then mux without -shortest" }) }
+    match d.index_first {
+        .Some(first) => if !first { bad.push(Wrong { message: "moov atom after mdat (missing -movflags +faststart)", fix: "mux with -movflags +faststart" }) },
+        .None => bad.push(Wrong { message: "unverifiable MP4 container (missing moov/mdat atoms for +faststart check)", fix: "mux again as MP4" }),
+    }
+    let size = "${fix(d.probe.bytes / 1048576.0, 1)} MB"
+    if bad.len() > 0 { out.fail("video", bad, " (${v.w}x${v.h}, ${fix(v.duration, 2)}s, $size)") }
+    else { out.line("ok", "video", "h264 High ${v.w}x${v.h} CFR ${fix(v.fps, 2)}fps yuv420p · ${d.pts.len()} frames (${fix(v.duration, 2)}s) · $size") }
+
+    let tags = "space=${or_unset(v.space)} primaries=${or_unset(v.primaries)} transfer=${or_unset(v.transfer)} range=${or_unset(v.range)} (want bt709/bt709/bt709/tv)"
+    if v.space == "bt709" && v.primaries == "bt709" && v.transfer == "bt709" && v.range == "tv" { out.line("ok", "color", tags) }
+    else { out.fail("color", [Wrong { message: tags, fix: "tag the encode: -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv" }], "") }
+    if !spec.long && v.duration > 38.0 {
+        let m = "${fix(v.duration, 1)}s runtime exceeds 18–38 s feed target (pass --long if deep walkthrough requested)"
+        out.line("WARN", "pacing", m)
+        out.findings.push(Finding { check: "video.pacing", severity: .Warn, at_frame: .None, message: m, fix: "cut the beats that repeat, or pass --long for a walkthrough" })
+    }
+}
+
+priv fn check_audio(mut out: Video, d: Delivery, spec: Spec) {
+    let .Some(a) = d.probe.audio else {
+        if spec.silent { out.line("ok", "audio", "no audio stream (--silent)") }
+        else { out.fail("audio", [Wrong { message: "no audio stream (pass --silent only for intentionally silent films)", fix: "mux the soundtrack in" }], "") }
+        return
+    }
+    let start = 0.0
+    let end = d.probe.duration
+    let fps = spec.fps
+    if d.probe.video is .Some(v) { start = v.start; end = v.start + v.duration; if v.fps > 0.0 { fps = v.fps } }
+    let a_end = a.start + a.duration
+    let late = std.f64.abs(a.start - start)
+    let short_by = std.f64.abs(a_end - end)
+    let slack = std.f64.max(0.05, 1.5 / fps)
+    let bad: Vec<Wrong> = []
+    if a.codec != "aac" { bad.push(Wrong { message: "codec=${a.codec} (want aac)", fix: "encode with -c:a aac" }) }
+    if a.rate != 48000 { bad.push(Wrong { message: "sample_rate=${a.rate} (want 48000)", fix: "encode with -ar 48000" }) }
+    if a.channels != 2 { bad.push(Wrong { message: "channels=${a.channels} (want 2 stereo)", fix: "encode with -ac 2" }) }
+    // AAC priming may start the track up to 45 ms early.
+    if late > 0.045 { bad.push(Wrong { message: "audio start offset: video=${fix(start, 3)}s audio=${fix(a.start, 3)}s (diff ${fix(late * 1000.0, 0)}ms > 45ms)", fix: "mux both tracks from 0" }) }
+    if short_by > slack { bad.push(Wrong { message: "A/V end mismatch: video_end=${fix(end, 3)}s audio_end=${fix(a_end, 3)}s (diff ${fix(short_by * 1000.0, 0)}ms > ${fix(slack * 1000.0, 0)}ms)", fix: "mix to the cue sheet's length" }) }
+    let level = ""
+    if d.loudness is .Some(m) {
+        // Judged on the tenth it is printed with.
+        let lufs = std.f64.round_ties_even(m.lufs * 10.0) / 10.0
+        let top = std.f64.round_ties_even(m.peak * 10.0) / 10.0
+        if lufs < -16.0 || lufs > -13.0 { bad.push(Wrong { message: "integrated=${fix(lufs, 1)} LUFS (want -16.0 to -13.0 LUFS)", fix: "master to the sheet's masterTargetLufs" }) }
+        if top > -1.0 { bad.push(Wrong { message: "true_peak=${signed(top, 1)} dBTP (want <= -1.0 dBTP)", fix: "lower the limiter's ceiling" }) }
+        level = "${fix(lufs, 1)} LUFS · true peak ${signed(top, 1)} dBTP"
+    } else { bad.push(Wrong { message: "could not measure EBU R128 integrated loudness / true peak", fix: "check that the soundtrack isn't silent" }) }
+    if bad.len() > 0 { out.fail("audio", bad, "") }
+    else { out.line("ok", "audio", "aac ${a.rate}Hz stereo · $level · sync start=${fix(late * 1000.0, 0)}ms end=${fix(short_by * 1000.0, 0)}ms") }
+}
+
+/// The frames nearest 0, 0.25, 0.5 and 1 s: what stops a thumb.
+pub fn hook_frames(pts: Vec<f64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if pts.len() == 0 { return out }
+    for t in [0.0f64, 0.25, 0.5, 1.0] {
+        let best: u64 = 0
+        for i in 0..pts.len() { if std.f64.abs(pts[i] - pts[0] - t) < std.f64.abs(pts[best] - pts[0] - t) { best = i } }
+        if !out.contains(best) { out.push(best) }
+    }
+    out
+}
+
+/// 12 frames spread over the film, first and last included.
+pub fn strip_frames(frames: u64) -> Vec<u64> {
+    let n = std.num.max(2, std.num.min(12, frames))
+    let out: Vec<u64> = []
+    if frames == 0 { return out }
+    for i in 0..n {
+        let f = std.f64.round_ties_even(i.to_f64() * (frames - 1).to_f64() / (n - 1).to_f64()).to_u64()
+        if !out.contains(f) { out.push(f) }
+    }
+    out
+}

@@ -1,0 +1,245 @@
+/// Numbers drawn to scale. Everything starts at zero, grows at a pace that fits its value, and
+/// labels move apart before they touch.
+///
+/// ```blood
+/// bars(mut c, r, [Bar { label: "By phone", value: 42.0 }, Bar { label: "Pomelo", value: 3.0 }], t, suffix: " min", pick: 1)
+/// line_chart(mut c, r, [Series { name: "2026", values: sales }], t, labels: months, prefix: "$$")
+/// versus(mut c, r, Bar { label: "Before", value: 42.0 }, Bar { label: "Now", value: 3.0 }, t, suffix: " min")
+/// ```
+namespace kit
+
+pub struct Bar { pub label: str, pub value: f64 }
+
+pub struct Chart {
+    pub dark: bool = false
+    pub tint: draw.Color = draw.Color { r: 0.04, g: 0.42, b: 1.0, a: 1.0 }
+    pub prefix: str = ""
+    pub suffix: str = ""
+    pub decimals: u64 = 0
+    /// Text size.
+    pub size: f64 = 38.0
+    /// The bar the film is about; the others go quiet. -1 colours them all.
+    pub pick: i64 = -1
+    /// Names along the bottom of a line chart. Those that would touch are left out.
+    pub labels: Vec<str> = []
+    /// Seconds the longest bar, or the whole line, takes.
+    pub over: f64 = 1.1
+}
+
+priv fn Chart.digits(h: Chart, align: draw.Align) -> Digits { Digits { decimals: h.decimals, prefix: h.prefix.clone(), suffix: h.suffix.clone(), align } }
+priv fn wide_of(text: str, face: draw.Type) -> f64 needs { draw.Stage } { draw.Stage.layout(text, face, 0.0, .Left).width() }
+
+/// The tint, lifted on a dark ground so thin lines and numbers in it still read.
+priv fn Chart.color(h: Chart) -> draw.Color { if h.dark { h.tint.mix(WHITE, 0.24) } else { h.tint } }
+
+/// A value as a chart writes it.
+pub fn figure(value: f64, how: Chart) -> str {
+    let s = ""
+    let ws = wheels(std.f64.round(std.f64.abs(value) * power(how.decimals)) / power(how.decimals), how.decimals)
+    for i in 0..ws.len() {
+        let right = ws.len() - 1 - i
+        s = "$s${ws[i].digit}"
+        if right == how.decimals && right > 0 { s = "$s." }
+        if right > how.decimals && (right - how.decimals) % 3 == 0 { s = "$s," }
+    }
+    "${if value < 0.0 { "-" } else { "" }}${how.prefix}$s${how.suffix}"
+}
+/// A running total ticks from one value to the next: digits that roll this fast are only a smear.
+priv fn whole(value: f64, decimals: u64) -> f64 { std.f64.round(value * power(decimals)) / power(decimals) }
+priv fn power(n: u64) -> f64 {
+    let p: f64 = 1.0
+    for _ in 0..n { p *= 10.0 }
+    p
+}
+
+/// Lengths side by side, the label over each bar and its number at the end. Every bar grows at the
+/// same speed, so the short ones are done first.
+pub fn bars(mut c: draw.Canvas, r: draw.Rect, items: [Bar], t: f64, how: Chart = Chart {}) needs { draw.Stage } {
+    let k = skin(how.dark)
+    let face = font("system", how.size, weight: 550.0)
+    let bold = font("system", how.size * 1.1, weight: 700.0)
+    let most = 1e-9
+    let room = 0.0
+    for b in items {
+        most = std.f64.max(most, b.value)
+        room = std.f64.max(room, wide_of(figure(b.value, how), tabular(bold)))
+    }
+    let long = r.w - room - how.size * 0.5
+    let row = r.h / items.len().to_f64()
+    let thick = std.f64.min(row - how.size * 1.75, how.size * 1.5)
+    for i in 0..items.len() {
+        let b = items[i]
+        let on = how.pick < 0 || how.pick == i.to_i64()
+        let y = r.y + row * i.to_f64()
+        let grown = std.f64.min(b.value, most * pass(t - 0.08 * i.to_f64(), 0.0, 1.0, how.over))
+        let _ = c.text(b.label, r.x, y + how.size * 0.95, face, ink(if on { k.text } else { k.dim }))
+        let w = long * grown / most
+        let bar = rect(r.x, y + how.size * 1.35, w, thick)
+        c.rect(rect(r.x - 3.0, bar.y - thick * 0.14, 3.0, thick * 1.28), ink(k.text.fade(0.5)))
+        let round = std.f64.min(thick * 0.2, w * 0.5)
+        c.round4(bar, 0.0, round, round, 0.0, ink(if on { how.color() } else { k.text.fade(0.24) }))
+        if t > 0.0 { let _ = counter(mut c, whole(grown, how.decimals), bar.right() + how.size * 0.4, bar.cy() + how.size * 0.39, bold, ink(if on { k.text } else { k.dim }), how.digits(.Left)) }
+    }
+}
+
+/// Two amounts, their numbers as large as they fit and a bar under each to the same scale. Time
+/// passes at one speed for both: the small one stops, the large one keeps going.
+pub fn versus(mut c: draw.Canvas, r: draw.Rect, a: Bar, b: Bar, t: f64, how: Chart = Chart {}) needs { draw.Stage } {
+    let k = skin(how.dark)
+    let most = std.f64.max(std.f64.max(a.value, b.value), 1e-9)
+    let row = r.h * 0.5
+    let size = std.f64.min(row * 0.50, r.w / std.f64.max(1.0, std.f64.max(wide_of(figure(a.value, how), tabular(font("system", 1.0, weight: 700.0))), wide_of(figure(b.value, how), tabular(font("system", 1.0, weight: 700.0))))))
+    let run = most * pass(t, 0.0, 1.0, how.over)
+    for i in 0..2 {
+        let it = if i == 0 { a } else { b }
+        let on = how.pick < 0 || how.pick == i.to_i64()
+        let y = r.y + row * i.to_f64()
+        let now = std.f64.min(it.value, run)
+        let color = if on { how.color() } else { k.dim }
+        let _ = c.text(it.label, r.x, y + how.size, font("system", how.size, weight: 600.0), ink(if on { k.text } else { k.dim }))
+        // Optical: large digits carry a wide left bearing.
+        let _ = counter(mut c, whole(now, how.decimals), r.x - size * 0.05, y + how.size * 1.35 + size * 0.80, font("system", size, weight: 700.0), ink(if on { k.text } else { k.dim }), how.digits(.Left))
+        let y2 = y + how.size * 1.35 + size * 1.02
+        let thick = how.size * 0.42
+        c.round(rect(r.x, y2, r.w, thick), thick * 0.5, ink(k.text.fade(0.09)))
+        c.round(rect(r.x, y2, std.f64.max(thick, r.w * now / most) * clamp01(t / 0.05), thick), thick * 0.5, ink(color))
+    }
+}
+
+pub struct Series {
+    pub name: str
+    pub values: Vec<f64>
+    /// Transparent takes the chart's tint for the first line and a quiet grey for the others.
+    pub color: draw.Color = draw.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+}
+
+/// The smallest round number at or above `x`: 1, 2, 2.5 or 5 times a power of ten.
+pub fn round_up(x: f64) -> f64 {
+    if x <= 0.0 { return 1.0 }
+    let unit = std.f64.pow(10.0, std.f64.floor(std.f64.ln(x) / std.f64.ln(10.0)))
+    for m in [1.0f64, 2.0, 2.5, 4.0, 5.0, 10.0] { if unit * m >= x * 0.999999 { return unit * m } }
+    unit * 10.0
+}
+
+/// Moves labels apart: positions at least `gap` from each other within `from..to`, each as near as
+/// it can be to where it wants to be.
+pub fn spread_labels(want: [f64], gap: f64, from: f64, to: f64) -> Vec<f64> {
+    let order: Vec<u64> = []
+    for i in 0..want.len() {
+        order.push(i)
+        let j = i
+        while j > 0 && want[order[j - 1]] > want[i] {
+            order[j] = order[j - 1]
+            j -= 1
+        }
+        order[j] = i
+    }
+    // Neighbours that touch become one block that sits at the mean of what its members want.
+    let sum: Vec<f64> = []
+    let count: Vec<u64> = []
+    for n in 0..order.len() {
+        let w = std.f64.max(from, std.f64.min(to, want[order[n]]))
+        sum.push(w)
+        count.push(1)
+        while sum.len() > 1 {
+            let e = sum.len() - 1
+            let (na, nb) = (count[e - 1].to_f64(), count[e].to_f64())
+            let end = sum[e - 1] / na + (na - 1.0) * gap * 0.5
+            let start = sum[e] / nb - (nb - 1.0) * gap * 0.5
+            if start - end >= gap - 1e-9 { break }
+            sum[e - 1] += sum[e]
+            count[e - 1] += count[e]
+            sum.truncate(e)
+            count.truncate(e)
+        }
+    }
+    let out: Vec<f64> = []
+    for _ in 0..want.len() { out.push(0.0) }
+    let at: u64 = 0
+    for b in 0..sum.len() {
+        let n = count[b].to_f64()
+        let half = (n - 1.0) * gap * 0.5
+        let mid = std.f64.max(from + half, std.f64.min(to - half, sum[b] / n))
+        for i in 0..count[b] {
+            out[order[at]] = mid - half + gap * i.to_f64()
+            at += 1
+        }
+    }
+    out
+}
+
+/// Lines over a baseline of zero, drawn from left to right with the newest value riding on the end.
+pub fn line_chart(mut c: draw.Canvas, r: draw.Rect, series: [Series], t: f64, how: Chart = Chart {}) needs { draw.Stage } {
+    let k = skin(how.dark)
+    let small = tabular(font("system", how.size * 0.8, weight: 450.0))
+    let bold = font("system", how.size, weight: 700.0)
+    let most = 0.0
+    let n: u64 = 2
+    let right = 0.0
+    for s in series {
+        n = std.num.max(n, s.values.len())
+        for v in s.values { most = std.f64.max(most, v) }
+        for v in s.values { right = std.f64.max(right, std.f64.max(wide_of(figure(v, how), tabular(bold)), wide_of(s.name, font("system", how.size * 0.8, weight: 550.0)))) }
+    }
+    let step = round_up(most / 4.0)
+    // All zeros still need a scale to sit on.
+    let lines = std.f64.max(1.0, std.f64.ceil(most / step - 1e-9))
+    let top = step * lines
+    let left = wide_of(figure(top, how), small) + how.size * 0.5
+    let foot = if how.labels.len() > 0 { how.size * 1.5 } else { 0.0 }
+    let plot = rect(r.x + left, r.y + how.size * 0.4, r.w - left - right - how.size * 0.7, r.h - foot - how.size * 0.4)
+    let i = 0.0
+    while i <= lines {
+        let y = plot.bottom() - plot.h * i / lines
+        c.rect(rect(plot.x, y - 1.0, plot.w, 2.0), ink(k.text.fade(if i == 0.0 { 0.45 } else { 0.10 })))
+        let _ = c.text(figure(step * i, how), plot.x - how.size * 0.5, y + how.size * 0.28, small, ink(k.dim), .Right)
+        i += 1.0
+    }
+    let free = -1e9
+    for j in 0..how.labels.len() {
+        let x = plot.x + plot.w * j.to_f64() / (n - 1).to_f64()
+        let w = wide_of(how.labels[j], small)
+        if x - w * 0.5 < free { continue }
+        let _ = c.text(how.labels[j], x, plot.bottom() + how.size * 1.25, small, ink(k.dim), .Center)
+        free = x + w * 0.5 + how.size * 0.4
+    }
+    if t <= 0.0 { return }
+    let head = pass(t, 0.0, 1.0, how.over) * (n - 1).to_f64()
+    // A series without values has nothing to draw, but the others keep their colours.
+    let drawn: Vec<u64> = []
+    let want: Vec<f64> = []
+    let now: Vec<f64> = []
+    for i in 0..series.len() {
+        let s = series[i]
+        if s.values.len() == 0 { continue }
+        drawn.push(i)
+        let last = std.f64.min(head, (s.values.len() - 1).to_f64())
+        let a = std.f64.floor(last).to_u64()
+        let b = std.num.min(a + 1, s.values.len() - 1)
+        let v = lerp(s.values[a], s.values[b], last - a.to_f64())
+        now.push(v)
+        want.push(plot.bottom() - plot.h * v / top)
+    }
+    let gap = how.size * 2.15
+    let ys = spread_labels(want, gap, plot.y, plot.bottom())
+    let m = drawn.len()
+    while m > 0 {
+        m -= 1
+        let s = series[drawn[m]]
+        let color = if s.color.a > 0.0 { s.color } else if drawn[m] == 0 { how.color() } else { k.dim }
+        let last = std.f64.min(head, (s.values.len() - 1).to_f64())
+        let q = draw.Path.new()
+        for j in 0..s.values.len() {
+            if j.to_f64() > last { break }
+            q.to(plot.x + plot.w * j.to_f64() / (n - 1).to_f64(), plot.bottom() - plot.h * s.values[j] / top)
+        }
+        let x = plot.x + plot.w * last / (n - 1).to_f64()
+        q.to(x, want[m])
+        c.stroke(q, how.size * 0.16, ink(color))
+        c.circle(x, want[m], how.size * 0.24, ink(if how.dark { k.ground } else { WHITE }))
+        c.circle(x, want[m], how.size * 0.17, ink(color))
+        let lx = x + how.size * 0.6
+        let _ = counter(mut c, whole(now[m], how.decimals), lx, ys[m] + how.size * 0.08, bold, ink(color), how.digits(.Left))
+        let _ = c.text(s.name, lx, ys[m] + how.size * 0.98, font("system", how.size * 0.8, weight: 550.0), ink(k.dim))
+    }
+}

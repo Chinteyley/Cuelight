@@ -1,0 +1,43 @@
+/// Where copy stays readable once a player draws its own controls over the film, and how small
+/// text may get on a phone.
+///
+/// ```blood
+/// let box = safe(c.w, c.h)
+/// let claim = lay("Ship it", box, font("system", smallest(c.w, .Hero), weight: 700.0))
+/// ```
+namespace kit
+
+/// The part of the frame no player covers. In X's feed that is a strip at the top and the scrub bar
+/// at the bottom. A tall film opens full screen, where the post's text and buttons cover far more.
+pub fn safe(w: f64, h: f64) -> draw.Rect {
+    if h / w > 1.5 { return rect(w * 0.0833, h * 0.12, w * 0.75, h * 0.6875) }
+    if h > w { return rect(w * 0.0667, h * 0.0667, w * 0.8667, h * 0.852) }
+    if h == w { return rect(w * 0.0667, h * 0.075, w * 0.8667, h * 0.83) }
+    rect(w * 0.05, h * 0.05, w * 0.9, h * 0.83)
+}
+
+/// What a line of text is for, which sets how small it may be.
+@derive(Copy, Eq)
+pub enum Role {
+    /// The one thing the shot says.
+    Hero,
+    /// A claim, a step, the closing line.
+    Claim,
+    /// Everything else people should read.
+    Body,
+    /// Names, numbers and labels inside product UI.
+    Screen,
+}
+
+/// The smallest size, in canvas units, that reads on a phone, where the film is 393 points wide.
+/// Count the camera's zoom in: text drawn at 30 under a 1.5 zoom reads as 45.
+pub fn smallest(w: f64, role: Role = .Body) -> f64 {
+    w / 393.0 * match role { .Hero => 50.0, .Claim => 28.0, .Body => 15.0, .Screen => 11.0 }
+}
+
+/// Seconds a line must hold after it lands to be read.
+pub fn read_time(text: str) -> f64 {
+    let words: f64 = 0.0
+    for w in text.split(" ") { if !w.is_empty() { words += 1.0 } }
+    std.f64.max(0.83, std.f64.max(words * 0.33, text.len().to_f64() / 20.0))
+}

@@ -1,0 +1,84 @@
+/// Compiles every real film with this package and with `engine/cues/compile.ts`, and compares the
+/// files they write byte for byte. The stored `cues.resolved.json` may be stale, so the TypeScript
+/// runs fresh on scratch copies; nothing is written inside `films`.
+///
+/// Skips without `films` or `bun`. `LAUNCH_ROOT` points at the repository when the tests don't run
+/// from `studio`.
+namespace cues
+
+/// `path`'s text, or `""` when there is no such file.
+priv fn read_or_empty(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Malformed } {
+    if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
+}
+
+priv fn save(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError, std.NotFound } {
+    std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+    std.sys.write_text(path, text)?
+}
+
+/// The first line where `got` leaves `want`, or `""`.
+priv fn first_difference(got: str, want: str) -> str {
+    if got == want { return "" }
+    let g = got.lines()
+    let w = want.lines()
+    for i in 0..std.num.min(g.len(), w.len()) {
+        if g[i] != w[i] {
+            // `cues.js` is one long line: show the text around the difference
+            let k: u64 = 0
+            while k < g[i].len() && k < w[i].len() && g[i].byte(k) == w[i].byte(k) { k += 1 }
+            return "line ${i + 1}: got ${around(g[i], k)}, TypeScript wrote ${around(w[i], k)}"
+        }
+    }
+    "got ${g.len()} lines, TypeScript wrote ${w.len()}"
+}
+
+priv fn around(line: str, k: u64) -> str {
+    let from = line.floor_char_boundary(std.u64.saturating_sub(k, 60))
+    line[from..line.floor_char_boundary(std.num.min(k + 40, line.len()))].clone()
+}
+
+@timeout(ms: 120000)
+test "every film compiles to the same bytes as the TypeScript compiler" {
+    provide { std.sys.Host } {
+        let root = std.sys.Env.var("LAUNCH_ROOT") ?? ".."
+        let films = std.path.join(root, "films")
+        if !std.sys.Fs.exists(films)? { std.r#test.skip("no films at $films") }
+        let version = std.sys.command("bun")
+        std.sys.arg(mut version, "--version")
+        let has_bun = try { let _ = std.sys.Process.run(version)?; true } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => false }
+        if !has_bun { std.r#test.skip("bun is not installed") }
+
+        let scratch = std.r#test.TempDir.with_prefix("cues-parity")?
+        defer std.r#test.TempDir.close_quiet(move scratch)
+        let compared: u64 = 0
+        let differences = ""
+        for entry in std.sys.Fs.list(films)? {
+            let film = std.path.join(films, entry.name)
+            if !std.sys.Fs.exists("$film/cues.json")? { continue }
+            let copy = scratch.join(entry.name)?
+            let source = std.sys.Fs.read_text("$film/cues.json")?
+            let manifest = read_or_empty("$film/$VOICE_MANIFEST")?
+            let feel = read_or_empty("$film/$TRACK_FEEL")?
+            save("$copy/cues.json", source)?
+            if manifest != "" { save("$copy/$VOICE_MANIFEST", manifest)? }
+            if feel != "" { save("$copy/$TRACK_FEEL", feel)? }
+            let takes: Vec<str> = []
+            for file in voice_files(manifest)? {
+                if std.sys.Fs.exists("$film/$file")? { save("$copy/$file", "")?; takes.push(file.clone()) }
+            }
+            let ts = std.sys.command("bun")
+            std.sys.arg(mut ts, "$root/engine/cues/compile.ts")
+            std.sys.arg(mut ts, copy)
+            let _ = std.sys.Process.run(ts)?
+
+            let sheet = compile(source, voice_manifest: manifest, voice_files: takes, track_feel: feel)?
+            for (name, got) in [("cues.resolved.json", sheet.to_json()), ("assets/cues.js", sheet.to_js())] {
+                let where_ = first_difference(got, std.sys.Fs.read_text("$copy/$name")?)
+                if where_ != "" { differences.push("\n${entry.name}/$name $where_") }
+            }
+            compared += 1
+        }
+        std.r#test.assert_eq("films that differ", differences, "")
+        assert compared > 0
+    }
+}

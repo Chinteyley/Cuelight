@@ -1,0 +1,165 @@
+/// The fields of `cues.resolved.json` that QA reads. This is the only file that knows its shape.
+namespace studio.qa
+
+pub struct Film {
+    pub title: str
+    pub fps: u64
+    pub rate: u64
+    pub bpm: f64
+    pub beats_per_bar: i64
+    pub offset_sec: f64
+    pub frames: u64
+    /// Its length.
+    pub seconds: f64
+    pub events: Vec<Film.Event>
+    pub acts: Vec<Film.Act>
+    pub sections: Vec<Film.Section>
+    /// Frames an off-beat moves late.
+    pub swing: f64
+    /// The score plays a recorded track.
+    pub track: bool
+    /// The payoff's event id, or `""`.
+    pub payoff: str
+    pub payoff_shape: str
+}
+
+pub struct Film.Event {
+    pub id: str
+    pub frame: i64
+    /// The same moment in seconds.
+    pub t: f64
+    /// How long its voice take runs, once there is one.
+    pub voice_sec: Option<f64>
+    pub end_frame: i64
+    pub dur_frames: i64
+    pub nudge: i64
+    pub tolerance: i64
+    pub check_audio: bool
+    pub check_visual: bool
+    pub lead: bool
+    pub audio: Option<Film.Audio>
+    pub visual: Option<Film.Visual>
+}
+
+pub struct Film.Audio {
+    /// The spoken line, or `""`.
+    pub voice: str
+    /// Plays on the voice stem: a spoken line, or a file on the voice bus.
+    pub speech: bool
+    pub sfx: str
+    pub file: bool
+    pub count: i64
+    pub step_frames: i64
+}
+
+pub struct Film.Visual {
+    /// Copy the event puts on screen, or `""`.
+    pub text: str
+    pub kind: str
+    /// Beats the copy stays up, when the film says so.
+    pub hold_beats: Option<f64>
+    /// Left, top, width, height: shares of the frame, or film pixels when any is over 1.
+    pub bbox: Option<[f64; 4]>
+}
+
+pub struct Film.Act { pub id: str, pub from: i64, pub to: i64 }
+
+pub struct Film.Section { pub from: i64, pub drums: str }
+
+priv fn part(v: std.json.Value, key: str) -> Option<view std.json.Value> {
+    if v.get_view(key) is .Some(x) { if !x.is_null() { return .Some(x) } }
+    .None
+}
+priv fn number(v: std.json.Value, key: str, or: f64) -> f64 { if part(v, key) is .Some(x) { x.as_f64() ?? or } else { or } }
+priv fn maybe(v: std.json.Value, key: str) -> Option<f64> { if part(v, key) is .Some(x) { x.as_f64() } else { .None } }
+priv fn whole(v: std.json.Value, key: str, or: i64) -> i64 { number(v, key, or.to_f64()).to_i64() }
+priv fn text(v: std.json.Value, key: str) -> str { if part(v, key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+priv fn flag(v: std.json.Value, key: str, or: bool) -> bool { if part(v, key) is .Some(x) { x.as_bool() ?? or } else { or } }
+
+priv fn read_audio(v: std.json.Value) -> Film.Audio {
+    let voice = text(v, "voice")
+    Film.Audio {
+        speech: voice != "" || text(v, "bus") == "voice",
+        voice: move voice,
+        sfx: text(v, "sfx"),
+        file: text(v, "file") != "",
+        count: match whole(v, "count", 0) { 0 => 6, n => n },
+        step_frames: match whole(v, "stepFrames", 0) { 0 => 4, n => n },
+    }
+}
+
+priv fn read_visual(v: std.json.Value) -> Film.Visual {
+    let bbox: Option<[f64; 4]> = .None
+    if part(v, "bbox") is .Some(b) {
+        if b.is_array() && b.len() == 4 {
+            let at: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+            for i in 0..4 { if b.at_view(i) is .Some(x) { at[i] = x.as_f64() ?? 0.0 } }
+            bbox = .Some(at)
+        }
+    }
+    Film.Visual { text: text(v, "text"), kind: text(v, "kind"), hold_beats: maybe(v, "holdBeats"), bbox }
+}
+
+priv fn read_event(v: std.json.Value) -> Film.Event {
+    let audio: Option<Film.Audio> = if part(v, "audio") is .Some(a) { .Some(read_audio(a)) } else { .None }
+    let visual: Option<Film.Visual> = if part(v, "visual") is .Some(x) { .Some(read_visual(x)) } else { .None }
+    let frame = whole(v, "frame", 0)
+    let empty: std.json.Value = .Null
+    let sync: view std.json.Value = if part(v, "sync") is .Some(s) { s } else { empty }
+    Film.Event {
+        id: text(v, "id"),
+        frame,
+        t: number(v, "t", 0.0),
+        voice_sec: maybe(v, "voiceDurSec"),
+        end_frame: whole(v, "endFrame", frame),
+        dur_frames: whole(v, "durFrames", 0),
+        nudge: whole(v, "nudgeFrames", 0),
+        tolerance: whole(sync, "toleranceFrames", 2),
+        check_audio: flag(sync, "checkAudio", audio.is_some()),
+        check_visual: flag(sync, "checkVisual", visual.is_some()),
+        lead: flag(sync, "lead", false) || swells(audio),
+        audio: move audio,
+        visual: move visual,
+    }
+}
+
+/// These sounds build up to their cue, so it is their crest that lands there, not their start.
+priv fn swells(a: Option<Film.Audio>) -> bool { if a is .Some(x) { x.sfx.starts_with("whoosh.") || x.sfx == "riser" } else { false } }
+
+/// Reads a compiled cue sheet.
+pub fn Film.parse(source: str) -> Film fails { std.json.Bad } {
+    let v = std.json.Value.parse(source)?
+    let events: Vec<Film.Event> = []
+    if part(v, "events") is .Some(xs) { for i in 0..xs.len() { if xs.at_view(i) is .Some(x) { events.push(read_event(x)) } } }
+    let acts: Vec<Film.Act> = []
+    if part(v, "acts") is .Some(xs) {
+        for i in 0..xs.len() { if xs.at_view(i) is .Some(x) { acts.push(Film.Act { id: text(x, "id"), from: whole(x, "fromFrame", 0), to: whole(x, "toFrame", 0) }) } }
+    }
+    let sections: Vec<Film.Section> = []
+    let swing = 0.0
+    let track = false
+    if part(v, "score") is .Some(s) {
+        swing = number(s, "swingFrames", 0.0)
+        track = part(s, "track").is_some()
+        if part(s, "sections") is .Some(xs) {
+            for i in 0..xs.len() { if xs.at_view(i) is .Some(x) { sections.push(Film.Section { from: whole(x, "fromFrame", 0), drums: text(x, "drums") }) } }
+        }
+    }
+    let payoff = ""
+    let shape = ""
+    if part(v, "treatment") is .Some(t) { payoff = text(t, "payoff"); shape = text(t, "payoffShape") }
+    Film {
+        title: text(v, "title"),
+        fps: whole(v, "fps", 60).to_u64(),
+        rate: whole(v, "sampleRate", 48000).to_u64(),
+        bpm: number(v, "bpm", 120.0),
+        beats_per_bar: whole(v, "beatsPerBar", 4),
+        offset_sec: number(v, "offsetSec", 0.0),
+        frames: whole(v, "totalFrames", 0).to_u64(),
+        seconds: number(v, "durationSec", 0.0),
+        events: move events, acts: move acts, sections: move sections,
+        swing, track,
+        payoff: move payoff,
+        payoff_shape: if shape == "" { "lift" } else { move shape },
+    }
+}

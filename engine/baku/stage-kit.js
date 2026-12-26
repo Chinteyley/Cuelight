@@ -1,7 +1,8 @@
 /**
  * Launch Studio — Headless Baku 3D Stage Kit (Blender 5.3 Psychoscript ESM)
  * Reusable deep module for agent-authored 3D shots locked to cues.resolved.json:
- *   - Scene & AgX + restrained Compositor Bloom setup (zero hazy blacks)
+ *   - Scene & AgX setup, with Compositor Bloom off unless a shot asks for it
+ *   - Materials with believable roughness that varies slightly across the surface
  *   - Safe VIEW_LAYER Attribute reactive emission (zero EEVEE shader recompiles)
  *   - Sunlit wooden desk + Venetian blind gobo shadows (Kolmi-style physical cold opens)
  *   - Laptop-with-screen prop + exact camera screen-dolly math for seamless physical-to-UI match cuts
@@ -48,10 +49,11 @@ export async function initStudioScene({
   worldColor = [0.006, 0.007, 0.010, 1.0],
   worldStrength = 0.25,
   exposure = 0.0,
-  bloom = true,
-  bloomThreshold = 2.4,
-  bloomSize = 0.36,
-  bloomStrength = 0.40,
+  bloomThreshold,
+  bloomSize,
+  bloomStrength,
+  // Off by default. Passing any bloom number asks for it; limits are in references/baku-3d.md.
+  bloom = bloomThreshold !== undefined || bloomSize !== undefined || bloomStrength !== undefined,
 } = {}) {
   await ba.session.reset({ width, height, fps });
   const sc = bpy.context.scene;
@@ -81,10 +83,10 @@ export async function initStudioScene({
     const rl = comp.nodes.new('CompositorNodeRLayers');
     const glare = comp.nodes.new('CompositorNodeGlare');
     glare.inputs.get('Type').default_value = 'Bloom';
-    glare.inputs.get('Threshold').default_value = bloomThreshold;
-    glare.inputs.get('Size').default_value = bloomSize;
+    glare.inputs.get('Threshold').default_value = bloomThreshold ?? 2.4;
+    glare.inputs.get('Size').default_value = bloomSize ?? 0.36;
     const strengthSock = glare.inputs.get('Strength');
-    if (strengthSock) strengthSock.default_value = bloomStrength;
+    if (strengthSock) strengthSock.default_value = bloomStrength ?? 0.40;
     const out = comp.nodes.new('NodeGroupOutput');
     comp.links.new(rl.outputs.get('Image'), glare.inputs.get('Image'));
     comp.links.new(glare.outputs.get('Image'), out.inputs.get('Image'));
@@ -118,12 +120,52 @@ export function addBevel(ob, width = 0.02, segments = 3) {
   return ob;
 }
 
+// Stable 32-bit hash (FNV-1a), so a material's variation is the same on every run
+function hashName(text) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return h >>> 0;
+}
+
+/**
+ * Drive Roughness with broad soft noise: roughness * (1 ± variation), about three patches across the
+ * object. Generated coordinates follow the object's bounding box, so it works at any scale and stays put
+ * when the object moves.
+ */
+function varyRoughness(nt, bsdf, roughness, variation, seed) {
+  const texCoord = nt.nodes.new('ShaderNodeTexCoord');
+  const mapping = nt.nodes.new('ShaderNodeMapping');
+  mapping.inputs.get('Location').default_value = [seed % 97, (seed >>> 8) % 89, (seed >>> 16) % 83];
+  nt.links.new(texCoord.outputs.get('Generated'), mapping.inputs.get('Vector'));
+
+  const noise = nt.nodes.new('ShaderNodeTexNoise');
+  noise.inputs.get('Scale').default_value = 3.0;
+  noise.inputs.get('Detail').default_value = 2.0;
+  noise.inputs.get('Roughness').default_value = 0.5;
+  nt.links.new(mapping.outputs.get('Vector'), noise.inputs.get('Vector'));
+
+  const swing = roughness * variation;
+  const math = nt.nodes.new('ShaderNodeMath');
+  math.operation = 'MULTIPLY_ADD';
+  math.use_clamp = true;
+  nt.links.new(noise.outputs.get('Fac'), math.inputs[0]);
+  math.inputs[1].default_value = swing * 2;
+  math.inputs[2].default_value = roughness - swing;
+  nt.links.new(math.outputs.get('Value'), bsdf.inputs.get('Roughness'));
+}
+
+/**
+ * `variation` is the share of `roughness` it may drift by across the surface (0 = one flat value).
+ * `seed` picks the pattern and defaults to one derived from the name.
+ */
 export function makeMaterial(name, {
   color = [0.5, 0.5, 0.5, 1.0],
   metallic = 0.0,
-  roughness = 0.35,
+  roughness = 0.5,
+  variation = 0.15,
+  seed = hashName(name),
   coat = 0.0,
-  coatRoughness = 0.08,
+  coatRoughness = 0.25,
   emissionColor = null,
   emissionStrength = 0.0,
 } = {}) {
@@ -133,6 +175,7 @@ export function makeMaterial(name, {
   bsdf.inputs.get('Base Color').default_value = color;
   bsdf.inputs.get('Metallic').default_value = metallic;
   bsdf.inputs.get('Roughness').default_value = roughness;
+  if (variation > 0 && roughness > 0) varyRoughness(mat.node_tree, bsdf, roughness, variation, seed);
   if (coat > 0) {
     bsdf.inputs.get('Coat Weight').default_value = coat;
     bsdf.inputs.get('Coat Roughness').default_value = coatRoughness;
@@ -150,13 +193,14 @@ export function makeReactiveGlowMat(name, {
   colA = [0.20, 0.72, 1.0, 1.0],
   colB = [0.06, 0.92, 0.55, 1.0],
   mul = 1.0,
+  roughness = 0.4,
 } = {}) {
   const mat = bpy.data.materials.new(name);
   mat.use_nodes = true;
   const nt = mat.node_tree;
   const bsdf = nt.nodes.get('Principled BSDF');
   bsdf.inputs.get('Base Color').default_value = [0.015, 0.02, 0.03, 1.0];
-  bsdf.inputs.get('Roughness').default_value = 0.08;
+  bsdf.inputs.get('Roughness').default_value = roughness;
 
   const atGlow = nt.nodes.new('ShaderNodeAttribute');
   atGlow.attribute_type = 'VIEW_LAYER';
@@ -354,16 +398,17 @@ export function buildLaptopWithScreen({
   const root = bpy.data.objects.new('LaptopRoot', null);
   bpy.context.scene.collection.objects.link(root);
 
+  // Bead-blasted aluminium: a broad soft sheen, no mirror streaks
   const mAlum = makeMaterial('SpaceSilverAlum', {
     color: [0.62, 0.64, 0.68, 1.0],
     metallic: 0.94,
-    roughness: 0.22,
+    roughness: 0.42,
   });
   const mBezel = makeMaterial('ScreenBezelBlack', {
     color: [0.015, 0.016, 0.020, 1.0],
     metallic: 0.15,
-    roughness: 0.12,
-    coat: 0.5,
+    roughness: 0.3,
+    coat: 0.2,
   });
   const mKey = makeMaterial('KeyboardDark', {
     color: [0.03, 0.032, 0.038, 1.0],
@@ -434,7 +479,7 @@ export function buildLaptopWithScreen({
   tp.data.materials.append(makeMaterial('TrackpadAlum', {
     color: [0.54, 0.56, 0.60, 1.0],
     metallic: 0.90,
-    roughness: 0.26,
+    roughness: 0.38,
   }));
 
   // Vertical display lid (vertical at 90 deg makes camera dolly-to-screen mathematically distortion-free!)

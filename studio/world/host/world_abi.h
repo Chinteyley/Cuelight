@@ -1,0 +1,64 @@
+// The one layout shared by Blood (`metal.blood`), the host (`world.m`) and the shaders
+// (`trace.metal`, `denoise.metal`). Rows of 16 bytes, so there is no padding to disagree about.
+#pragma once
+#ifdef __METAL_VERSION__
+#include <metal_stdlib>
+typedef metal::float4 v4;
+typedef metal::uint4 u4;
+#else
+#include <simd/simd.h>
+typedef simd_float4 v4;
+typedef simd_uint4 u4;
+#endif
+
+struct Matter {
+    v4 base;   // linear rgb, metallic
+    v4 spec;   // roughness, diffuse roughness, ior, specular weight
+    v4 tint;   // specular tint, anisotropy
+    v4 coat;   // weight, roughness, ior, how much of the bump it follows
+    v4 fuzz;   // rgb, weight
+    v4 misc;   // fuzz roughness, subsurface, transmission, wear (roughness variation)
+    v4 glow;   // emitted linear rgb, strength of the glow picture
+    v4 absorb; // absorption per metre, bump strength
+    v4 uv;     // scale x, y, offset x, y
+    u4 maps;   // colour picture, recipe (0: none), roughness+metal picture, normal picture
+    u4 more;   // glow picture, flags, light index + 1, _
+};
+
+struct Item {
+    u4 refs; // mesh, first transform key, visibility mask, flags
+    struct Matter matter;
+};
+
+struct Lamp {
+    v4 at;    // centre (sun: direction to it), kind
+    v4 ex;    // half edge, softness of the border (sun: cosine of its radius; sphere: radius)
+    v4 ey;    // half edge, _
+    v4 color; // radiance, strength of its picture
+    u4 more;  // picture, item + 1, seen by the camera, _
+};
+
+struct Eye {
+    v4 at;    // position, tangent of half the vertical field
+    v4 right; // axis, aperture radius
+    v4 up;    // axis, focus distance
+    v4 back;  // axis, _
+};
+
+struct Frame {
+    v4 size;    // w, h, aspect, exposure multiplier
+    u4 count;   // lamps, keys, samples in total, bounces
+    u4 seed;    // seed, first sample, samples now, flags
+    v4 sky;     // zenith rgb, limit on indirect light
+    v4 horizon; // rgb, height of the horizon band
+    v4 ground;  // rgb, when this dispatch starts within the shutter
+    v4 back;    // backdrop colour as it should look on screen, how much of the shutter it covers
+    u4 pace;    // one sample in this many gathers light, the others only look; how many do; _, _
+};
+
+struct Vertex { float px, py, pz, nx, ny, nz, u, v; };
+
+enum { ITEM_CATCHER = 1, ITEM_THIN = 2, ITEM_PRINTED = 4 };
+enum { FRAME_OPAQUE = 1, FRAME_SKY = 2, FRAME_CATCHER = 4, FRAME_GLASS = 8 };
+enum { LAMP_RECT = 0, LAMP_SUN = 1, LAMP_SPHERE = 2 };
+enum { SEE_CAMERA = 1, SEE_LIGHT = 2, SEE_SHADOW = 4, SEE_GLASS = 8 };

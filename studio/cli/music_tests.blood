@@ -1,0 +1,50 @@
+namespace studio.cli
+
+/// 120 BPM, so a bar is two seconds. The second act is too short to be a section.
+priv fn plan(shape: str) -> Plan fails { cues.Error } {
+    Plan.of(cues.compile("""
+        {
+            "title": "T", "bpm": 120, "durationSec": 16,
+            "treatment": { "payoff": "win", "payoffShape": "$shape" },
+            "acts": [
+                { "id": "a", "label": "Hook", "from": "1:1", "to": "3:1", "energy": 0.3 },
+                { "id": "b", "label": "Turn", "from": "3:1", "to": "4:1", "energy": 0.4 },
+                { "id": "c", "label": "Win", "from": "4:1", "to": "9:1", "energy": 0.9 }
+            ],
+            "events": [{ "id": "win", "at": "4:1" }]
+        }
+        """)?)
+}
+
+test "a short act joins the next one, and the end gets room to ring" {
+    let p = plan("lift")?
+    assert p.spans.map({ s => "${s.label} ${s.ms}" }) == ["Hook 4000", "Turn / Win 13500"]
+}
+
+test "the directions follow the payoff's shape" {
+    let chunks = plan("release")?.chunks("strings", 120.0, "")
+    assert chunks[1].text.contains("lets go into quiet relief 2.0 seconds into this section")
+    assert chunks[1].wanted == ["strings", "120 BPM", "instrumental", "great production quality", "develops, never loops", "full energy, driving"]
+}
+
+test "a take that turns against the story only wins when they all do" {
+    let good = Tried { file: "good", seed: 1.0, turns: Turns { at_acts: 1.0, typical: 1.0, wrong_way: 0 } }
+    let loud = Tried { file: "loud", seed: 2.0, turns: Turns { at_acts: 9.0, typical: 1.0, wrong_way: 1 } }
+    assert best_take([loud.clone(), good]) == 1
+    assert best_take([loud]) == 0
+}
+
+test "a take that swells into the louder act turns the story's way" {
+    let p = plan("lift")?
+    let samples: Vec<f32> = []
+    // Two channels at 48 kHz: 4 s soft, then 4 s loud
+    for i in 0..768000u64 { samples.push(if i < 384000 { 0.1 } else { 0.8 }) }
+    let up = p.turns(samples)
+    assert up.at_acts > 10.0 && up.wrong_way == 0
+    samples.reverse()
+    assert p.turns(samples).wrong_way > 0
+}
+
+test "loudness is read from ffmpeg's own words" {
+    assert loudest_db("[Parsed_volumedetect_1 @ 0x1] max_volume: -7.5 dB\n") == -7.5
+}

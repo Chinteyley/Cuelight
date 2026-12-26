@@ -1,0 +1,106 @@
+namespace studio.audio
+
+/// Two seconds at 60 fps and 120 BPM. `score` and `events` are the insides of their JSON blocks.
+priv fn film(score: str, events: str = "") -> Film fails { Error } {
+    Film.from_json(std.bytes.of_str("""
+        {
+            "fps": 60, "samplesPerFrame": 800, "totalFrames": 120, "bpm": 120, "seed": 7,
+            "score": { "style": "tech-kinetic"$score }, "events": [$events]
+        }
+        """))?
+}
+
+priv fn peak(xs: [f32]) -> f64 {
+    let top: f32 = 0.0
+    for x in xs { top = std.num.max(top, x.abs()) }
+    top.to_f64()
+}
+
+priv const BUSY: str = """
+    , "sections": [{ "fromFrame": 0, "toFrame": 120, "drums": "drive", "fill": true }]
+    , "bassline": [{ "sample": 0, "durSec": 0.4, "midi": 36 }]
+    , "chords": [{ "fromFrame": 0, "toFrame": 120, "midi": [48, 55, 60], "gain": 0.2 }]
+    """
+
+test "a film renders the same bytes every time, exactly as long as its frames" {
+    provide { std.tasks.PoolTasks } {
+        let f = film(BUSY, "{ \"id\": \"a\", \"sample\": 24000, \"audio\": { \"sfx\": \"step.gravel\" } }")?
+        let a = render(f, [])?
+        let b = render(f, [])?
+        for (name, stem) in STEMS {
+            let wav = a.stem_wav(stem)
+            std.r#test.assert_eq(name, wav.len(), 44 + 120 * 800 * 4)
+            assert wav == b.stem_wav(stem)
+        }
+        assert a.mix == b.mix && a.telemetry_js == b.telemetry_js
+    }
+}
+
+test "a spiky mix lands on target under the ceiling" {
+    provide { std.tasks.PoolTasks } {
+        // Quiet tone, one loud click a quarter second: linear gain alone would clip by 10 dB
+        let mix: Vec<f32> = []
+        for i in 0..240000u64 {
+            let v = 0.06 * sine(i.to_f64() * 330.0 / SR) + (if i % 12000 < 40 { 0.8 * sine(i.to_f64() / 5.0) } else { 0.0 })
+            mix.push(v.to_f32())
+            mix.push(v.to_f32())
+        }
+        let m = master(move mix, -13.5)
+        assert m.limited && std.f64.abs(m.lufs + 13.5) <= 0.1
+        assert m.true_peak <= CEILING_DBTP
+        assert m.wav.len() == 44 + 240000 * 4
+    }
+}
+
+test "peaks are read between the samples" {
+    provide { std.tasks.PoolTasks } {
+        // A quarter-rate tone sampled either side of its crests never shows a sample above 0.707
+        let xs: Vec<f32> = []
+        for i in 0..4000u64 {
+            xs.push(sine((i.to_f64() + 0.5) / 4.0).to_f32())
+            xs.push(0.0)
+        }
+        let tops = peaks(xs)
+        assert std.f64.abs(tops[2000].to_f64() - 1.0) < 0.005
+    }
+}
+
+test "every name in the library plays where it says it goes" {
+    provide { std.tasks.PoolTasks } {
+        for l in LIBRARY {
+            let n = l.name
+            let note = "[{ \"sample\": 0, \"durSec\": 0.6, \"midi\": 60, \"instrument\": \"$n\" }]"
+            let f = match l.shelf {
+                .Kit => film(", \"sections\": [{ \"fromFrame\": 0, \"toFrame\": 120, \"drums\": \"drive/$n\" }]")?
+                .Bass => film(", \"bassline\": $note")?
+                .Chord => film(", \"chords\": [{ \"fromFrame\": 0, \"toFrame\": 60, \"midi\": [48, 55, 60], \"instrument\": \"$n\" }]")?
+                .Lead => film(", \"melody\": $note")?
+                .Sfx => film("", "{ \"id\": \"a\", \"sample\": 0, \"durSec\": 1, \"audio\": { \"sfx\": \"$n\" } }")?
+            }
+            let take = render(f, [])?
+            let bus = match l.shelf { .Kit => take.drums.view_of(), .Bass => take.bass.view_of(), .Chord | .Lead => take.music.view_of(), .Sfx => take.foley.view_of() }
+            let top = peak(bus)
+            if !(top > 0.02 && top < 2.0) { std.r#test.fail_msg("$n peaks at $top") }
+        }
+    }
+}
+
+test "an unknown name fails with the names that exist" {
+    let said = try { let _ = film("", "{ \"id\": \"a\", \"sample\": 0, \"audio\": { \"sfx\": \"paper.flop\" } }")?.plan()?; "" } catch { Error { at, message } => "$at: $message" }
+    assert said.starts_with("events.a.audio.sfx: unknown sound \"paper.flop\"") && said.contains("paper.flip")
+}
+
+test "a compiled sheet plays like its resolved file" {
+    let sheet = cues.compile("{ \"title\": \"T\", \"bpm\": 120, \"durationSec\": 4, \"acts\": [{ \"id\": \"a\", \"from\": \"1:1\", \"to\": \"3:1\" }], \"events\": [{ \"id\": \"hit\", \"at\": \"2:1\", \"audio\": { \"sfx\": \"cinema.hit\" } }] }")?
+    let f = Film.from_sheet(sheet)?
+    assert f.samples() == 192000 && f.events.len() == 1 && f.events[0].sample == 96000
+}
+
+test "a film with only room tone isn't raised to full loudness" {
+    provide { std.tasks.PoolTasks } {
+        let f = film("")?
+        let take = render(f, [])?
+        let m = master(std.mem.take(mut take.mix), f.target_lufs)
+        if m.gain_db != 0.0 || m.true_peak > -40.0 { std.r#test.fail_msg("${m.raw_lufs} LUFS raised by ${m.gain_db} dB to a peak of ${m.true_peak}") }
+    }
+}

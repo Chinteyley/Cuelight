@@ -1,0 +1,278 @@
+/// Showing that time passes. A film that skips hours without one of these leaves people lost.
+///
+/// ```blood
+/// let now = pass(t, 9.0 * 60.0, 17.5 * 60.0, 1.6)                 // minutes since midnight, 9:00 to 5:30 PM
+/// clock(mut c, 540.0, 500.0, 180.0, now)
+/// daylight(mut c, window_pane, now / 60.0)                         // the same clock drives the light
+/// calendar(mut c, rect(380.0, 700.0, 320.0, 340.0), std.time.Date { year: 2026, month: 3, day: 9 }, days)
+/// progress(mut c, rect(120.0, 900.0, 840.0, 20.0), work(t, 4.0))
+/// ```
+namespace kit
+
+/// Hours going by in `over` seconds, from the cue on: the hands pick up speed and settle.
+pub fn pass(t: f64, from: f64, to: f64, over: f64 = 1.6) -> f64 {
+    let p = clamp01(t / over)
+    // Mostly steady, with soft ends, so the sweep reads as time and not as an animation.
+    let k = if p < 0.2 { p * p * 3.125 } else if p > 0.8 { 1.0 - (1.0 - p) * (1.0 - p) * 3.125 } else { 0.125 + (p - 0.2) * 1.25 }
+    from + (to - from) * k
+}
+
+/// `2:14 PM` for minutes since midnight.
+pub fn time_text(minutes: f64) -> str {
+    let m = std.f64.floor(std.f64.max(0.0, minutes) + 1e-6).to_u64() % 1440
+    let h = (m / 60 + 11) % 12 + 1
+    let n = m % 60
+    let zero = if n < 10 { "0" } else { "" }
+    "$h:$zero$n ${if m < 720 { "AM" } else { "PM" }}"
+}
+
+@derive(Copy)
+pub struct Clock {
+    pub dark: bool = false
+    /// The minute hand's colour is the one that is seen moving.
+    pub accent: draw.Color = draw.Color { r: 0.90, g: 0.30, b: 0.16, a: 1.0 }
+}
+
+/// A wall clock at `minutes` since midnight, `r` its radius.
+pub fn clock(mut c: draw.Canvas, cx: f64, cy: f64, r: f64, minutes: f64, how: Clock = Clock {}) needs { draw.Stage } {
+    let k = skin(how.dark)
+    lift(mut c, around(cx, cy, r * 2.0, r * 2.0), r, r * 0.12)
+    c.circle(cx, cy, r, ink(if how.dark { hex(0x3A3A3E) } else { hex(0x2A2A2D) }))
+    c.circle(cx, cy, r * 0.945, ink(if how.dark { hex(0x1B1B1E) } else { hex(0xFBFAF7) }))
+    c.inset(around(cx, cy, r * 1.89, r * 1.89), r * 0.945, blur: r * 0.06, dy: r * 0.025, color: hex(0x000000, 0.22))
+    for i in 0..60 {
+        let a = i.to_f64() * std.f64.PI / 30.0
+        let hour = i % 5 == 0
+        let from = if hour { 0.80 } else { 0.86 }
+        let s = std.f64.sin(a)
+        let q = -std.f64.cos(a)
+        c.line(cx + s * r * from, cy + q * r * from, cx + s * r * 0.885, cy + q * r * 0.885, r * (if hour { 0.026 } else { 0.010 }), ink(if hour { k.text } else { k.dim.fade(0.7) }))
+    }
+    let face = font("system", r * 0.19, weight: 600.0)
+    for n in [12u64, 3, 6, 9] {
+        let a = n.to_f64() * std.f64.PI / 6.0
+        let _ = c.text("$n", cx + std.f64.sin(a) * r * 0.63, cy - std.f64.cos(a) * r * 0.63 + r * 0.068, face, ink(k.text), .Center)
+    }
+    pointer(mut c, cx, cy, minutes * std.f64.PI / 360.0, r * 0.47, r * 0.052, k.text, r)
+    pointer(mut c, cx, cy, minutes * std.f64.PI / 30.0, r * 0.75, r * 0.034, how.accent, r)
+    c.circle(cx, cy, r * 0.052, ink(how.accent))
+    c.circle(cx, cy, r * 0.018, ink(if how.dark { hex(0x1B1B1E) } else { hex(0xFBFAF7) }))
+}
+
+priv fn pointer(mut c: draw.Canvas, cx: f64, cy: f64, a: f64, long: f64, wide: f64, color: draw.Color, r: f64) {
+    let s = std.f64.sin(a)
+    let q = -std.f64.cos(a)
+    let back = r * 0.11
+    c.line(cx - s * back, cy - q * back + r * 0.018, cx + s * long, cy + q * long + r * 0.018, wide, ink(hex(0x000000, 0.13)))
+    c.line(cx - s * back, cy - q * back, cx + s * long, cy + q * long, wide, ink(color))
+}
+
+pub struct Calendar {
+    pub tint: draw.Color = draw.Color { r: 0.80, g: 0.22, b: 0.16, a: 1.0 }
+    pub paper: draw.Color = draw.Color { r: 0.985, g: 0.975, b: 0.95, a: 1.0 }
+    pub ink: draw.Color = draw.Color { r: 0.12, g: 0.11, b: 0.11, a: 1.0 }
+}
+
+/// A desk calendar, `days` pages after `first`. Between whole numbers the page swings up over the
+/// rings, so `pass(t, 0.0, 3.0, 1.5)` turns three pages.
+pub fn calendar(mut c: draw.Canvas, r: draw.Rect, first: std.time.Date, days: f64, how: Calendar = Calendar {}) needs { draw.Stage } {
+    let whole = std.f64.floor(days + 1e-6)
+    let turn = clamp01(days - whole)
+    let n = std.time.days_from_civil(first) + whole.to_i64()
+    let radius = r.w * 0.05
+    lift(mut c, r, radius, r.w * 0.05)
+    // The block of pages still to come.
+    for i in 0..3 { c.round(r.shift(0.0, (3 - i).to_f64() * r.w * 0.010), radius, ink(how.paper.mix(BLACK, 0.16 - 0.03 * i.to_f64()))) }
+    page(mut c, r, n + (if turn > 0.0 { 1 } else { 0 }), how)
+    if turn > 0.0 {
+        // The shadow the lifted page leaves on the next one.
+        c.save()
+        c.clip(r, radius)
+        c.rect(r, ink(hex(0x000000, 0.20 * (1.0 - turn))))
+        c.restore()
+        let angle = turn * 1.75
+        if angle < 1.52 {
+            c.save()
+            c.shift(r.cx(), r.y)
+            c.tilt(-angle, 0.0, r.w * 4.0)
+            c.shift(-r.cx(), -r.y)
+            page(mut c, r, n, how)
+            c.round(r, radius, ink(hex(0x000000, 0.20 * turn)))
+            c.restore()
+        }
+    }
+    for x in [0.27f64, 0.73] {
+        let px = r.x + r.w * x
+        c.circle(px, r.y + r.w * 0.055, r.w * 0.026, ink(hex(0x000000, 0.45)))
+        c.round(around(px, r.y + r.w * 0.012, r.w * 0.026, r.w * 0.105), r.w * 0.013, ink(hex(0x5A5C60)))
+        c.round(around(px - r.w * 0.005, r.y + r.w * 0.010, r.w * 0.006, r.w * 0.085), r.w * 0.003, ink(hex(0xA9ABAF)))
+    }
+}
+
+priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+priv const WEEKDAYS: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+priv fn page(mut c: draw.Canvas, r: draw.Rect, n: i64, how: Calendar) needs { draw.Stage } {
+    let d = std.time.civil_from_days(n)
+    let radius = r.w * 0.05
+    let head = r.h * 0.24
+    c.round(r, radius, ink(how.paper))
+    c.round4(rect(r.x, r.y, r.w, head), radius, radius, 0.0, 0.0, ink(how.tint))
+    let _ = c.text(MONTHS[(d.month - 1).to_u64()], r.cx(), r.y + head * 0.5 + r.w * 0.057, font("system", r.w * 0.105, weight: 650.0), ink(WHITE), .Center)
+    let _ = c.text("${d.day.to_u64()}", r.cx(), r.y + head + (r.h - head) * 0.62, font("system", r.w * 0.46, weight: 700.0), ink(how.ink), .Center)
+    // Day 0 is Thursday, 1 January 1970.
+    let _ = c.text(WEEKDAYS[((n % 7 + 10) % 7).to_u64()], r.cx(), r.bottom() - r.h * 0.09, font("system", r.w * 0.085, weight: 500.0), ink(how.ink.fade(0.66)), .Center)
+}
+
+/// The colour of the sky, high and low, at an hour from 0 to 24.
+pub fn sky(hour: f64) -> (draw.Color, draw.Color) {
+    let at = [0.0f64, 4.8, 6.0, 7.4, 12.0, 16.2, 18.0, 19.2, 20.6, 24.0]
+    let high = [0x0B1126u32, 0x141D3D, 0x4A5F92, 0x79A9D8, 0x4E97DB, 0x5B97CF, 0x54619A, 0x2A315F, 0x0F1630, 0x0B1126]
+    let low = [0x1A2340u32, 0x2C3560, 0xF0A983, 0xDCE6EA, 0xBFDDF0, 0xEBD9B6, 0xF2935C, 0x8A5570, 0x202A4C, 0x1A2340]
+    let h = ((hour % 24.0) + 24.0) % 24.0
+    let i: u64 = 0
+    while i + 2 < at.len() && h >= at[i + 1] { i += 1 }
+    let p = ramp(h, at[i], at[i + 1])
+    (hex(high[i]).mix(hex(high[i + 1]), p), hex(low[i]).mix(hex(low[i + 1]), p))
+}
+
+/// Sky in `r` at an hour of the day, with the sun or the moon where it would be: rising on the
+/// left at 6, setting on the right at 18.
+pub fn daylight(mut c: draw.Canvas, r: draw.Rect, hour: f64, radius: f64 = 0.0) {
+    let (high, low) = sky(hour)
+    c.save()
+    c.clip(r, radius)
+    c.rect(r, c.linear(r.x, r.y, r.x, r.bottom(), [draw.stop(0.0, high), draw.stop(1.0, low)]))
+    let h = ((hour % 24.0) + 24.0) % 24.0
+    let day = h >= 5.4 && h <= 18.6
+    let p = if day { (h - 6.0) / 12.0 } else { ((h - 18.0 + 24.0) % 24.0) / 12.0 }
+    let size = std.f64.min(r.w, r.h) * 0.075
+    let x = r.x + r.w * lerp(0.08, 0.92, p)
+    let y = r.y + r.h * (0.98 - 0.74 * std.f64.sin(std.f64.PI * p))
+    if day {
+        let noon = std.f64.max(0.0, std.f64.sin(std.f64.PI * p))
+        let sun = hex(0xFFB35C).mix(hex(0xFFF6DC), noon)
+        c.circle(x, y, size * 5.0, c.radial(x, y, size * 5.0, size * 5.0, [draw.stop(0.0, sun.fade(0.42)), draw.stop(0.35, sun.fade(0.13)), draw.stop(1.0, sun.fade(0.0))]))
+        c.circle(x, y, size, ink(sun))
+    } else {
+        let deep = ramp(std.f64.abs(((h + 12.0) % 24.0) - 12.0), 5.4, 3.4)
+        for i in 0..46 {
+            let sy = dice(7, i * 2 + 1)
+            c.circle(r.x + r.w * dice(7, i * 2), r.y + r.h * 0.8 * sy, size * (0.022 + 0.035 * dice(9, i)), ink(hex(0xFFFFFF, deep * (0.75 - 0.6 * sy))))
+        }
+        c.circle(x, y, size * 0.8, ink(hex(0xE9ECF2)))
+        for m in [(-0.25f64, -0.1f64, 0.2f64), (0.24, 0.22, 0.13), (0.1, -0.36, 0.1)] { c.circle(x + size * m.0, y + size * m.1, size * m.2, ink(hex(0xCDD3DE))) }
+    }
+    c.restore()
+}
+
+/// Progress of real work, 0 to 1 in `over` seconds: it runs in uneven steps, never backwards, and
+/// is done exactly on time.
+pub fn work(t: f64, over: f64, seed: u32 = 1) -> f64 {
+    let p = clamp01(t / over)
+    let n: u64 = 7
+    let all = 0.0
+    for i in 0..n { all += 0.35 + dice(seed, i) }
+    let u = p * n.to_f64()
+    let done = 0.0
+    for i in 0..n { done += (0.35 + dice(seed, i)) * draw.smooth(u - i.to_f64()) }
+    done / all
+}
+
+pub struct Progress {
+    pub label: str = ""
+    /// What stands on the right: a time left, a count. Empty shows the percentage.
+    pub note: str = ""
+    pub dark: bool = false
+    pub tint: draw.Color = draw.Color { r: 0.04, g: 0.42, b: 1.0, a: 1.0 }
+    /// Size of the text over the bar.
+    pub size: f64 = 38.0
+}
+
+/// A bar filled to `p`, with its label and number above it.
+pub fn progress(mut c: draw.Canvas, r: draw.Rect, p: f64, how: Progress = Progress {}) needs { draw.Stage } {
+    let k = skin(how.dark)
+    let q = clamp01(p)
+    let y = r.y - how.size * 0.62
+    if !how.label.is_empty() { let _ = c.text(how.label, r.x, y, font("system", how.size, weight: 600.0), ink(k.text)) }
+    let note = if how.note.is_empty() { "${std.f64.floor(q * 100.0 + 1e-6).to_u64()}%" } else { how.note.clone() }
+    let _ = c.text(note, r.right(), y, tabular(font("system", how.size, weight: 500.0)), ink(k.dim), .Right)
+    c.round(r, r.h * 0.5, ink(k.text.fade(0.13)))
+    c.save()
+    c.clip(r, r.h * 0.5)
+    c.round(rect(r.x - r.h, r.y, r.h + r.w * q, r.h), r.h * 0.5, ink(how.tint))
+    c.restore()
+}
+
+/// The honest label for sped-up footage: `3x` with arrows that run. Returns its box.
+pub fn speed_label(mut c: draw.Canvas, x: f64, y: f64, times: str, t: f64, size: f64 = 40.0) -> draw.Rect needs { draw.Stage } {
+    let face = tabular(font("system", size, weight: 700.0))
+    let text = "${times}x"
+    let w = draw.Stage.layout(text, face, 0.0, .Left).width()
+    let box = rect(x, y, size * 2.05 + w, size * 1.7)
+    c.round(box, box.h * 0.5, ink(hex(0x101013, 0.82)))
+    for i in 0..2 {
+        // Each arrow lights in turn, about twice a second.
+        let glow = 0.5 + 0.5 * std.f64.sin(t * 11.0 - i.to_f64() * 1.5)
+        let ax = x + size * (0.56 + 0.40 * i.to_f64())
+        let q = draw.Path.new()
+        q.to(ax, box.cy() - size * 0.27)
+        q.to(ax + size * 0.38, box.cy())
+        q.to(ax, box.cy() + size * 0.27)
+        q.close()
+        c.path(q, ink(hex(0xFFFFFF, 0.45 + 0.55 * glow)))
+    }
+    let _ = c.text(text, x + size * 1.52, box.cy() + size * 0.352, face, ink(WHITE))
+    box
+}
+
+pub struct Split {
+    pub before: str = "Before"
+    pub after: str = "After"
+    /// Text size of the two labels.
+    pub size: f64 = 36.0
+}
+
+/// Two versions of one thing with a line between them, `p` of the way across: the left side shows
+/// `before`. Both closures get the whole of `r`, so the two pictures line up.
+pub fn split(mut c: draw.Canvas, r: draw.Rect, p: f64, before: (mut draw.Canvas, draw.Rect) -> () fails E, after: (mut draw.Canvas, draw.Rect) -> () fails E, how: Split = Split {}) needs { draw.Stage } fails E {
+    let x = r.x + r.w * clamp01(p)
+    let left = rect(r.x, r.y, x - r.x, r.h)
+    let right = rect(x, r.y, r.right() - x, r.h)
+    if left.w > 0.0 {
+        c.save()
+        c.clip(left)
+        before(mut c, r)?
+        c.restore()
+        tag(mut c, how.before, left, r, true, how.size)
+    }
+    if right.w > 0.0 {
+        c.save()
+        c.clip(right)
+        after(mut c, r)?
+        c.restore()
+        tag(mut c, how.after, right, r, false, how.size)
+    }
+    if left.w > 0.0 && right.w > 0.0 {
+        let k = how.size
+        c.shadow(rect(x - k * 0.07, r.y, k * 0.14, r.h), 0.0, blur: k * 0.4, color: hex(0x000000, 0.35))
+        c.rect(rect(x - k * 0.07, r.y, k * 0.14, r.h), ink(WHITE))
+        c.shadow(around(x, r.cy(), k * 1.7, k * 1.7), k * 0.85, blur: k * 0.5, dy: k * 0.12, color: hex(0x000000, 0.3))
+        c.circle(x, r.cy(), k * 0.85, ink(WHITE))
+        icon(mut c, .Back, x - k * 0.36, r.cy(), k * 0.62, ink(hex(0x1D1D1F)))
+        icon(mut c, .Forward, x + k * 0.36, r.cy(), k * 0.62, ink(hex(0x1D1D1F)))
+    }
+}
+
+/// A label that is wiped away with its own side.
+priv fn tag(mut c: draw.Canvas, text: str, side: draw.Rect, r: draw.Rect, left: bool, size: f64) needs { draw.Stage } {
+    if text.is_empty() { return }
+    let face = font("system", size, weight: 600.0)
+    let w = draw.Stage.layout(text, face, 0.0, .Left).width() + size * 1.1
+    let box = rect(if left { r.x + size * 0.7 } else { r.right() - size * 0.7 - w }, r.y + size * 0.7, w, size * 1.65)
+    c.save()
+    c.clip(side)
+    c.round(box, box.h * 0.5, ink(hex(0x101013, 0.80)))
+    let _ = c.text(text, box.cx(), box.cy() + size * 0.352, face, ink(WHITE), .Center)
+    c.restore()
+}

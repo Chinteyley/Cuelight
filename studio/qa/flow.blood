@@ -1,0 +1,347 @@
+/// Dense optical flow after Farneback (Two-Frame Motion Estimation Based on Polynomial Expansion,
+/// 2003), step for step as OpenCV's `calcOpticalFlowFarneback(a, b, None, 0.5, 3, 21, 3, 5, 1.1, 0)`
+/// computes it.
+namespace studio.qa
+
+priv const LEVELS: u64 = 3
+priv const WINDOW: u64 = 21
+priv const ROUNDS: u64 = 3
+/// Pixels each side of a polynomial fit.
+priv const N: u64 = 5
+priv const SIGMA: f64 = 1.1
+/// Confidence near the picture's edge.
+priv const EDGE: [f32; 5] = [0.14, 0.14, 0.4472, 0.4472, 0.4472]
+
+/// One channel or several, interleaved.
+pub struct Plane { pub w: u64, pub h: u64, pub px: Vec<f32> }
+
+/// A frame's polynomial fits at every pyramid level, finest first: five numbers per pixel.
+pub struct Fits { levels: Vec<Plane> }
+
+/// A gray picture `w` pixels wide by bilinear sampling, as `cv2.resize` does by default.
+pub fn Plane.sampled(gray: [u8], w: u64, h: u64, to_w: u64) -> Plane requires w > 1 && h > 1 && gray.len() >= w * h {
+    let full = Plane { w, h, px: [v.to_f32() for v in gray[0..w * h]] }
+    let small = resized(full, 1, to_w, std.num.max(1, to_w * h / w))
+    for v in mut small.px { v = std.f32.round(v) }
+    small
+}
+
+@derive(Copy)
+priv struct Tap { a: u64, b: u64, t: f32 }
+
+priv fn taps(from: u64, to: u64) -> Vec<Tap> {
+    let out: Vec<Tap> = []
+    let scale = from.to_f64() / to.to_f64()
+    for i in 0..to {
+        let at = std.f64.max(0.0, (i.to_f64() + 0.5) * scale - 0.5)
+        let a = std.num.min(std.f64.floor(at).to_u64(), from - 1)
+        out.push(Tap { a, b: std.num.min(a + 1, from - 1), t: if a + 1 >= from { 0.0 } else { (at - a.to_f64()).to_f32() } })
+    }
+    out
+}
+
+priv fn resized(p: Plane, channels: u64, w: u64, h: u64) -> Plane {
+    if p.w == w && p.h == h { return Plane { w, h, px: p.px.clone() } }
+    let xs = taps(p.w, w)
+    let ys = taps(p.h, h)
+    let px = Vec.with_capacity<f32>(w * h * channels)
+    let stride = p.w * channels
+    for y in ys {
+        let top = p.px[y.a * stride..(y.a + 1) * stride]
+        let low = p.px[y.b * stride..(y.b + 1) * stride]
+        for x in xs {
+            for c in 0..channels {
+                let a = top[x.a * channels + c]
+                let b = low[x.a * channels + c]
+                let u = a + (top[x.b * channels + c] - a) * x.t
+                let l = b + (low[x.b * channels + c] - b) * x.t
+                px.push(u + (l - u) * y.t)
+            }
+        }
+    }
+    Plane { w, h, px }
+}
+
+/// Gaussian blur over `size` pixels, mirrored at the edges.
+priv fn blurred(p: Plane, size: u64, sigma: f64) -> Plane {
+    let r = size / 2
+    let k: Vec<f32> = []
+    if sigma <= 0.0 { k = [0.5, 0.25] } else {
+        let sum = 1.0
+        for i in 1..r + 1 { sum += 2.0 * std.f64.exp(-(i * i).to_f64() / (2.0 * sigma * sigma)) }
+        for i in 0..r + 1 { k.push((std.f64.exp(-(i * i).to_f64() / (2.0 * sigma * sigma)) / sum).to_f32()) }
+    }
+    let across = Vec.with_capacity<f32>(p.w * p.h)
+    let line = Vec.filled<f32>(p.w, 0.0)
+    let wide = Vec.filled<f32>(p.w + 2 * r, 0.0)
+    for y in 0..p.h {
+        let row = p.px[y * p.w..(y + 1) * p.w]
+        for i in 0..wide.len() { wide[i] = row[mirror(i.to_i64() - r.to_i64(), p.w)] }
+        for x in 0..p.w { line[x] = row[x] * k[0] }
+        for i in 1..k.len() {
+            let left = wide[r - i..r - i + p.w]
+            let right = wide[r + i..r + i + p.w]
+            let g = k[i]
+            for x in 0..p.w { line[x] += g * (left[x] + right[x]) }
+        }
+        across.append_cloned(line)
+    }
+    let px = Vec.with_capacity<f32>(p.w * p.h)
+    for y in 0..p.h {
+        let mid = across[y * p.w..(y + 1) * p.w]
+        for x in 0..p.w { line[x] = mid[x] * k[0] }
+        for i in 1..k.len() {
+            let ya = mirror(y.to_i64() - i.to_i64(), p.h)
+            let yb = mirror((y + i).to_i64(), p.h)
+            let a = across[ya * p.w..(ya + 1) * p.w]
+            let b = across[yb * p.w..(yb + 1) * p.w]
+            let g = k[i]
+            for x in 0..p.w { line[x] += g * (a[x] + b[x]) }
+        }
+        px.append_cloned(line)
+    }
+    Plane { w: p.w, h: p.h, px }
+}
+
+priv fn mirror(i: i64, n: u64) -> u64 {
+    let last = n.to_i64() - 1
+    let j = if i < 0 { -i } else { i }
+    if j > last { j = 2 * last - j }
+    if j < 0 { 0 } else { j.to_u64() }
+}
+
+/// Adds the pixels `k` to each side of a row to its even and odd sums. `row` has [[N]] spare each side.
+priv fn pair(mut even: [f32], mut odd: [f32], row: [f32], k: u64, g0: f32, g1: f32) requires even.len() == odd.len() && k <= N && row.len() == even.len() + 2 * N {
+    let n = even.len()
+    let right = row[N + k..N + k + n]
+    let left = row[N - k..N - k + n]
+    for x in 0..n {
+        even[x] += (right[x] + left[x]) * g0
+        odd[x] += (right[x] - left[x]) * g1
+    }
+}
+
+/// Fits `x'Ax + b'x + c` around every pixel: b's x and y, A's yy and xx, and its cross term.
+priv fn expand(p: Plane) -> Plane requires p.w > 5 && p.h > 5 {
+    let g: [f64; 6] = [0.0; 6]
+    let sum = 0.0
+    for i in 0..N + 1 { g[i] = std.f64.exp(-(i * i).to_f64() / (2.0 * SIGMA * SIGMA)); sum += if i == 0 { g[i] } else { 2.0 * g[i] } }
+    for i in 0..N + 1 { g[i] = g[i] / sum }
+    let m0 = 0.0
+    let m2 = 0.0
+    let m4 = 0.0
+    for i in 0..N + 1 {
+        let twice = if i == 0 { 1.0 } else { 2.0 }
+        let q = (i * i).to_f64()
+        m0 += twice * g[i]; m2 += twice * g[i] * q; m4 += twice * g[i] * q * q
+    }
+    // The normal matrix over 1, x², y² is [s a a; a c d; a d c]; its inverse in closed form.
+    let s = m0 * m0
+    let a = m0 * m2
+    let c = m0 * m4
+    let d = m2 * m2
+    let ig11 = (1.0 / a).to_f32()
+    let ig55 = (1.0 / d).to_f32()
+    let ig03 = (-a / (s * (c + d) - 2.0 * a * a)).to_f32()
+    let ig33 = ((s * c - a * a) / ((c - d) * (s * (c + d) - 2.0 * a * a))).to_f32()
+    let k0: [f32; 6] = [0.0; 6]
+    let k1: [f32; 6] = [0.0; 6]
+    let k2: [f32; 6] = [0.0; 6]
+    for i in 0..N + 1 { k0[i] = g[i].to_f32(); k1[i] = (g[i] * i.to_f64()).to_f32(); k2[i] = (g[i] * (i * i).to_f64()).to_f32() }
+
+    let px = Vec.with_capacity<f32>(p.w * p.h * 5)
+    // Column sums, with N spare columns each side.
+    let r0 = Vec.filled<f32>(p.w + 2 * N, 0.0)
+    let r1 = Vec.filled<f32>(p.w + 2 * N, 0.0)
+    let r2 = Vec.filled<f32>(p.w + 2 * N, 0.0)
+    let b1 = Vec.filled<f32>(p.w, 0.0)
+    let b2 = Vec.filled<f32>(p.w, 0.0)
+    let b3 = Vec.filled<f32>(p.w, 0.0)
+    let b4 = Vec.filled<f32>(p.w, 0.0)
+    let b5 = Vec.filled<f32>(p.w, 0.0)
+    let b6 = Vec.filled<f32>(p.w, 0.0)
+    for y in 0..p.h {
+        let mid = p.px[y * p.w..(y + 1) * p.w]
+        for x in 0..p.w { r0[x + N] = mid[x] * k0[0]; r1[x + N] = 0.0; r2[x + N] = 0.0 }
+        for k in 1..N + 1 {
+            let ya = if y >= k { y - k } else { 0 }
+            let yb = std.num.min(y + k, p.h - 1)
+            let up = p.px[ya * p.w..(ya + 1) * p.w]
+            let down = p.px[yb * p.w..(yb + 1) * p.w]
+            let g0 = k0[k]
+            let g1 = k1[k]
+            let g2 = k2[k]
+            for x in 0..p.w {
+                let both = up[x] + down[x]
+                r0[x + N] += g0 * both
+                r1[x + N] += g1 * (down[x] - up[x])
+                r2[x + N] += g2 * both
+            }
+        }
+        for x in 0..N {
+            r0[x] = r0[N]; r1[x] = r1[N]; r2[x] = r2[N]
+            let e = p.w + N
+            r0[e + x] = r0[e - 1]; r1[e + x] = r1[e - 1]; r2[e + x] = r2[e - 1]
+        }
+        // Then across, one offset at a time over the whole row, so the loops stay simple.
+        { let a0 = r0[N..N + p.w]; let a1 = r1[N..N + p.w]; let a2 = r2[N..N + p.w]
+          for x in 0..p.w { b1[x] = a0[x] * k0[0]; b2[x] = 0.0; b3[x] = a1[x] * k0[0]; b4[x] = 0.0; b5[x] = a2[x] * k0[0]; b6[x] = 0.0 } }
+        for k in 1..N + 1 {
+            let g0 = k0[k]
+            let g1 = k1[k]
+            let g2 = k2[k]
+            pair(mut b1, mut b2, r0, k, g0, g1)
+            pair(mut b3, mut b6, r1, k, g0, g1)
+            let right = r0[N + k..N + k + p.w]
+            let left = r0[N - k..N - k + p.w]
+            for x in 0..p.w { b4[x] += (right[x] + left[x]) * g2 }
+            let below = r2[N + k..N + k + p.w]
+            let above = r2[N - k..N - k + p.w]
+            for x in 0..p.w { b5[x] += (below[x] + above[x]) * g0 }
+        }
+        for x in 0..p.w {
+            px.push(b3[x] * ig11)
+            px.push(b2[x] * ig11)
+            px.push(b1[x] * ig03 + b5[x] * ig33)
+            px.push(b1[x] * ig03 + b4[x] * ig33)
+            px.push(b6[x] * ig55)
+        }
+    }
+    Plane { w: p.w, h: p.h, px }
+}
+
+/// Halvings a picture this size takes before a side drops under 32 pixels, three at most.
+priv fn depth(w: u64, h: u64) -> u64 {
+    let k: u64 = 0
+    while k < LEVELS && w >> (k + 1) >= 32 && h >> (k + 1) >= 32 { k += 1 }
+    k
+}
+
+pub fn Fits.of(p: Plane) -> Fits requires p.w > 5 && p.h > 5 {
+    let levels: Vec<Plane> = []
+    for k in 0..depth(p.w, p.h) + 1 {
+        let scale = 1.0 / (1 << k).to_f64()
+        let sigma = (1.0 / scale - 1.0) * 0.5
+        let size = std.num.max(3, std.f64.round_ties_even(sigma * 5.0).to_u64() | 1)
+        let w = std.f64.round_ties_even(p.w.to_f64() * scale).to_u64()
+        let h = std.f64.round_ties_even(p.h.to_f64() * scale).to_u64()
+        levels.push(expand(resized(blurred(p, size, sigma), 1, w, h)))
+    }
+    Fits { levels }
+}
+
+/// The normal equations of the flow at each pixel, five numbers, given the flow so far.
+priv fn equations(a: Plane, b: Plane, flow: [f32], mut m: Vec<f32>) {
+    let w = a.w
+    let h = a.h
+    let stride = w * 5
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x
+            let dx = flow[2 * i]
+            let dy = flow[2 * i + 1]
+            let fx = x.to_f32() + dx
+            let fy = y.to_f32() + dy
+            let c = a.px[5 * i..5 * i + 5]
+            let r2: f32 = 0.0
+            let r3: f32 = 0.0
+            let r4 = c[2]
+            let r5 = c[3]
+            let r6 = c[4] * 0.5
+            if fx >= 0.0 && fy >= 0.0 && fx < (w - 1).to_f32() && fy < (h - 1).to_f32() {
+                let x1 = fx.to_u64()
+                let y1 = fy.to_u64()
+                let tx = fx - x1.to_f32()
+                let ty = fy - y1.to_f32()
+                let a00 = (1.0 - tx) * (1.0 - ty)
+                let a01 = tx * (1.0 - ty)
+                let a10 = (1.0 - tx) * ty
+                let a11 = tx * ty
+                let at = y1 * stride + x1 * 5
+                let p = b.px[at..at + 10]
+                let q = b.px[at + stride..at + stride + 10]
+                r2 = a00 * p[0] + a01 * p[5] + a10 * q[0] + a11 * q[5]
+                r3 = a00 * p[1] + a01 * p[6] + a10 * q[1] + a11 * q[6]
+                r4 = (c[2] + a00 * p[2] + a01 * p[7] + a10 * q[2] + a11 * q[7]) * 0.5
+                r5 = (c[3] + a00 * p[3] + a01 * p[8] + a10 * q[3] + a11 * q[8]) * 0.5
+                r6 = (c[4] + a00 * p[4] + a01 * p[9] + a10 * q[4] + a11 * q[9]) * 0.25
+            }
+            r2 = (c[0] - r2) * 0.5 + r4 * dy + r6 * dx
+            r3 = (c[1] - r3) * 0.5 + r6 * dy + r5 * dx
+            if x < 5 || y < 5 || x + 5 >= w || y + 5 >= h {
+                let s: f32 = 1.0
+                if x < 5 { s *= EDGE[x] }
+                if w - x - 1 < 5 { s *= EDGE[w - x - 1] }
+                if y < 5 { s *= EDGE[y] }
+                if h - y - 1 < 5 { s *= EDGE[h - y - 1] }
+                r2 *= s; r3 *= s; r4 *= s; r5 *= s; r6 *= s
+            }
+            let o = m.slice_mut(5 * i, 5 * i + 5)
+            o[0] = r4 * r4 + r6 * r6
+            o[1] = (r4 + r5) * r6
+            o[2] = r5 * r5 + r6 * r6
+            o[3] = r4 * r2 + r6 * r3
+            o[4] = r6 * r2 + r5 * r3
+        }
+    }
+}
+
+/// Solves the equations over a 21-pixel window around each pixel.
+priv fn solve(w: u64, h: u64, m: [f32], mut flow: Vec<f32>) {
+    let r = WINDOW / 2
+    let scale = 1.0 / (WINDOW * WINDOW).to_f64()
+    let sum = Vec.filled<f64>(w * 5, 0.0)
+    // The window's rows, the first one repeated above the picture.
+    for x in 0..w * 5 { sum[x] = m[x].to_f64() * (r + 1).to_f64() }
+    for y in 1..r { let row = m[std.num.min(y, h - 1) * w * 5..(std.num.min(y, h - 1) + 1) * w * 5]; for x in 0..w * 5 { sum[x] += row[x].to_f64() } }
+    for y in 0..h {
+        let ia = if y > r { y - r - 1 } else { 0 }
+        let ib = std.num.min(y + r, h - 1)
+        let out = m[ia * w * 5..(ia + 1) * w * 5]
+        let into = m[ib * w * 5..(ib + 1) * w * 5]
+        // Before the first row the window still lacks its last one and nothing leaves it.
+        if y == 0 { for x in 0..w * 5 { sum[x] += into[x].to_f64() } }
+        else { for x in 0..w * 5 { sum[x] += into[x].to_f64() - out[x].to_f64() } }
+        let g: [f64; 5] = [0.0; 5]
+        for c in 0..5 {
+            g[c] = sum[c] * (r + 1).to_f64()
+            for x in 1..r + 1 { g[c] += sum[std.num.min(x, w - 1) * 5 + c] }
+        }
+        for x in 0..w {
+            if x > 0 {
+                let xa = if x > r { x - r - 1 } else { 0 }
+                let xb = std.num.min(x + r, w - 1)
+                for c in 0..5 { g[c] += sum[xb * 5 + c] - sum[xa * 5 + c] }
+            }
+            let g11 = g[0] * scale
+            let g12 = g[1] * scale
+            let g22 = g[2] * scale
+            let h1 = g[3] * scale
+            let h2 = g[4] * scale
+            let k = 1.0 / (g11 * g22 - g12 * g12 + 1e-3)
+            flow[2 * (y * w + x)] = ((g11 * h2 - g12 * h1) * k).to_f32()
+            flow[2 * (y * w + x) + 1] = ((g22 * h1 - g12 * h2) * k).to_f32()
+        }
+    }
+}
+
+/// How far each pixel of `a` moved by `b`: x and y, interleaved.
+pub fn Fits.flow(a: Fits, b: Fits) -> Plane requires a.levels.len() > 0 && a.levels.len() == b.levels.len() {
+    let flow = Plane { w: 0, h: 0, px: [] }
+    for i in 0..a.levels.len() {
+        let k = a.levels.len() - 1 - i
+        let p = a.levels[k]
+        let q = b.levels[k]
+        if i == 0 { flow = Plane { w: p.w, h: p.h, px: Vec.filled<f32>(p.w * p.h * 2, 0.0) } }
+        else {
+            flow = resized(flow, 2, p.w, p.h)
+            for v in mut flow.px { v *= 2.0 }
+        }
+        let m = Vec.filled<f32>(p.w * p.h * 5, 0.0)
+        for _r in 0..ROUNDS {
+            equations(p, q, flow.px, mut m)
+            solve(p.w, p.h, m, mut flow.px)
+        }
+    }
+    flow
+}

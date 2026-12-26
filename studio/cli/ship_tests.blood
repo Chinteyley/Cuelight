@@ -1,0 +1,7 @@
+namespace studio.cli
+
+test "only QA of this exact video, against this exact sheet, lets it ship" {
+    let status = json("{\"videoQa\": true, \"avSync\": true, \"sha256\": \"abc\", \"cuesSha256\": \"s1\"}", "test")?
+    assert passed_qa(status, "abc", "s1")
+    assert !passed_qa(status, "def", "s1") && !passed_qa(status, "abc", "s2")
+}

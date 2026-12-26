@@ -1,0 +1,793 @@
+/// Solid things, in metres. A [[Shape]] is a short description; its triangles are built once, the
+/// first time a shot needs them, so a scene can name the same keycap a hundred times.
+///
+/// ```blood
+/// slab(plate(0.304, 0.212, 0.012, true), 0.0112, 0.0024)     // a laptop's base
+/// lathe([(0.0, 0.0), (0.012, 0.0), (0.012, 0.002)], 0.0003)  // a coin blank
+/// ```
+namespace world
+
+/// Matches `struct Vertex` in `host/world_abi.h`.
+@repr(C) @derive(Copy)
+pub struct Vertex { pub p: math.Vec3, pub n: math.Vec3, pub uv: math.Vec2 }
+
+/// Triangles, counter-clockwise seen from outside. `uv` is in metres unless a builder says otherwise,
+/// so a wood or cloth texture always comes out at its real size.
+pub struct Mesh { pub verts: Vec<Vertex>, pub tris: Vec<u32> }
+
+pub fn Mesh.new() -> Mesh { Mesh { verts: [], tris: [] } }
+
+priv enum Make {
+    Block { w: f64, h: f64, d: f64, r: f64 }
+    Ball { r: f64 }
+    Pill { r: f64, h: f64 }
+    Ring { r: f64, tube: f64 }
+    Sheet { w: f64, h: f64, unit: bool }
+    Slab { outline: Outline, depth: f64, front: f64, back: f64 }
+    Panel { outline: Outline }
+    Lathe { profile: Vec<(f64, f64)>, round: f64, sweep: f64 }
+    Tube { path: Vec<(f64, f64, f64)>, r: f64 }
+    Sweep { width: f64, depth: f64, height: f64, r: f64 }
+    Cap { w: f64, d: f64, h: f64, dish: f64 }
+    Board { w: f64, h: f64, t: f64 }
+    Built { mesh: Mesh }
+    /// Already on the GPU, from a file.
+    Loaded
+}
+
+/// What a thing is shaped like. `key` names its content, so equal shapes share one copy on the GPU.
+pub struct Shape { key: u64, make: Make }
+
+/// FNV-1a over the numbers that define a shape.
+struct Digest { h: u64 = 14695981039346656037 }
+@overflow(wrap)
+fn Digest.word(mut d: Digest, w: u64) {
+    d.h = (d.h ^ w) * 1099511628211
+    d.h = d.h ^ (d.h >> 29)
+}
+fn Digest.num(mut d: Digest, x: f64) { d.word(x.to_bits()) }
+
+priv fn key_of(kind: u64, nums: [f64]) -> u64 {
+    let d = Digest {}
+    d.word(kind)
+    for n in nums { d.num(n) }
+    d.h
+}
+priv fn Digest.outline(mut d: Digest, o: Outline) {
+    for l in o.loops {
+        d.word(l.len())
+        for p in l { d.num(p.0); d.num(p.1) }
+    }
+}
+
+/// A box with rounded edges and corners, centred. `r` of a millimetre or so is what makes a box look
+/// made rather than computed: real edges catch light.
+pub fn block(w: f64, h: f64, d: f64, r: f64 = 0.001) -> Shape {
+    let k = std.f64.max(std.f64.min(r, 0.499 * std.f64.min(w, std.f64.min(h, d))), 1e-6)
+    Shape { key: key_of(1, [w, h, d, k]), make: .Block { w, h, d, r: k } }
+}
+pub fn ball(r: f64) -> Shape { Shape { key: key_of(2, [r]), make: .Ball { r } } }
+/// A capsule standing up: `h` is its whole height.
+pub fn pill(r: f64, h: f64) -> Shape { Shape { key: key_of(3, [r, h]), make: .Pill { r, h } } }
+/// A torus lying flat: `r` to the middle of a tube of radius `tube`.
+pub fn ring(r: f64, tube: f64) -> Shape { Shape { key: key_of(4, [r, tube]), make: .Ring { r, tube } } }
+/// A standing cylinder with softened rims, centred.
+pub fn cylinder(r: f64, h: f64, round: f64 = 0.0005) -> Shape { lathe([(0.0, -h * 0.5), (r, -h * 0.5), (r, h * 0.5), (0.0, h * 0.5)], round) }
+/// A flat sheet facing up.
+pub fn floor(w: f64, d: f64) -> Shape { Shape { key: key_of(5, [w, d, 0.0]), make: .Sheet { w, h: d, unit: false } } }
+/// A flat sheet facing +z whose picture stretches over it once: a poster, a screen.
+pub fn poster(w: f64, h: f64) -> Shape { Shape { key: key_of(5, [w, h, 1.0]), make: .Sheet { w, h, unit: true } } }
+
+/// Cuts an outline from sheet `depth` thick, facing +z and centred, with edges rounded to `edge`
+/// (and `back` behind, if different).
+pub fn slab(move o: Outline, depth: f64, edge: f64 = 0.0005, back: f64 = -1.0) -> Shape {
+    let half = depth * 0.4999
+    let f = std.f64.min(edge, half)
+    let b = std.f64.min(if back < 0.0 { edge } else { back }, half)
+    let d = Digest {}
+    d.word(6)
+    d.num(depth); d.num(f); d.num(b)
+    d.outline(o)
+    Shape { key: d.h, make: .Slab { outline: move o, depth, front: f, back: b } }
+}
+/// A flat cut-out facing +z with a picture stretched over its bounds: a screen with round corners.
+pub fn panel(move o: Outline) -> Shape {
+    let d = Digest {}
+    d.word(7)
+    d.outline(o)
+    Shape { key: d.h, make: .Panel { outline: move o } }
+}
+/// Spins a profile of (radius, height) points about the y axis, going up the outside. Corners are
+/// rounded to `round`. `sweep` in degrees turns less than all the way.
+pub fn lathe(profile: [(f64, f64)], round: f64 = 0.0, sweep: f64 = 360.0) -> Shape {
+    let d = Digest {}
+    d.word(8)
+    d.num(round); d.num(sweep)
+    for p in profile { d.num(p.0); d.num(p.1) }
+    Shape { key: d.h, make: .Lathe { profile: profile.to_vec(), round, sweep } }
+}
+/// A round cable through every point, with closed ends.
+pub fn tube(path: [(f64, f64, f64)], r: f64) -> Shape {
+    let d = Digest {}
+    d.word(9)
+    d.num(r)
+    for p in path { d.num(p.0); d.num(p.1); d.num(p.2) }
+    Shape { key: d.h, make: .Tube { path: path.to_vec(), r } }
+}
+/// A photographer's paper sweep: floor toward the camera, a wide curve, then a wall at the back.
+pub fn sweep(width: f64, depth: f64, height: f64, r: f64) -> Shape { Shape { key: key_of(10, [width, depth, height, r]), make: .Sweep { width, depth, height, r } } }
+/// A keycap standing on y = 0: tapered walls, soft edges and a dished top. Its texture is laid on
+/// from above in metres, so a legend picture lands on the top.
+pub fn keytop(w: f64, d: f64, h: f64, dish: f64 = 0.0007) -> Shape { Shape { key: key_of(12, [w, d, h, dish]), make: .Cap { w, d, h, dish } } }
+/// Corrugated board facing +z: two liners with the wave between them showing at the top and bottom.
+pub fn board(w: f64, h: f64, t: f64 = 0.004) -> Shape { Shape { key: key_of(14, [w, h, t]), make: .Board { w, h, t } } }
+/// Your own triangles.
+pub fn built(move m: Mesh) -> Shape {
+    let d = Digest {}
+    d.word(11)
+    for v in m.verts {
+        d.word((v.p.x.to_bits().to_u64() << 32) | v.p.y.to_bits().to_u64())
+        d.word((v.p.z.to_bits().to_u64() << 32) | v.n.x.to_bits().to_u64())
+        d.word((v.n.y.to_bits().to_u64() << 32) | v.n.z.to_bits().to_u64())
+        d.word((v.uv.x.to_bits().to_u64() << 32) | v.uv.y.to_bits().to_u64())
+    }
+    for t in m.tris { d.word(t.to_u64()) }
+    Shape { key: d.h, make: .Built { mesh: move m } }
+}
+
+/// Flat stock with a front: a picture is printed straight onto it.
+fn Shape.is_cut(s: Shape) -> bool { match s.make { .Slab { .. } | .Block { .. } | .Board { .. } => true, _ => false } }
+
+/// The triangles of a shape.
+pub fn Shape.mesh(s: Shape) -> Mesh {
+    match s.make {
+        .Block { w, h, d, r } => mesh_block(w, h, d, r)
+        .Ball { r } => mesh_turned(arc_profile(r, 0.0), 360.0)
+        .Pill { r, h } => mesh_turned(arc_profile(r, std.f64.max(h * 0.5 - r, 0.0)), 360.0)
+        .Ring { r, tube } => mesh_ring(r, tube)
+        .Sheet { w, h, unit } => mesh_sheet(w, h, unit)
+        .Slab { outline, depth, front, back } => mesh_slab(outline, depth, front, back)
+        .Panel { outline } => mesh_panel(outline)
+        .Lathe { profile, round, sweep } => mesh_turned(profile_line(fillet(profile, round, false)), sweep)
+        .Tube { path, r } => mesh_tube(path, r)
+        .Sweep { width, depth, height, r } => mesh_sweep(width, depth, height, r)
+        .Cap { w, d, h, dish } => mesh_cap(w, d, h, dish)
+        .Board { w, h, t } => mesh_board(w, h, t)
+        .Built { mesh } => mesh.clone()
+        .Loaded => Mesh.new()
+    }
+}
+
+// --- building -------------------------------------------------------------------------------
+
+fn v3(x: f64, y: f64, z: f64) -> math.Vec3 { math.Vec3.new(x.to_f32(), y.to_f32(), z.to_f32()) }
+priv fn v2(x: f64, y: f64) -> math.Vec2 { math.Vec2.new(x.to_f32(), y.to_f32()) }
+
+fn Mesh.put(mut m: Mesh, p: math.Vec3, n: math.Vec3, uv: math.Vec2) -> u32 {
+    m.verts.push(Vertex { p, n, uv })
+    m.verts.len().to_u32() - 1
+}
+fn Mesh.tri(mut m: Mesh, a: u32, b: u32, c: u32) { m.tris.push(a); m.tris.push(b); m.tris.push(c) }
+/// Two triangles; corners run counter-clockwise. A side of no length leaves one triangle.
+priv fn Mesh.quad(mut m: Mesh, a: u32, b: u32, c: u32, d: u32) {
+    let pa = m.verts[a.to_u64()].p
+    let pb = m.verts[b.to_u64()].p
+    let pc = m.verts[c.to_u64()].p
+    let pd = m.verts[d.to_u64()].p
+    if pa != pb && pb != pc { m.tri(a, b, c) }
+    if pc != pd && pd != pa { m.tri(a, c, d) }
+}
+/// Joins rows of `cols` vertices that start at `first`.
+priv fn Mesh.knit(mut m: Mesh, first: u32, rows: u32, cols: u32) {
+    for j in 0..(rows - 1) {
+        for i in 0..(cols - 1) {
+            let a = first + j * cols + i
+            m.quad(a, a + 1, a + cols + 1, a + cols)
+        }
+    }
+}
+
+priv fn mesh_sheet(w: f64, h: f64, unit: bool) -> Mesh {
+    let m = Mesh.new()
+    for c in [(-0.5f64, -0.5f64), (0.5f64, -0.5f64), (0.5f64, 0.5f64), (-0.5f64, 0.5f64)] {
+        if unit { let _ = m.put(v3(c.0 * w, c.1 * h, 0.0), v3(0.0, 0.0, 1.0), v2(c.0 + 0.5, 0.5 - c.1)) }
+        else { let _ = m.put(v3(c.0 * w, 0.0, -c.1 * h), v3(0.0, 1.0, 0.0), v2(c.0 * w, c.1 * h)) }
+    }
+    m.quad(0, 1, 2, 3)
+    m
+}
+
+/// Six curved patches that meet exactly: each corner is an eighth of a ball, each edge a quarter pipe.
+priv fn mesh_block(w: f64, h: f64, d: f64, r: f64) -> Mesh {
+    let m = Mesh.new()
+    let k = std.num.clamp(quarter(r) / 2, 3, 10)
+    let turns: Vec<(f64, f64)> = [] // tangent of the angle, side
+    for i in 0..=k { turns.push((std.f64.tan((i.to_f64() / k.to_f64() - 1.0) * std.f64.PI * 0.25), -1.0)) }
+    for i in 0..=k { turns.push((std.f64.tan(i.to_f64() / k.to_f64() * std.f64.PI * 0.25), 1.0)) }
+    let half = [w * 0.5 - r, h * 0.5 - r, d * 0.5 - r]
+    for face in 0..6u64 {
+        let ax = face / 2
+        let s = if face % 2 == 0 { 1.0 } else { -1.0 }
+        let au = (ax + 1) % 3
+        let av = (ax + 2) % 3
+        let first = m.verts.len().to_u32()
+        for tv in turns {
+            for tu in turns {
+                let n: [f64; 3] = [0.0, 0.0, 0.0]
+                // Flipping u with the side keeps the winding outward.
+                n[ax] = s
+                n[au] = tu.0 * s
+                n[av] = tv.0
+                let l = std.f64.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2])
+                let p: [f64; 3] = [0.0, 0.0, 0.0]
+                p[ax] = s * half[ax]
+                p[au] = tu.1 * s * half[au]
+                p[av] = tv.1 * half[av]
+                for c in 0..3u64 { n[c] = n[c] / l; p[c] = p[c] + n[c] * r }
+                let uv = if ax == 1 { v2(p[0], -p[2]) } else if ax == 0 { v2(-p[2] * s, p[1]) } else { v2(p[0] * s, p[1]) }
+                let _ = m.put(v3(p[0], p[1], p[2]), v3(n[0], n[1], n[2]), uv)
+            }
+        }
+        m.knit(first, turns.len().to_u32(), turns.len().to_u32())
+    }
+    m
+}
+
+/// A point on a profile: radius, height, and the outward normal there.
+@derive(Copy)
+priv struct Rim { r: f64, y: f64, nr: f64, ny: f64 }
+
+priv fn arc_profile(r: f64, half: f64) -> Vec<Rim> {
+    let out: Vec<Rim> = []
+    let n = quarter(r) * 2
+    for side in [-1.0f64, 1.0] {
+        for i in 0..=n {
+            let a = (i.to_f64() / n.to_f64() + (if side < 0.0 { -1.0 } else { 0.0 })) * std.f64.PI * 0.5
+            let c = if (side < 0.0 && i == 0) || (side > 0.0 && i == n) { 0.0 } else { std.f64.cos(a) }
+            out.push(Rim { r: c * r, y: std.f64.sin(a) * r + side * half, nr: c, ny: std.f64.sin(a) })
+        }
+    }
+    out
+}
+
+/// Normals for a line of points: smooth where it bends gently, split where it has a corner.
+priv fn profile_line(pts: [(f64, f64)]) -> Vec<Rim> {
+    let out: Vec<Rim> = []
+    let n = pts.len()
+    let normal: Vec<(f64, f64)> = []
+    for i in 0..(n - 1) {
+        let dx = pts[i + 1].0 - pts[i].0
+        let dy = pts[i + 1].1 - pts[i].1
+        let l = std.f64.max(std.f64.hypot(dx, dy), 1e-12)
+        normal.push((dy / l, -dx / l))
+    }
+    for i in 0..n {
+        let a = normal[if i == 0 { 0 } else { i - 1 }]
+        let b = normal[std.num.min(i, n - 2)]
+        if a.0 * b.0 + a.1 * b.1 > 0.82 {
+            // Lean toward the longer neighbour, so a flat stays flat right up to its rounded edge.
+            let la = if i == 0 { 0.0 } else { std.f64.hypot(pts[i].0 - pts[i - 1].0, pts[i].1 - pts[i - 1].1) }
+            let lb = if i + 1 == n { 0.0 } else { std.f64.hypot(pts[i + 1].0 - pts[i].0, pts[i + 1].1 - pts[i].1) }
+            let wa = la * la + 1e-18
+            let wb = lb * lb + 1e-18
+            let x = a.0 * wa + b.0 * wb
+            let y = a.1 * wa + b.1 * wb
+            let l = std.f64.hypot(x, y)
+            out.push(Rim { r: pts[i].0, y: pts[i].1, nr: x / l, ny: y / l })
+        } else {
+            out.push(Rim { r: pts[i].0, y: pts[i].1, nr: a.0, ny: a.1 })
+            out.push(Rim { r: pts[i].0, y: pts[i].1, nr: b.0, ny: b.1 })
+        }
+    }
+    out
+}
+
+priv fn mesh_turned(rims: [Rim], sweep: f64) -> Mesh {
+    let m = Mesh.new()
+    let widest = 0.0
+    for q in rims { widest = std.f64.max(widest, q.r) }
+    let turn = sweep * std.f64.PI / 180.0
+    let n = std.num.max((quarter(widest).to_f64() * 6.0 * sweep / 360.0).to_u64(), 12)
+    let along = 0.0
+    for j in 0..rims.len() {
+        let q = rims[j]
+        if j > 0 { along += std.f64.hypot(q.r - rims[j - 1].r, q.y - rims[j - 1].y) }
+        for i in 0..=n {
+            let whole = sweep >= 360.0 && i == n
+            let a = if whole { 0.0 } else { i.to_f64() / n.to_f64() * turn }
+            let s = std.f64.sin(a)
+            let c = std.f64.cos(a)
+            // Flat ends get a straight texture; the side wraps around.
+            let uv = if std.f64.abs(q.ny) > 0.9 { v2(s * q.r, -c * q.r) } else { v2(i.to_f64() / n.to_f64() * turn * widest, along) }
+            let _ = m.put(v3(s * q.r, q.y, c * q.r), v3(s * q.nr, q.ny, c * q.nr), uv)
+        }
+    }
+    m.knit(0, rims.len().to_u32(), n.to_u32() + 1)
+    m
+}
+
+priv fn mesh_ring(r: f64, tube: f64) -> Mesh {
+    let m = Mesh.new()
+    let nu = quarter(r) * 6
+    let nv = quarter(tube) * 4
+    for j in 0..=nv {
+        let b = (j % nv).to_f64() / nv.to_f64() * std.f64.TAU
+        for i in 0..=nu {
+            let a = (i % nu).to_f64() / nu.to_f64() * std.f64.TAU
+            let k = std.f64.cos(b)
+            let _ = m.put(v3(std.f64.sin(a) * (r + k * tube), std.f64.sin(b) * tube, std.f64.cos(a) * (r + k * tube))
+                v3(std.f64.sin(a) * k, std.f64.sin(b), std.f64.cos(a) * k)
+                v2(i.to_f64() / nu.to_f64() * std.f64.TAU * r, j.to_f64() / nv.to_f64() * std.f64.TAU * tube))
+        }
+    }
+    m.knit(0, nv.to_u32() + 1, nu.to_u32() + 1)
+    m
+}
+
+/// One corner of an outline, ready to be pushed inward: where it goes per metre of inset, and the
+/// normals of the walls on either side.
+@derive(Copy)
+priv struct Corner { x: f64, y: f64, ix: f64, iy: f64, room: f64, ax: f64, ay: f64, bx: f64, by: f64 }
+
+priv fn corners(l: [(f64, f64)]) -> Vec<Corner> {
+    let out: Vec<Corner> = []
+    let n = l.len()
+    for i in 0..n {
+        let p = l[(i + n - 1) % n]
+        let q = l[i]
+        let r = l[(i + 1) % n]
+        let la = std.f64.max(std.f64.hypot(q.0 - p.0, q.1 - p.1), 1e-12)
+        let lb = std.f64.max(std.f64.hypot(r.0 - q.0, r.1 - q.1), 1e-12)
+        let a = ((q.1 - p.1) / la, -(q.0 - p.0) / la)
+        let b = ((r.1 - q.1) / lb, -(r.0 - q.0) / lb)
+        let k = std.f64.max(1.0 + a.0 * b.0 + a.1 * b.1, 0.25)
+        let smooth = a.0 * b.0 + a.1 * b.1 > 0.82
+        // Long straights keep their own normal; the curve beside them does the turning.
+        let wa = la * la
+        let wb = lb * lb
+        let mx = a.0 * wa + b.0 * wb
+        let my = a.1 * wa + b.1 * wb
+        let ml = std.f64.hypot(mx, my)
+        out.push(Corner {
+            x: q.0, y: q.1, ix: -(a.0 + b.0) / k, iy: -(a.1 + b.1) / k, room: 1e9
+            ax: if smooth { mx / ml } else { a.0 }, ay: if smooth { my / ml } else { a.1 }
+            bx: if smooth { mx / ml } else { b.0 }, by: if smooth { my / ml } else { b.1 }
+        })
+    }
+    out
+}
+
+/// How far each corner may move in before thin strokes would turn inside out.
+priv fn find_room(mut all: Vec<Vec<Corner>>, want: f64) {
+    if want <= 0.0 { return }
+    for a in 0..all.len() {
+        let n = all[a].len()
+        for i in 0..n {
+            let c = all[a][i]
+            let far = want * 4.0
+            for b in 0..all.len() {
+                let m = all[b].len()
+                for k in 0..m {
+                    if a == b && (k == i || (k + 1) % m == i) { continue }
+                    let p = all[b][k]
+                    let q = all[b][(k + 1) % m]
+                    let ex = q.x - p.x
+                    let ey = q.y - p.y
+                    let det = c.ix * ey - c.iy * ex
+                    if std.f64.abs(det) < 1e-15 { continue }
+                    let t = ((p.x - c.x) * ey - (p.y - c.y) * ex) / det
+                    let u = ((p.x - c.x) * c.iy - (p.y - c.y) * c.ix) / det
+                    if t > 1e-9 && t < far && u >= 0.0 && u <= 1.0 { far = t }
+                }
+            }
+            all[a][i].room = far * 0.46
+        }
+        // Sides that shrink as they move in must not shrink past nothing.
+        for i in 0..n {
+            let c = all[a][i]
+            let d = all[a][(i + 1) % n]
+            let ex = d.x - c.x
+            let ey = d.y - c.y
+            let l = std.f64.max(std.f64.hypot(ex, ey), 1e-12)
+            let close = ((c.ix - d.ix) * ex + (c.iy - d.iy) * ey) / l
+            if close > 1e-9 {
+                let most = l / close * 0.95
+                all[a][i].room = std.f64.min(all[a][i].room, most)
+                all[a][(i + 1) % n].room = std.f64.min(all[a][(i + 1) % n].room, most)
+            }
+        }
+        // Let the limit ease in along the outline instead of jumping.
+        for _ in 0..4u64 {
+            for i in 0..n {
+                let next = all[a][(i + 1) % n]
+                let c = all[a][i]
+                let l = std.f64.hypot(next.x - c.x, next.y - c.y)
+                all[a][(i + 1) % n].room = std.f64.min(next.room, c.room + l * 0.5)
+            }
+            for k in 0..n {
+                let i = n - 1 - k
+                let next = all[a][(i + 1) % n]
+                let c = all[a][i]
+                let l = std.f64.hypot(next.x - c.x, next.y - c.y)
+                all[a][i].room = std.f64.min(c.room, next.room + l * 0.5)
+            }
+        }
+    }
+}
+
+priv fn mesh_slab(outline: Outline, depth: f64, front: f64, back: f64) -> Mesh {
+    let m = Mesh.new()
+    let o = Outline { loops: [] }
+    for l in outline.loops { if l.len() >= 3 { o.loops.push(tidy(l)) } }
+    let owner = sort_loops(mut o)
+    let all: Vec<Vec<Corner>> = []
+    for l in o.loops { all.push(corners(l)) }
+    find_room(mut all, std.f64.max(front, back))
+
+    // Rings from the front face, over the rounded edge, down the wall, and round to the back.
+    let rings: Vec<(f64, f64, f64, f64)> = [] // inset, z, how much the normal faces out, and along z
+    let half = depth * 0.5
+    let steps = if front > 0.0 { std.num.clamp(quarter(front) / 2, 3, 12) } else { 0 }
+    for i in 0..=steps {
+        let a = if steps == 0 { 0.0 } else { i.to_f64() / steps.to_f64() * std.f64.PI * 0.5 }
+        rings.push((front * (1.0 - std.f64.sin(a)), half - front * (1.0 - std.f64.cos(a)), std.f64.sin(a), std.f64.cos(a)))
+    }
+    if front <= 0.0 { rings.clear(); rings.push((0.0, half, 1.0, 0.0)) }
+    let under = if back > 0.0 { std.num.clamp(quarter(back) / 2, 3, 12) } else { 0 }
+    for i in 0..=under {
+        let a = if under == 0 { 0.0 } else { i.to_f64() / under.to_f64() * std.f64.PI * 0.5 }
+        rings.push((back * (1.0 - std.f64.cos(a)), back * (1.0 - std.f64.sin(a)) - half, std.f64.cos(a), -std.f64.sin(a)))
+    }
+
+    for loop_ in all {
+        let n = loop_.len()
+        let around_ = 0.0
+        for i in 0..n {
+            let c = loop_[i]
+            let d = loop_[(i + 1) % n]
+            let l = std.f64.hypot(d.x - c.x, d.y - c.y)
+            let first = m.verts.len().to_u32()
+            let down = 0.0
+            for j in 0..rings.len() {
+                let g = rings[j]
+                if j > 0 { down += std.f64.hypot(g.0 - rings[j - 1].0, g.1 - rings[j - 1].1) }
+                let ic = std.f64.min(g.0, c.room)
+                let id = std.f64.min(g.0, d.room)
+                let _ = m.put(v3(c.x + c.ix * ic, c.y + c.iy * ic, g.1), v3(c.bx * g.2, c.by * g.2, g.3), v2(around_, -down))
+                let _ = m.put(v3(d.x + d.ix * id, d.y + d.iy * id, g.1), v3(d.ax * g.2, d.ay * g.2, g.3), v2(around_ + l, -down))
+            }
+            for j in 0..(rings.len().to_u32() - 1) {
+                let a = first + j * 2
+                m.quad(a + 2, a + 3, a + 1, a)
+            }
+            around_ += l
+        }
+    }
+    cap(mut m, all, owner, front, half, 1.0)
+    cap(mut m, all, owner, back, -half, -1.0)
+    m
+}
+
+/// Fills one flat face of a slab.
+priv fn cap(mut m: Mesh, all: [Vec<Corner>], owner: [u64], inset: f64, z: f64, side: f64) {
+    let pts: Vec<(f64, f64)> = []
+    let ends: Vec<u64> = []
+    for l in all {
+        for c in l {
+            let k = std.f64.min(inset, c.room)
+            pts.push((c.x + c.ix * k, c.y + c.iy * k))
+        }
+        ends.push(pts.len())
+    }
+    let first = m.verts.len().to_u32()
+    for p in pts { let _ = m.put(v3(p.0, p.1, z), v3(0.0, 0.0, side), v2(p.0 * side, p.1)) }
+    let t = fill_loops(pts, ends, owner)
+    for i in 0..(t.len() / 3) {
+        if side > 0.0 { m.tri(first + t[i * 3], first + t[i * 3 + 1], first + t[i * 3 + 2]) }
+        else { m.tri(first + t[i * 3], first + t[i * 3 + 2], first + t[i * 3 + 1]) }
+    }
+}
+
+priv fn mesh_panel(outline: Outline) -> Mesh {
+    let m = Mesh.new()
+    let o = outline.clone()
+    let owner = sort_loops(mut o)
+    let b = o.bounds()
+    let pts: Vec<(f64, f64)> = []
+    let ends: Vec<u64> = []
+    for l in o.loops {
+        for p in l {
+            pts.push(p)
+            let _ = m.put(v3(p.0, p.1, 0.0), v3(0.0, 0.0, 1.0), v2((p.0 - b.0) / (b.2 - b.0), (b.3 - p.1) / (b.3 - b.1)))
+        }
+        ends.push(pts.len())
+    }
+    m.tris = fill_loops(pts, ends, owner)
+    m
+}
+
+/// A smooth curve through the points (centripetal enough for cables: Catmull-Rom).
+priv fn curve(path: [(f64, f64, f64)], per: u64) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    let n = path.len()
+    for i in 0..(n - 1) {
+        let p0 = path[if i == 0 { 0 } else { i - 1 }]
+        let p1 = path[i]
+        let p2 = path[i + 1]
+        let p3 = path[std.num.min(i + 2, n - 1)]
+        for k in 0..per {
+            let t = k.to_f64() / per.to_f64()
+            let a = spline(t)
+            out.push(v3(p0.0 * a.0 + p1.0 * a.1 + p2.0 * a.2 + p3.0 * a.3
+                p0.1 * a.0 + p1.1 * a.1 + p2.1 * a.2 + p3.1 * a.3
+                p0.2 * a.0 + p1.2 * a.1 + p2.2 * a.2 + p3.2 * a.3))
+        }
+    }
+    let e = path[n - 1]
+    out.push(v3(e.0, e.1, e.2))
+    out
+}
+priv fn spline(t: f64) -> (f64, f64, f64, f64) {
+    let q = t * t
+    let c = q * t
+    (0.5 * (2.0 * q - c - t), 0.5 * (3.0 * c - 5.0 * q + 2.0), 0.5 * (4.0 * q - 3.0 * c + t), 0.5 * (c - q))
+}
+
+priv fn mesh_tube(path: [(f64, f64, f64)], r: f64) -> Mesh {
+    let m = Mesh.new()
+    if path.len() < 2 { return m }
+    let line = curve(path, 16)
+    let n = quarter(r) * 4
+    let dir = line[1].sub(line[0]).normalize_or_zero()
+    let side = (if std.f32.abs(dir.y) < 0.9 { math.Vec3.Y } else { math.Vec3.X }).cross(dir).normalize_or_zero()
+    let along = 0.0
+    let caps = quarter(r)
+    // Each ring: centre, radius share, and lean of the normal along the curve.
+    let last = line.len() - 1
+    for i in 0..=last {
+        let next = (if i == last { line[last].sub(line[last - 1]) } else if i == 0 { line[1].sub(line[0]) } else { line[i + 1].sub(line[i - 1]) }).normalize_or_zero()
+        // Carry the frame along without twisting it.
+        side = side.sub(next.scale(side.dot(next))).normalize_or_zero()
+        let up = next.cross(side)
+        if i > 0 { along += line[i].distance(line[i - 1]).to_f64() }
+        if i == 0 { for k in 0..caps { tube_ring(mut m, line[0], next, side, up, r, n, (k.to_f64() / caps.to_f64() - 1.0) * std.f64.PI * 0.5, along) } }
+        tube_ring(mut m, line[i], next, side, up, r, n, 0.0, along)
+        if i == last { for k in 1..=caps { tube_ring(mut m, line[i], next, side, up, r, n, k.to_f64() / caps.to_f64() * std.f64.PI * 0.5, along) } }
+    }
+    m.knit(0, (line.len() + 2 * caps).to_u32(), n.to_u32() + 1)
+    m
+}
+priv fn tube_ring(mut m: Mesh, at: math.Vec3, dir: math.Vec3, side: math.Vec3, up: math.Vec3, r: f64, n: u64, lean: f64, along: f64) {
+    let c = if std.f64.abs(lean) > 1.5707 { 0.0 } else { std.f64.cos(lean) }
+    for i in 0..=n {
+        let a = (i % n).to_f64() / n.to_f64() * std.f64.TAU
+        let flat = side.scale((std.f64.cos(a) * c).to_f32()).add(up.scale((std.f64.sin(a) * c).to_f32()))
+        let normal = flat.add(dir.scale(std.f64.sin(lean).to_f32()))
+        let _ = m.put(at.add(normal.scale(r.to_f32())), normal, v2(i.to_f64() / n.to_f64() * std.f64.TAU * r, along + std.f64.sin(lean) * r))
+    }
+}
+
+priv fn mesh_sweep(width: f64, depth: f64, height: f64, r: f64) -> Mesh {
+    let m = Mesh.new()
+    let line: Vec<(f64, f64, f64, f64)> = [(depth, 0.0, 1.0, 0.0)] // z, y, normal y, normal z
+    for i in 0..=48u64 {
+        let a = i.to_f64() / 48.0 * std.f64.PI * 0.5
+        line.push((-std.f64.sin(a) * r, r - std.f64.cos(a) * r, std.f64.cos(a), std.f64.sin(a)))
+    }
+    line.push((-r, height, 0.0, 1.0))
+    let along = 0.0
+    for j in 0..line.len() {
+        let q = line[j]
+        if j > 0 { along += std.f64.hypot(q.0 - line[j - 1].0, q.1 - line[j - 1].1) }
+        for s in [-0.5f64, 0.5] { let _ = m.put(v3(s * width, q.1, q.0), v3(0.0, q.2, q.3), v2(s * width, along)) }
+    }
+    m.knit(0, line.len().to_u32(), 2)
+    m
+}
+
+/// Rings of a rounded rectangle, from the foot of the wall up over the edge and in to the middle.
+priv fn mesh_cap(w: f64, d: f64, h: f64, dish: f64) -> Mesh {
+    let m = Mesh.new()
+    let taper = std.f64.min(0.0029, w * 0.17)
+    let edge = std.f64.min(0.0011, h * 0.3)
+    let per: u64 = 24 // points on each side, half of them around a corner
+    let rows: Vec<(f64, f64, f64)> = [] // inset, height, share of the way to the middle
+    for i in 0..=8u64 {
+        let k = i.to_f64() / 8.0
+        rows.push((taper * std.f64.pow(k, 1.25), (h - edge) * k, 0.0))
+    }
+    for i in 1..=8u64 {
+        let a = i.to_f64() / 8.0 * std.f64.PI * 0.5
+        rows.push((taper + edge * (1.0 - std.f64.cos(a)), h - edge + edge * std.f64.sin(a), 0.0))
+    }
+    for i in 1..=12u64 { rows.push((taper + edge, h, i.to_f64() / 12.0)) }
+    let lean = taper * 0.3 // the top sits a little back from the middle
+    for q in rows {
+        let hw = w * 0.5 - q.0
+        let hd = d * 0.5 - q.0
+        let r = 0.0010 + 0.0016 * std.f64.clamp(q.0 / taper, 0.0, 1.0)
+        for i in 0..=(per * 4) {
+            let j = i % (per * 4)
+            let side = j / per
+            let k = (j % per).to_f64() / per.to_f64()
+            // Corner first, then the straight to the next corner; counter-clockwise from above.
+            let a = if k < 0.5 { k * 2.0 * std.f64.PI * 0.5 } else { std.f64.PI * 0.5 }
+            let straight = if k < 0.5 { 0.0 } else { k * 2.0 - 1.0 }
+            let turn = side.to_f64() * std.f64.PI * 0.5
+            let across = if side % 2 == 0 { hw } else { hd }
+            let deep = if side % 2 == 0 { hd } else { hw }
+            let lx = across - r + r * std.f64.cos(a) - straight * 2.0 * (across - r)
+            let ly = deep - r + r * std.f64.sin(a)
+            let x = lx * std.f64.cos(turn) - ly * std.f64.sin(turn)
+            let y = lx * std.f64.sin(turn) + ly * std.f64.cos(turn)
+            let px = x * (1.0 - q.2)
+            let pz = -y * (1.0 - q.2) - lean * std.f64.clamp(q.1 / h, 0.0, 1.0)
+            let bend = px / (w * 0.5 - taper)
+            let up = q.1 - dish * std.f64.max(1.0 - bend * bend, 0.0) * std.f64.pow(q.1 / h, 6.0)
+            let _ = m.put(v3(px, up, pz), v3(0.0, 1.0, 0.0), v2(px, -pz - lean))
+        }
+    }
+    m.knit(0, rows.len().to_u32(), per.to_u32() * 4 + 1)
+    m.smooth(50.0)
+}
+
+fn Mesh.join(mut m: Mesh, o: Mesh, z: f64) {
+    let first = m.verts.len().to_u32()
+    for v in o.verts { m.verts.push(Vertex { p: v.p.add(v3(0.0, 0.0, z)), n: v.n, uv: v.uv }) }
+    for t in o.tris { m.tris.push(first + t) }
+}
+
+priv fn mesh_board(w: f64, h: f64, t: f64) -> Mesh {
+    let m = Mesh.new()
+    let skin = 0.0004
+    let sheet = mesh_slab(plate(w, h, 0.0006), skin, 0.00012, 0.00012)
+    m.join(sheet, (t - skin) * 0.5)
+    m.join(sheet, (skin - t) * 0.5)
+    // The wave is a sheet too: both of its faces show at the cut.
+    let waves = std.f64.max(std.f64.round(w / 0.0066), 1.0)
+    let n = (waves * 16.0).to_u64()
+    let tall = h * 0.5 - 0.0003
+    for side in [1.0f64, -1.0] {
+        let first = m.verts.len().to_u32()
+        for i in 0..=n {
+            let k = i.to_f64() / n.to_f64()
+            let a = k * waves * std.f64.TAU
+            let x = (k - 0.5) * (w - 0.0008)
+            let amp = (t - 2.0 * skin) * 0.5 - 0.00012
+            let slope = std.f64.cos(a) * amp * waves * std.f64.TAU / w
+            let l = std.f64.hypot(1.0, slope)
+            let nx = -slope / l
+            let nz = 1.0 / l
+            let z = std.f64.sin(a) * amp
+            for y in [-tall, tall] { let _ = m.put(v3(x + nx * side * 0.0001, y, z + nz * side * 0.0001), v3(nx * side, 0.0, nz * side), v2(x, y)) }
+        }
+        for i in 0..n.to_u32() {
+            let a = first + i * 2
+            if side > 0.0 { m.quad(a, a + 2, a + 3, a + 1) } else { m.quad(a, a + 1, a + 3, a + 2) }
+        }
+        // The cut edges of the wave, half from each face.
+        for top in [0u32, 1u32] {
+            let f = m.verts.len().to_u32()
+            for i in 0..=n {
+                let q = m.verts[(first + i.to_u32() * 2 + top).to_u64()]
+                let up = if top == 1 { 1.0 } else { -1.0 }
+                let mid = q.p.sub(q.n.scale(0.0001f32))
+                let _ = m.put(q.p, v3(0.0, up, 0.0), q.uv)
+                let _ = m.put(mid, v3(0.0, up, 0.0), q.uv)
+            }
+            for i in 0..n.to_u32() {
+                let a = f + i * 2
+                if (side > 0.0) == (top == 1) { m.quad(a, a + 2, a + 3, a + 1) } else { m.quad(a, a + 1, a + 3, a + 2) }
+            }
+        }
+    }
+    m
+}
+
+// --- editing meshes -------------------------------------------------------------------------
+
+/// Moves every vertex along its normal by `f(position, uv)` metres, then finds new normals.
+pub fn Mesh.displace(move m: Mesh, f: (math.Vec3, math.Vec2) -> f64) -> Mesh {
+    for v in mut m.verts { v.p = v.p.add(v.n.scale(f(v.p, v.uv).to_f32())) }
+    m.smooth(180.0)
+}
+
+/// New normals: faces that meet at less than `degrees` blend into one surface.
+pub fn Mesh.smooth(move m: Mesh, degrees: f64) -> Mesh {
+    let limit = std.f64.cos(degrees * std.f64.PI / 180.0).to_f32()
+    let faces: Vec<math.Vec3> = []
+    let around_: Map<(u32, u32, u32), Vec<u64>> = Map.new()
+    let n = m.tris.len() / 3
+    for t in 0..n {
+        let a = m.verts[m.tris[t * 3].to_u64()].p
+        let b = m.verts[m.tris[t * 3 + 1].to_u64()].p
+        let c = m.verts[m.tris[t * 3 + 2].to_u64()].p
+        faces.push(b.sub(a).cross(c.sub(a)))
+        for p in [a, b, c] {
+            let k = (p.x.to_bits(), p.y.to_bits(), p.z.to_bits())
+            let list = around_.remove(k) ?? []
+            list.push(t)
+            around_.insert(k, move list)
+        }
+    }
+    let out = Mesh.new()
+    for t in 0..n {
+        let mine = faces[t].normalize_or_zero()
+        for c in 0..3u64 {
+            let v = m.verts[m.tris[t * 3 + c].to_u64()]
+            let sum = math.Vec3.ZERO
+            if around_.get_view((v.p.x.to_bits(), v.p.y.to_bits(), v.p.z.to_bits())) is .Some(list) {
+                for o in list.view_of() { if faces[o].normalize_or_zero().dot(mine) >= limit { sum = sum.add(faces[o]) } }
+            }
+            let i = out.put(v.p, sum.normalize_or_zero(), v.uv)
+            out.tris.push(i)
+        }
+    }
+    out
+}
+
+/// Splits every triangle in four and rounds the result (Loop subdivision). Edges with one face stay put.
+pub fn Mesh.subdivide(m: Mesh) -> Mesh {
+    // Work on shared positions, so seams in normals and texture don't tear.
+    let ids: Map<(u32, u32, u32), u64> = Map.new()
+    let pos: Vec<math.Vec3> = []
+    let id: Vec<u64> = []
+    for v in m.verts {
+        let k = (v.p.x.to_bits(), v.p.y.to_bits(), v.p.z.to_bits())
+        let i = ids.lookup(k) ?? pos.len()
+        if i == pos.len() { pos.push(v.p); ids.insert(k, i) }
+        id.push(i)
+    }
+    let edges: Map<(u64, u64), (math.Vec3, u64)> = Map.new() // sum of the far corners, faces
+    let n = m.tris.len() / 3
+    for t in 0..n {
+        for c in 0..3u64 {
+            let a = id[m.tris[t * 3 + c].to_u64()]
+            let b = id[m.tris[t * 3 + (c + 1) % 3].to_u64()]
+            let o = pos[id[m.tris[t * 3 + (c + 2) % 3].to_u64()]]
+            let k = if a < b { (a, b) } else { (b, a) }
+            let e = edges.lookup(k) ?? (math.Vec3.ZERO, 0)
+            edges.insert(k, (e.0.add(o), e.1 + 1))
+        }
+    }
+    let ring = Vec.filled<(math.Vec3, u64, math.Vec3, u64)>(pos.len(), (math.Vec3.ZERO, 0, math.Vec3.ZERO, 0))
+    for e in edges.entries() {
+        let a = e.0.0
+        let b = e.0.1
+        let open = e.1.1 == 1
+        for s in [(a, b), (b, a)] {
+            let r = ring[s.0]
+            ring[s.0] = (r.0.add(pos[s.1]), r.1 + 1, if open { r.2.add(pos[s.1]) } else { r.2 }, if open { r.3 + 1 } else { r.3 })
+        }
+    }
+    let moved: Vec<math.Vec3> = []
+    for i in 0..pos.len() {
+        let r = ring[i]
+        if r.3 >= 2 { moved.push(pos[i].scale(0.75).add(r.2.scale(0.125))); continue }
+        if r.1 == 0 { moved.push(pos[i]); continue }
+        let k = r.1.to_f64()
+        let c = 0.375 + 0.25 * std.f64.cos(std.f64.TAU / k)
+        let b = (0.625 - c * c) / k
+        moved.push(pos[i].scale((1.0 - k * b).to_f32()).add(r.0.scale(b.to_f32())))
+    }
+    let out = Mesh.new()
+    for t in 0..n {
+        let corner: [Vertex; 3] = [m.verts[m.tris[t * 3].to_u64()], m.verts[m.tris[t * 3 + 1].to_u64()], m.verts[m.tris[t * 3 + 2].to_u64()]]
+        let i: [u64; 3] = [id[m.tris[t * 3].to_u64()], id[m.tris[t * 3 + 1].to_u64()], id[m.tris[t * 3 + 2].to_u64()]]
+        let v: [u32; 6] = [0, 0, 0, 0, 0, 0]
+        for c in 0..3u64 {
+            v[c] = out.put(moved[i[c]], corner[c].n, corner[c].uv)
+            let d = (c + 1) % 3
+            let k = if i[c] < i[d] { (i[c], i[d]) } else { (i[d], i[c]) }
+            let e = edges.lookup(k) ?? (math.Vec3.ZERO, 1)
+            let mid = pos[i[c]].add(pos[i[d]])
+            let p = if e.1 == 2 { mid.scale(0.375).add(e.0.scale(0.125)) } else { mid.scale(0.5) }
+            v[c + 3] = out.put(p, corner[c].n, corner[c].uv.lerp(corner[d].uv, 0.5))
+        }
+        out.tri(v[0], v[3], v[5])
+        out.tri(v[3], v[1], v[4])
+        out.tri(v[5], v[4], v[2])
+        out.tri(v[3], v[4], v[5])
+    }
+    out.smooth(180.0)
+}

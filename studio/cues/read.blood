@@ -1,0 +1,133 @@
+/// Reading `cues.json`: every getter names the JSON path it refused and what to write there.
+/// Like the TypeScript, `null` counts as left out.
+namespace cues
+
+priv fn at_key(path: str, key: str) -> str { if path == "" { key.clone() } else { "$path.$key" } }
+
+priv fn kind_name(v: std.json.Value) -> str {
+    match v {
+        .Null => "null",
+        .Bool { value } => if value { "true" } else { "false" },
+        .Number { value } => "the number ${value.text}",
+        .Str { value } => "the text \"$value\"",
+        .List { .. } => "a list",
+        .Object { .. } => "an object",
+    }
+}
+
+/// `obj[key]`, unless it is missing or `null`.
+priv fn field(obj: std.json.Value, key: str) -> Option<view std.json.Value> {
+    if obj.get_view(key) is .Some(v) { if !v.is_null() { return .Some(v) } }
+    .None
+}
+
+/// A copy of `obj[key]`, or `.Null`.
+priv fn carried(obj: std.json.Value, key: str) -> std.json.Value {
+    if field(obj, key) is .Some(v) { v.to_owned() } else { .Null }
+}
+
+priv fn num(obj: std.json.Value, key: str, path: str) -> Option<f64> fails { Error } {
+    let .Some(v) = field(obj, key) else { return .None }
+    if v.as_f64() is .Some(n) { return .Some(n) }
+    fail Error { at: at_key(path, key), message: "write a number, not ${kind_name(v)}" }
+}
+
+priv fn text(obj: std.json.Value, key: str, path: str) -> Option<str> fails { Error } {
+    let .Some(v) = field(obj, key) else { return .None }
+    if v.as_str() is .Some(s) { return .Some(s) }
+    fail Error { at: at_key(path, key), message: "write text in quotes, not ${kind_name(v)}" }
+}
+
+priv fn flag(obj: std.json.Value, key: str, path: str) -> Option<bool> fails { Error } {
+    let .Some(v) = field(obj, key) else { return .None }
+    if v.as_bool() is .Some(b) { return .Some(b) }
+    fail Error { at: at_key(path, key), message: "write true or false, not ${kind_name(v)}" }
+}
+
+/// An object, or `.Null` when left out.
+priv fn object(obj: std.json.Value, key: str, path: str) -> std.json.Value fails { Error } {
+    let v = carried(obj, key)
+    if v.is_null() || v.is_object() { return v }
+    fail Error { at: at_key(path, key), message: "write an object { ... }, not ${kind_name(v)}" }
+}
+
+/// A list, empty when left out.
+priv fn list(obj: std.json.Value, key: str, path: str) -> Vec<std.json.Value> fails { Error } {
+    let .Some(v) = field(obj, key) else { return [] }
+    if !v.is_array() { fail Error { at: at_key(path, key), message: "write a list [ ... ], not ${kind_name(v)}" } }
+    let out: Vec<std.json.Value> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
+    out
+}
+
+priv fn numbers(obj: std.json.Value, key: str, path: str) -> Vec<f64> fails { Error } {
+    let out: Vec<f64> = []
+    let items = list(obj, key, path)?
+    for i in 0..items.len() {
+        let .Some(n) = items[i].as_f64() else {
+            fail Error { at: "${at_key(path, key)}[$i]", message: "write a number, not ${kind_name(items[i])}" }
+        }
+        out.push(n)
+    }
+    out
+}
+
+priv fn texts(obj: std.json.Value, key: str, path: str) -> Vec<str> fails { Error } {
+    let out: Vec<str> = []
+    let items = list(obj, key, path)?
+    for i in 0..items.len() {
+        let .Some(s) = items[i].as_str() else {
+            fail Error { at: "${at_key(path, key)}[$i]", message: "write text in quotes, not ${kind_name(items[i])}" }
+        }
+        out.push(s)
+    }
+    out
+}
+
+/// One of `allowed`.
+priv fn choice(obj: std.json.Value, key: str, path: str, allowed: Vec<str>) -> Option<str> fails { Error } {
+    let .Some(s) = text(obj, key, path)? else { return .None }
+    if allowed.contains(s) { return .Some(s) }
+    let names = ""
+    for i in 0..allowed.len() { names.push(if i == 0 { "\"${allowed[i]}\"" } else { ", \"${allowed[i]}\"" }) }
+    fail Error { at: at_key(path, key), message: "\"$s\" is not one of $names" }
+}
+
+/// JavaScript's truthiness, for switches the TypeScript tests with `if (x)`.
+priv fn truthy(obj: std.json.Value, key: str) -> bool {
+    let .Some(v) = field(obj, key) else { return false }
+    match v {
+        .Null => false,
+        .Bool { value } => value,
+        .Number { .. } => (v.as_f64() ?? 1.0) != 0.0,
+        .Str { value } => value.len() > 0,
+        .List { .. } | .Object { .. } => true,
+    }
+}
+
+/// `{ ...obj, [key]: value }`.
+priv fn with_key(move obj: std.json.Value, key: str, move value: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = move obj else { return .Null }
+    for i in 0..keys.len() {
+        if keys[i] == key { values[i] = value.clone(); return .Object { keys: move keys, values: move values } }
+    }
+    keys.push(key.clone())
+    values.push(move value)
+    .Object { keys: move keys, values: move values }
+}
+
+/// The document as a value. A syntax error names its line and column.
+priv fn parse(source: str, name: str) -> std.json.Value fails { Error } {
+    let v = std.json.Value.parse(source) catch {
+        std.json.Bad { at, expected, .. } => {
+            let line: u64 = 1
+            let column: u64 = 1
+            for i in 0..std.num.min(at, source.len()) {
+                if source.byte(i) == '\n' { line += 1; column = 1 } else { column += 1 }
+            }
+            fail Error { at: "$name:$line:$column", message: "not valid JSON here; expected $expected" }
+        }
+    }
+    if !v.is_object() { fail Error { at: name.clone(), message: "write one object { ... }, not ${kind_name(v)}" } }
+    v
+}

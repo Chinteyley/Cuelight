@@ -1,0 +1,246 @@
+/// Whether each placed sound can be heard over the music without sitting on top of it. Signal levels
+/// stand in for hearing: a sound under the music in every band is masked, and one louder than the
+/// music as a whole sits on top of it.
+namespace studio.qa
+
+pub const PLACED_RATE: u64 = 44100
+
+/// One stretch of a file as the film plays it.
+pub struct Placement {
+    /// Film seconds.
+    pub from: f64
+    pub to: f64
+    /// Seconds into the file.
+    pub offset: f64
+    pub gain_db: f64
+    pub fade_in: f64
+    pub fade_out: f64
+    /// `linear`, `s_curve`, `exponential` or `equal_power`.
+    pub curve: str
+}
+
+pub struct Bed { pub samples: Vec<f32>, pub placed: Vec<Placement> }
+
+pub struct Sound {
+    pub path: str
+    pub samples: Vec<f32>
+    pub at: Placement
+    /// Speech: the music ducks under it and it is judged only on being heard.
+    pub voice: bool
+    /// The film's sound signature may sit up to 6 dB over the music.
+    pub signature: bool
+    /// Leads its move on purpose (a whoosh, a riser), so its attack is never late.
+    pub lead: bool
+}
+
+pub struct Score {
+    pub music: Bed
+    /// Soundscape beds, heard with the music and not judged.
+    pub beds: Vec<Bed>
+    /// Decibels the music drops under speech.
+    pub duck: f64
+    pub fps: f64
+}
+
+pub struct Heard { pub passed: bool, pub lines: Vec<str> }
+
+priv const BANDS: u64 = 27
+priv const SPECTRUM: u64 = 16384
+
+priv fn centre(i: u64) -> f64 { 1000.0 * std.f64.pow(2.0, (i.to_f64() - 14.0) / 3.0) }
+/// The bands a phone speaker plays.
+priv fn on_phone(i: u64) -> bool { centre(i) >= 198.0 && centre(i) <= 8000.0 }
+/// A sound's body must win below 5 kHz: a score leaves the bands above nearly empty, so one that
+/// wins only there is still masked by ear.
+priv fn in_presence(i: u64) -> bool { centre(i) >= 198.0 && centre(i) <= 5100.0 }
+
+priv fn power_db(p: f64) -> f64 { 10.0 * std.f64.log10(p + 1e-12) }
+priv fn gained(gain: f64) -> f64 { std.f64.pow(10.0, gain / 20.0) }
+
+priv fn powers(x: [f64], n: u64, hann: bool) -> Vec<f64> {
+    let re = Vec.filled<f64>(n, 0.0)
+    for i in 0..std.num.min(n, x.len()) {
+        let w = if hann && x.len() > 1 { 0.5 - 0.5 * std.f64.cos(2.0 * std.f64.PI * i.to_f64() / (x.len() - 1).to_f64()) } else { 1.0 }
+        re[i] = x[i] * w
+    }
+    let im = Vec.filled<f64>(n, 0.0)
+    let a = Vec.filled<f64>(n, 0.0)
+    let b = Vec.filled<f64>(n, 0.0)
+    Fft.new(n).run(mut re, mut im, mut a, mut b)
+    [re[i] * re[i] + im[i] * im[i] for i in 0..n / 2 + 1]
+}
+
+/// Decibels in each third-octave band, 40 Hz to 16 kHz.
+priv fn third_octaves(x: [f64]) -> Vec<f64> {
+    let p = powers(x, SPECTRUM, true)
+    let half = std.f64.pow(2.0, 1.0 / 6.0)
+    let out: Vec<f64> = []
+    for b in 0..BANDS {
+        let sum = 0.0
+        for i in 0..p.len() {
+            let f = i.to_f64() * PLACED_RATE.to_f64() / SPECTRUM.to_f64()
+            if f >= centre(b) / half && f < centre(b) * half { sum += p[i] }
+        }
+        out.push(power_db(sum))
+    }
+    out
+}
+
+/// The loudest stretch, as long as the span that holds 90% of the energy (20 to 200 ms).
+priv fn body(x: [f64]) -> (u64, u64) requires x.len() > 0 {
+    let energy = Vec.with_capacity<f64>(x.len() + 1)
+    energy.push(0.0)
+    let sum = 0.0
+    for v in x { sum += v * v; energy.push(sum) }
+    let lo: u64 = 0
+    while lo < x.len() && energy[lo + 1] < 0.05 * sum { lo += 1 }
+    let hi = lo
+    while hi < x.len() && energy[hi + 1] < 0.95 * sum { hi += 1 }
+    let rate = PLACED_RATE.to_f64()
+    let n = std.num.min(std.f64.clamp((hi - lo).to_f64(), 0.02 * rate, 0.2 * rate).to_u64(), x.len())
+    let at: u64 = 0
+    let best = -1.0
+    for i in 0..x.len() - n + 1 { let e = energy[i + n] - energy[i]; if e > best { best = e; at = i } }
+    (at, n)
+}
+
+/// Seconds to the first 5 ms window within 20 dB of the loudest one.
+priv fn attack_of(x: [f64]) -> f64 {
+    let win = PLACED_RATE / 200
+    let level: Vec<f64> = []
+    for w in 0..x.len() / win {
+        let s = 0.0
+        for v in x[w * win..(w + 1) * win] { s += v * v }
+        level.push(power_db(s / win.to_f64()))
+    }
+    let top = -1000.0
+    for l in level { top = std.f64.max(top, l) }
+    for i in 0..level.len() { if level[i] >= top - 20.0 { return (i * win).to_f64() / PLACED_RATE.to_f64() } }
+    0.0
+}
+
+/// Gain at `t` of the way through a fade.
+priv fn faded(kind: str, t: f64) -> f64 {
+    let u = std.f64.clamp(t, 0.0, 1.0)
+    match kind {
+        "linear" => u,
+        "s_curve" => (1.0 - std.f64.cos(u * std.f64.PI)) / 2.0,
+        "exponential" => if u > 0.0 { std.f64.pow(10.0, -60.0 * (1.0 - u) / 20.0) } else { 0.0 },
+        _ => std.f64.sin(u * std.f64.PI / 2.0),
+    }
+}
+
+/// Adds what the film plays of a bed from second `from`: every placement sounding there, with its fades.
+priv fn play(mut out: Vec<f64>, bed: Bed, from: f64, gain: f64) {
+    let rate = PLACED_RATE.to_f64()
+    for p in bed.placed {
+        let g = gained(p.gain_db) * gain
+        for i in 0..out.len() {
+            let t = from + i.to_f64() / rate
+            if t < p.from || t >= p.to { continue }
+            let at = std.f64.max(0.0, (t - p.from + p.offset) * rate).to_u64()
+            if at >= bed.samples.len() { continue }
+            let v = bed.samples[at].to_f64() * g
+            if p.fade_in > 0.0 { v *= faded(p.curve, (t - p.from) / p.fade_in) }
+            if p.fade_out > 0.0 { v *= faded(p.curve, (p.to - t) / p.fade_out) }
+            out[i] += v
+        }
+    }
+}
+
+priv fn energy_of(x: [f64]) -> f64 { let s = 0.0; for v in x { s += v * v }; s }
+
+/// How far a sound rises over what plays under it, in its best phone band and 20 ms window of the
+/// 80 ms from its attack, and that band's centre.
+priv fn landing(x: [f64], under: [f64]) -> (f64, f64) requires x.len() == under.len() {
+    let win = PLACED_RATE / 50
+    let best = (-1000.0, 0.0)
+    for w in 0..4 {
+        let a = third_octaves(x[w * win..(w + 1) * win])
+        let b = third_octaves(under[w * win..(w + 1) * win])
+        for i in 0..BANDS { if on_phone(i) && a[i] - b[i] > best.0 { best = (a[i] - b[i], centre(i)) } }
+    }
+    best
+}
+
+priv fn judge(s: Sound, score: Score, mut out: Heard) {
+    let rate = PLACED_RATE.to_f64()
+    let from = (s.at.offset * rate).to_u64()
+    let whole = s.at.to == std.f64.INFINITY
+    let to = if whole { s.samples.len() } else { std.num.min(s.samples.len(), ((s.at.offset + s.at.to - s.at.from) * rate).to_u64()) }
+    let when = "${s.path} at ${fix(s.at.from, 2)} s"
+    if from >= to {
+        out.passed = false
+        out.lines.push("empty  $when: the placement plays nothing (offset ${s.at.offset} s past the file's end)")
+        return
+    }
+    let x: Vec<f64> = []
+    for i in 0..to - from {
+        let v = s.samples[from + i].to_f64() * gained(s.at.gain_db)
+        let t = i.to_f64() / rate
+        if s.at.fade_in > 0.0 { v *= faded(s.at.curve, t / s.at.fade_in) }
+        if s.at.fade_out > 0.0 && !whole { v *= faded(s.at.curve, (s.at.to - s.at.from - t) / s.at.fade_out) }
+        x.push(v)
+    }
+    let duck = gained(if s.voice { score.duck } else { 0.0 })
+    let b = body(x)
+    let heard = x[b.0..b.0 + b.1]
+    let under = Vec.filled<f64>(b.1, 0.0)
+    play(mut under, score.music, s.at.from + b.0.to_f64() / rate, duck)
+    let silent = power_db(energy_of(under) / b.1.to_f64()) < -60.0
+    for bed in score.beds { play(mut under, bed, s.at.from + b.0.to_f64() / rate, 1.0) }
+    let mine = third_octaves(heard)
+    let theirs = third_octaves(under)
+    let best: u64 = 0
+    let margin = -1000.0
+    let above: u64 = 0
+    let bands: u64 = 0
+    for i in 0..BANDS {
+        if !in_presence(i) { continue }
+        bands += 1
+        let m = mine[i] - theirs[i]
+        if m > 0.0 { above += 1 }
+        if m > margin { margin = m; best = i }
+    }
+    let overall = power_db(energy_of(heard)) - power_db(energy_of(under))
+    // Energy above 8 kHz against the music's whole level: hiss, however the phone bands compare.
+    let p = powers(heard, heard.len(), false)
+    let high = 0.0
+    let all = 0.0
+    for i in 0..p.len() { all += p[i]; if i.to_f64() * rate / heard.len().to_f64() > 8000.0 { high += p[i] } }
+    let hiss = overall + power_db(high / (all + 1e-12))
+    let verdict = if margin <= 0.0 || power_db(energy_of(heard) / b.1.to_f64()) < -45.0 { "buried" }
+        else if silent { "alone" }
+        else if s.voice { "clear" }
+        else if hiss > -8.0 { "harsh" }
+        else if overall > 0.0 && s.signature && overall <= 6.0 { "front" }
+        else if overall > 0.0 { "over" }
+        else { "clear" }
+    let lag = attack_of(x)
+    let onset = ""
+    // It must be heard where it lands too. A lead and a fade-in arrive on purpose.
+    if (verdict == "clear" || verdict == "front" || verdict == "over") && s.at.fade_in == 0.0 && !s.lead {
+        let n = 4 * (PLACED_RATE / 50)
+        let start = (lag * rate).to_u64()
+        let hit = Vec.filled<f64>(n, 0.0)
+        for i in 0..n { if start + i < x.len() { hit[i] = x[start + i] } }
+        let below = Vec.filled<f64>(n, 0.0)
+        play(mut below, score.music, s.at.from + lag, duck)
+        for bed in score.beds { play(mut below, bed, s.at.from + lag, 1.0) }
+        let l = landing(hit, below)
+        if l.0 <= 0.0 { verdict = "buried" }
+        onset = ", ${signed(l.0, 0)} dB at ${fix(l.1, 0)} Hz in the 80 ms from its attack"
+    }
+    let late = std.f64.round_ties_even(lag * score.fps) > 2.0 && !s.lead
+    if late || !(verdict == "clear" || verdict == "front" || verdict == "alone") { out.passed = false }
+    out.lines.push("${left(verdict, 6)} $when: ${signed(margin, 0)} dB against the ${if score.beds.len() > 0 { "score" } else { "music" }} at ${fix(centre(best), 0)} Hz, above it in $above of the $bands bands from 200 Hz to 5 kHz, ${signed(overall, 0)} dB overall, ${signed(hiss, 0)} dB above 8 kHz; attack ${fix(lag * 1000.0, 0)} ms in$onset")
+    if late {
+        out.lines.push("late   $when: its attack comes ${fix(lag * 1000.0, 0)} ms after the placement starts (2 frames at most, ${fix(2000.0 / score.fps, 0)} ms): .offset() it ${fix(s.at.offset + lag, 3)} s into the file, or name a deliberate lead with --lead")
+    }
+}
+
+pub fn Score.hear(score: Score, sounds: Vec<Sound>) -> Heard {
+    let out = Heard { passed: true, lines: [] }
+    for s in sounds { judge(s, score, mut out) }
+    out
+}

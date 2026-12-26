@@ -33,7 +33,7 @@ Built for developer tools, SaaS launches, and hackathon demos where real product
 ```markdown
 | Time | Beats | Act | Visual & Craft | Copy | Audio Cue |
 | --- | --- | --- | --- | --- | --- |
-| 0.00–3.80 | 0–8 | I. Tactile Hook | Macro 3D aluminum encoder clicking into focus under warm rim light | "Touch sound." | Crisp mechanical click + warm analog sub swell |
+| 0.00–3.80 | 0–8 | I. Tactile Hook | Macro 3D aluminum encoder clicking into focus under a large soft window light | "Touch sound." | Crisp mechanical click + warm analog sub swell |
 | 3.80–8.55 | 8–18 | II. Signal Alive | Pull-out revealing live glowing OLED waveform reacting to knob twist | "Zero menus." | Filtered arpeggio opening on downbeat |
 | 8.55–16.15 | 18–34 | III. Sculpted Craft | 3 fast macro angles: brushed chassis, velocity pads, USB-C pocket size | "Pocket studio." | Tight groove + percussive hits |
 | 16.15–20.90 | 34–44 | IV. Climax | Full-bleed live beat drop lighting up every LED key in real time | "Play anywhere." | Full chord bloom + harmonic chime |

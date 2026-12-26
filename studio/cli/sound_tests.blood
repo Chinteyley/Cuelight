@@ -1,0 +1,11 @@
+namespace studio.cli
+
+test "the JSON telemetry is the object the browser file assigns" {
+    assert telemetry_json("window.TELEMETRY = {\"fps\":60};\n") == "{\"fps\":60}\n"
+}
+
+test "sound starts at the first 5 ms that are loud enough" {
+    let samples: Vec<f32> = []
+    for i in 0..96000 { samples.push(if i < 48000 { 0.001 } else { 0.5 }) }
+    assert onset(samples, 0.03) == 0.5
+}

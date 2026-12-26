@@ -1,0 +1,119 @@
+# The native engine: scenes in Blood
+
+New films are drawn by Launch Studio's own renderer. A film is `cues.json` (every time and every word) plus `scene/scene.blood` (a function that paints any moment). `launch` compiles the scene to a small program and draws it on the GPU: no browser, one process. A 24-second 2D film at 1080×1350 renders in about 10 s and 300 MB, graphics memory included; 3D takes about 1.2 GB.
+
+Films with an `assets/scene.js` were made for the browser. `launch render` still renders those with the old engine (`hyperframes-engine.md`); don't convert one unless asked.
+
+## The loop
+
+```bash
+launch check  <film>                       # compiles, walks every frame, names each mistake
+launch still  <film> win.1+0.4             # one frame
+launch sheet  <film> win.1-3f..win.1+0.6/12   # a move, frame by frame, each labelled
+launch render <film> --draft               # half size, no motion blur, to .build/preview.mp4: for timing
+launch render <film>
+```
+
+A still takes under a second after an edit, so look at every change. Use `sheet` over the start and end of a move to judge motion; a single still can't show it. Read each picture before going on.
+
+A moment is an event id (`win.1`, `win.1+0.4`, `win.1-6f`), a bar and beat (`3:1`), `0`, `2.5s`, `90f` or `end`. `--out` is relative to the film. `<film>` is a folder, or the name of one in `films/`.
+
+`launch check` is the seek test too: a scene can't read a clock, a file or a random number, so every frame is the same however you reach it.
+
+## Find a part before drawing one
+
+```bash
+launch parts            # the shelves
+launch parts kit        # every ready-made part, one line each
+launch parts kit.window kit.Window     # options, defaults and source
+```
+
+The kit has moving type and captions, app windows, browsers, phones and tablets, terminals and code editors, chats and notifications, a cursor and a touch, a camera, spotlights and callouts, clocks and calendars, paper and pen, charts, cuts and end cards. The files open with an example. In a terminal script, `Say.At` holds the next step until a second you give, so an answer prints on its cue, and `Say.Prompt` changes the prompt. Parts have no house look: pass colours and faces from the treatment.
+
+## A scene
+
+```blood
+/// Opening the kit's namespace lets every part go by its bare name: Blood has no imports.
+namespace kit
+
+pub struct Orders { cue: cues.Cue, claim: cues.Event, tap: cues.Event, line: str }
+
+/// Looks up every cue and every word once, so a misspelt id is an error before the first frame.
+pub fn orders_setup(move f: film.Film) -> Orders fails { cues.Error } {
+    Orders { claim: f.cue.event("claim")?, tap: f.cue.event("tap")?, line: f.words("claim")?, cue: f.cue }
+}
+
+const STAGE: draw.Rect = draw.Rect { x: 0.0, y: 0.0, w: 1080.0, h: 1350.0 }
+
+pub fn orders(s: Orders, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    c.fill(ink(hex(0xF4EFE6)))
+    let claim = lay(s.line, rect(90.0, 120.0, 900.0, 260.0), font("system", 112.0, weight: 700.0, tracking: -0.02))
+    reveal(mut c, claim, ink(hex(0x1B1613)), s.cue.since(at, s.claim))
+    window(mut c, rect(90.0, 460.0, 900.0, 700.0), title: "Orders") { c, r => c.rect(r, ink(WHITE)) }
+}
+```
+
+`launch new` writes `scene/package.blood` and `scene/scene.blood`. The second keeps `namespace scene` and one line of `main`:
+
+```blood
+namespace scene
+pub fn main() -> u8 { provide { film.Live } { film.run({ move f => try kit.orders_setup(move f) }, kit.orders) } }
+```
+
+- **Units.** The canvas is `width` × `height` from `cues.json`, in pixels. Inside a window or device, content is in points, the size it has on the real one.
+- **Time.** `s.cue.since(at, event)` is seconds since a cue, negative before it, and every kit part takes that number as `t`. Don't compare `at` with a number.
+- **Copy** lives in `cues.json` under an event's `visual.text`, read with `f.words(id)`; `f.words(id, "handle")` reads another key.
+- **Assets** are paths from the film's folder: `draw.Stage.image("assets/shot.png")`, `draw.Stage.footage("assets/demo.mp4", seconds)`. Font files in `assets/fonts` work by family name. A missing font, picture or video stops the render and says which.
+- **Sound.** `f.tel` (a `cues.Tel`) has the level of each stem on every frame (`s.tel.kick(at)`); `s.cue.note_at(at)`, `chord_at`, `section` and `energy` read the score.
+
+## Motion blur
+
+The shutter is on by default and only costs time where something moves. Objects and the camera should blur; things people read while they move shouldn't. Pass `crisp(at)` instead of `at` to interface, copy and cursors. `--shutter 0` turns it off.
+
+## 3D
+
+`world.shot` path-traces a small scene and hands back a picture to place like any other:
+
+```blood
+let pic = world.shot("desk", at, c.w, c.h) { at =>
+    let s = world.Scene.new(world.Camera { at: (0.16, 0.40, 1.02), to: (0.0, 0.11, -0.05), lens: 58.0, fstop: 4.0 })
+    s.studio_lights((0.0, 0.08, 0.0), 0.5)
+    s.desk()
+    s.laptop(world.Laptop { screen: .Some(screen), lid: 110.0 }, world.at(0.0, 0.0, -0.05).yaw(-14.0))
+    s
+}
+c.image(pic, rect(0.0, 0.0, c.w, c.h))
+```
+
+- Sizes are metres. There are laptops, phones, keycaps, coins, boxes, a mug, a desk lamp, a desk, light through a window, extruded letters and logos, `.glb` models, and solids to build your own; `launch parts world` lists them with materials and lights.
+- `world.screen("app", w, h) { mut c => ... }` draws the picture for a display. `Camera.project`, `Laptop.on_screen` and `Phone.on_screen` say where a 2D label goes.
+- To go into a screen, ease `wide.toward(laptop.close_up(place, w, h), k)` from 0 to 1. `Phone.close_up` does the same for a phone. Start the display's drawing with `world.as_stage(mut c, w, h)`, so the same function draws the screen and the 2D scene after it (the `inside` shot).
+- For an object over a flat ground, set `s.behind = .Clear` and add `s.shadow_floor()`.
+- The function that calls it needs `draw.Stage, world.World`.
+- A frame takes 0.3 to 0.7 s at 1080×1350, so a 3-second 3D shot at 60 fps takes one to two minutes. `--draft` is about ten times faster. Hold the shot still where you can: an unchanged world isn't traced again.
+- A shot takes 32 samples a pixel. Give one that holds still or sits in low light 128 to 256 (`world.shot("desk", at, c.w, c.h, samples: 128) { ... }`): grain shows most when nothing moves.
+- Motion blur follows the film's `--shutter`; `Shot.shutter` overrides it for one shot.
+- Light and roughness follow the same rules as in Blender: `baku-3d.md` §3.
+- Weak spots: thin rims fray a little, glass throws no focused light, and there are no people or ready-made rooms.
+- `studio/world/examples/shots` is one film with seven shots to copy from, an event each.
+
+## Layers, masks, shaders
+
+- `c.group() { mut c => ... }` keeps moves, fades and clips inside it. `c.save()` and `c.restore()` do the same by hand.
+- `c.layer(draw.Layer { opacity: 0.4, blur: 12.0 }) { mut c => ... }` treats overlapping things as one picture. Use it to fade a card with its contents.
+- `c.clip(r, radius)` and `c.clip_path(path)` cut to a shape. For the shape of a word, draw the picture in a layer, then the word with `c.blend(.Keep)`. It keeps only what lies under the word, in the whole layer.
+- `c.backdrop(r, radius, blur)` is frosted glass. `c.surface(w, h) { ... }` draws a separate sheet and returns it as a picture, to tilt or to put on a 3D screen.
+- `draw.Stage.program(source, "name")` with `c.shade(...)` runs a Metal shader of your own over a rectangle, up to 32 numbers and one picture in. Keep it a pure function of those.
+
+## Blood in a scene
+
+- Full paths everywhere outside the current namespace; no `use`, no aliases.
+- Numbers are `f64`: write `90.0`, not `90`. Convert with `.to_f64()`. A list of bare numbers may need `[1.0f64, 2.0]`.
+- Don't name a parameter `draw`, `film`, `world`, `kit` or `cues`: it hides the namespace.
+- Options go last, by name: `reveal(mut c, l, paint, t, by: .Letter, gap: 0.03)`. Labels fill only that last options struct; earlier parameters are positional.
+- A function that draws takes `mut c: draw.Canvas` and, if it sets type or opens a picture, `needs { draw.Stage }`. Pass the canvas on as `mut c`.
+- `$` in a string starts a value, so a price is `"$$42"`.
+- `x?` passes an error up; `x ?? 0.0` replaces a missing one.
+- A closure can't be stored in a struct or a variable if it uses something around it; pass it straight into the call.
+- A slice is borrowed: `x[a..b].clone()` to keep it. A tuple of bare numbers or an empty list needs its type written: `let p: (f64, f64) = (0.0, 1.0)`.
+- The compiler's message names the line and usually the fix. `blood guide language` and `blood guide traps` cover the rest.

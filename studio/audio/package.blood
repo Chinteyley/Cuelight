@@ -1,0 +1,9 @@
+/// The library half (`render`, `Take.*`) touches nothing outside: `.Fs` is only what Blood's own
+/// `audio` declares. The other caps are for the runnable [[studio.audio.bounce.main]].
+Package {
+    name: "studio.audio"
+    entry: "studio.audio.bounce.main"
+    caps: [.Fs, .Env, .Stdio, .Scheduler]
+    test_caps: [.Fs, .Env, .Process, .Stdio, .Scheduler]
+    deps: [Dep { name: "cues" }, Dep { name: "audio", source: .Blood, caps: [.Fs] }, Dep { name: "audio.sfx", source: .Blood, caps: [.Fs] }]
+}

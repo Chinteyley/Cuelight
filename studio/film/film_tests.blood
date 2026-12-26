@@ -1,0 +1,35 @@
+namespace film
+
+priv fn marks() -> Marks fails { cues.Error } {
+    Marks.new(cues.compile("""
+        {
+            "title": "T", "bpm": 120, "durationSec": 8,
+            "acts": [{ "id": "a", "from": "1:1", "to": "5:1" }],
+            "events": [{ "id": "open", "at": "1:1" }, { "id": "win-big.1", "at": "2:1" }, { "id": "win-big.2", "at": "3:1" }]
+        }
+        """)?)
+}
+
+test "a moment can be written as an id, an offset, a bar, seconds, frames or the end" {
+    let m = marks()?
+    for (written, frame) in [("open", 0i64), ("win-big.1", 120), ("win-big.1+0.5", 150), ("win-big.1-6f", 114), ("2:1", 120), ("2.5s", 150), ("90f", 90), ("8s", 479), ("end", 479)] {
+        std.r#test.assert_eq(written, m.frame(written)?, frame)
+    }
+}
+
+test "a range spreads evenly and includes both ends" {
+    assert marks()?.frames("win-big.1..win-big.2/4")? == [120, 160, 200, 240]
+}
+
+test "a moment outside the film or an unknown id says so" {
+    let m = marks()?
+    for written in ["win-big.2+9", "lose.1"] {
+        try { m.frame(written)?; std.r#test.fail_msg(written) } catch { Wrong { what } => { assert what.contains(written) } }
+    }
+}
+
+test "a frame is named by the event before it" {
+    let m = marks()?
+    std.r#test.assert_eq("on", m.name(120), "2.00s  win-big.1")
+    std.r#test.assert_eq("after", m.name(132), "2.20s  win-big.1+0.20")
+}

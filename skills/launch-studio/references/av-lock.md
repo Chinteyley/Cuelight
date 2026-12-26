@@ -1,4 +1,4 @@
-# AV-Lock Contract (`cues.json` → `telemetry.js` → `av_sync.py`)
+# AV-Lock Contract (`cues.json` → sound, scene and `launch qa`)
 
 Audio and video drift apart whenever timestamps live in two files or visuals ignore musical energy. Launch Studio eliminates both classes of bug structurally.
 
@@ -29,7 +29,7 @@ Every timestamp is written once as `"bar:beat"` (1-indexed, e.g. `"1:1"` = 0.0 s
   "seed": 42,
   "masterTargetLufs": -13.5,
   "acts": [
-    { "id": "hook", "from": "1:1", "to": "3:1", "label": "Hook", "energy": 0.9 }
+    { "id": "hook", "from": "1:1", "to": "3:1", "label": "Hook", "energy": 0.9, "timeMode": "fast", "timeCue": "3x label, top right" }
   ],
   "score": {
     "style": "tech-kinetic",
@@ -62,6 +62,8 @@ Every timestamp is written once as `"bar:beat"` (1-indexed, e.g. `"1:1"` = 0.0 s
 }
 ```
 
+`acts[].timeMode` is `real`, `fast`, `slow` or `skip`, and `timeCue` names what the viewer sees that says so (`motion.md`). Both reach `cues.resolved.json` and `cue.act(id)`.
+
 ### Built-in studio SFX (`audio.sfx`)
 - **UI & DevTools:** `key.mech`, `key.burst` (`count`, `stepFrames`), `ui.click`, `ui.switch`, `ui.pop`, `alert.error`, `confirm.chime`
 - **Transitions & Impacts:** `whoosh.short` *(auto pre-roll so peak hits cue frame)*, `whoosh.long`, `riser` *(leads cleanly into cue frame)*, `sub.drop`, `impact.boom`
@@ -83,21 +85,22 @@ Every timestamp is written once as `"bar:beat"` (1-indexed, e.g. `"1:1"` = 0.0 s
 ### Drum patterns (`score.sections[].drums`)
 `none` · `heartbeat` · `half` · `groove` · `drive` · `four` · `broken`. The palette voices them (kit, backbeat, swing).
 
-## 3. Scene runtime (`window.Cue` & `window.Tel`)
+## 3. What a scene can ask
 
-- `Cue.t(id)` / `Cue.frame(id)` / `Cue.dur(id)` / `Cue.endT(id)`
-- `Cue.since(t, id)` — seconds since cue (`< 0` before cue fires)
-- `Cue.progress(t, id, fallbackDur)` — clamped `[0..1]`
-- `Cue.env(t, id, { attack, decay })` — fast impact envelope
-- `Cue.inAct(t, actId)` / `Cue.actProgress(t, actId)`
-- `Cue.words(id)` / `Cue.wordAt(t, id)`: voiceover word timings; `Kinetic.captions(ctx, t, id, opts)` draws them.
-- `Cue.noteAt(t, part)` / `Cue.notes(part)` / `Cue.chordAt(t)` / `Cue.section(t)` / `Cue.energy(t)`: the score itself, so staging can follow pitch, harmony, sections and act energy.
-- `Tel.kick(t)`, `Tel.snare(t)`, `Tel.bass(t)`, `Tel.motif(t)`, `Tel.foley(t)`, `Tel.voice(t)`, `Tel.rms(t)` — normalized `[0..1]` per-frame envelopes computed directly from isolated stems. Drive ambient lighting, scale punches, waveforms, or rays with `Tel.*`; keep main copy crisp and unshaken.
+`f.cue` and `f.tel` arrive in the scene's setup (`native.md`). `at` is the moment being drawn; look events and acts up once with `cue.event(id)?` and `cue.act(id)?`.
+
+- `cue.since(at, e)`: seconds since the cue, negative before it. `cue.progress(at, e)`: 0 to 1 over its length. `cue.env(at, e)`: a fast hit that dies away.
+- `cue.t(e)`, `cue.dur(e)`, `cue.end_t(e)`: seconds on the film clock.
+- `cue.in_act(at, a)`, `cue.act_progress(at, a)`, `cue.beat_phase(at)`, `cue.beat_pulse(at)`.
+- `cue.words(e)`, `cue.word_at(at, e)`: when each spoken word is said. The kit's `captions` and `voice_times` use them.
+- `cue.note_at(at)`, `cue.notes()`, `cue.chord_at(at)`, `cue.section(at)`, `cue.accent_at(at)`, `cue.energy(at)`: the score itself, so staging can follow pitch, harmony, sections and act energy.
+- `tel.kick(at)`, `snare`, `bass`, `motif`, `foley`, `voice`, `rms`: how loud each stem is on this frame, 0 to 1. Drive light, scale punches, waveforms or rays with them; keep main copy crisp and unshaken.
 
 ## 4. Automated verification
 
-- `launch lint <dir>` fails any `assets/scene*.js` that compares `t` against numeric timestamp literals (`t >= 12.2`).
-- `launch render <dir>` verifies random-order seek determinism (`tB -> tA -> tB` byte-identical SHA-256).
-- `launch qa <dir>` runs `av_sync.py` on the decoded MP4, reporting per-cue `AUD Δ` and `VIS Δ` in frames, flagging orphan off-grid transients and low-motion acts under loud audio, and plotting `av-report.png`.
+- A scene can't read a clock, a file or a random number, so every frame is the same however it is reached. `launch check <dir>` walks them all.
+- `launch qa <dir>` decodes the MP4, reporting per-cue `AUD Δ` and `VIS Δ` in frames, flagging orphan off-grid transients and low-motion acts under loud audio, and plotting `av-report.png`.
 - A small visual hit (a tick, a badge, one ticket) is judged inside its own region when the event has `"visual": { "bbox": [x, y, w, h] }` (fractions of the frame, or film pixels), so it isn't measured against the film's biggest frame change.
-- `launch qa <dir>` also runs `seams.py`, which never gates. For every hard cut and declared act change, it reports the beat offset, the focal-mass shift (match cut), carried motion, a sound lead, and whether the audio bridges the join, in `qa-seams.png`. `launch lint` warns about any `visual.text` line held for less than its reading floor.
+- A cut has to land on its frame. An event with `"visual": { "kind": "move" }` starts from rest there and may be fastest up to 18 frames later.
+- `whoosh.*` and `riser` build up to their cue, so QA judges when they are loudest, not when they start. `"sync": { "lead": true }` asks for the same on any other sound.
+- `launch qa <dir>` also reads the seams, which never gate. For every hard cut and declared act change, it reports the beat offset, the focal-mass shift (match cut), carried motion, a sound lead, and whether the audio bridges the join, in `qa-seams.png`. `launch lint` warns about any `visual.text` line held for less than its reading floor.

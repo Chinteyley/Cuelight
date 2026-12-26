@@ -1,0 +1,129 @@
+namespace studio.qa
+
+priv const SHEET: str = """
+{"title": "click", "fps": 60, "sampleRate": 48000, "bpm": 120, "durationSec": 3, "totalFrames": 180, "events": [
+ {"id": "tap", "frame": 90, "t": 1.5, "audio": {"sfx": "click"}, "visual": {"kind": "cut"}}
+]}
+"""
+
+/// Silence with one click on `at`, and a picture that jumps on frame 90.
+priv fn click(at: u64) -> Sync fails { std.json.Bad } {
+    let film = Film.parse(SHEET)?
+    let mix = Vec.filled<f32>(144000, 0.0)
+    for i in 0..2400 { mix[at * 800 + i] = (0.8 * std.f64.sin(i.to_f64() * 0.26) * std.f64.exp(-i.to_f64() / 400.0)).to_f32() }
+    let moved = Vec.filled<f64>(180, 0.0)
+    moved[90] = 0.3
+    Sync.check(film, Motion { level: moved.clone(), mean: moved, boxes: [[]] }, Tracks { foley: .Some(mix.clone()), mix, voice: .None, score: .None }, 180)
+}
+
+test "a click on its frame passes and a late one fails the film" {
+    let good = click(90)?
+    assert good.fails == 0 && good.rows[0].status == .Pass
+    let late = click(98)?
+    assert late.fails == 1 && late.rows[0].audio == "+8f"
+    assert late.findings[0].check == "sync.cue" && late.findings[0].severity == .Fail && late.findings[0].at_frame == .Some(90)
+}
+
+test "a move is fastest after its cue, a cut is not" {
+    let cases: Vec<(str, u64)> = [("cut", 1), ("move", 0)]
+    for (kind, fails) in cases {
+        let film = Film.parse(SHEET.replace("\"cut\"", "\"$kind\""))?
+        let still = Vec.filled<f64>(180, 0.0)
+        still[97] = 0.3
+        let mix = Vec.filled<f32>(144000, 0.0)
+        for i in 0..2400 { mix[72000 + i] = (0.8 * std.f64.sin(i.to_f64() * 0.26) * std.f64.exp(-i.to_f64() / 400.0)).to_f32() }
+        let got = Sync.check(film, Motion { level: still.clone(), mean: still, boxes: [[]] }, Tracks { foley: .Some(mix.clone()), mix, voice: .None, score: .None }, 180)
+        assert got.fails == fails
+    }
+}
+
+test "a whoosh is judged by its crest, a tap by its start" {
+    for (sfx, lead) in [("whoosh.fast", true), ("riser", true), ("click", false)] {
+        assert Film.parse(SHEET.replace("\"click\"}", "\"$sfx\"}"))?.events[0].lead == lead
+    }
+}
+
+test "a spoken line whose voice stem is silent fails, whatever else is in the mix" {
+    let film = Film.parse(SHEET.replace("{\"sfx\": \"click\"}", "{\"voice\": \"Hi there\"}"))?
+    let mix = [(0.4 * std.f64.sin(i.to_f64() * 0.0654)).to_f32() for i in 0..144000]
+    let still = Vec.filled<f64>(180, 0.0)
+    let got = Sync.check(film, Motion { level: still.clone(), mean: still, boxes: [[]] }, Tracks { foley: .None, mix, voice: .Some(Vec.filled<f32>(144000, 0.0)), score: .None }, 180, true)
+    assert got.fails == 1 && got.rows[0].audio == "MISS"
+}
+
+priv fn delivery(range: str) -> Delivery fails { std.json.Bad } {
+    let probe = Probe.parse("""
+{"format": {"duration": "1.0", "size": "1048576"}, "streams": [
+ {"codec_type": "video", "codec_name": "h264", "profile": "High", "pix_fmt": "yuv420p", "width": 1080, "height": 1350, "avg_frame_rate": "60/1",
+  "start_time": "0.0", "duration": "1.0", "color_space": "bt709", "color_primaries": "bt709", "color_transfer": "bt709", "color_range": "$range"},
+ {"codec_type": "audio", "codec_name": "aac", "sample_rate": "48000", "channels": 2, "start_time": "0.0", "duration": "1.0"}
+]}
+""")?
+    Delivery { probe, pts: [i.to_f64() / 60.0 for i in 0..60], index_first: .Some(true), errors: "", black: false, frozen: false, loudness: .Some(Loudness { lufs: -14.0, peak: -1.5 }) }
+}
+
+test "a file that ships clean passes, and each wrong property is its own failure" {
+    let spec = Spec { fps: 60.0, w: 1080, h: 1350, frames: 60 }
+    assert Video.check(delivery("tv")?, spec).fails == 0
+    let d = delivery("pc")?
+    d.pts[30] += 0.012
+    d.loudness = .Some(Loudness { lufs: -9.0, peak: 0.4 })
+    let v = Video.check(d, spec)
+    let checks = [f.check.clone() for f in v.findings]
+    for c in ["video.video", "video.color", "video.audio"] { assert checks.contains(c) }
+}
+
+/// A packed frame of checks `side` pixels wide, in the full picture and each copy; black for 0.
+priv fn packed(l: Layout, side: u64) -> Vec<u8> {
+    let b: Vec<u8> = []
+    let heights: Vec<u64> = [l.h, l.h / 2, l.motion_h, l.cut_h, LOOK_H]
+    for part in 0..5 {
+        for y in 0..heights[part] { for x in 0..l.w { b.push(if part == 1 { 128 } else if side == 0 { 16 } else if (x / side + y / side) % 2 == 0 { 60 } else { 180 }) } }
+    }
+    b
+}
+
+test "every hard cut is found on its frame, and a black opening is noticed" {
+    let l = Layout.new(320, 400)
+    let p = Picture.new(l, Film.parse(SHEET)?, 60.0, Watch { frames: 60, tiles: [0, 59] })
+    for i in 0..60 {
+        let b = packed(l, if i < 20 { 0 } else if i < 40 { 3 } else { 7 })
+        p.see(b, i.to_f64() / 60.0)?
+    }
+    p.finish()
+    assert p.seen == 60
+    assert p.cuts == [20, 40]
+    assert p.tiles.len() == 2 && p.hook.black
+}
+
+/// Soft blobs, shifted `dx` pixels right.
+priv fn blobs(dx: f64) -> Plane {
+    let px: Vec<f32> = []
+    for y in 0..200 { for x in 0..160 {
+        let u = x.to_f64() - dx
+        px.push((128.0 + 50.0 * std.f64.sin(u * 0.21 + y.to_f64() * 0.05) + 50.0 * std.f64.cos(y.to_f64() * 0.17 - u * 0.04)).to_f32())
+    } }
+    Plane { w: 160, h: 200, px }
+}
+
+test "a steady pan reads at its own speed" {
+    let c = Camera.new(60.0)
+    for i in 0..4 { c.see(blobs(i.to_f64())) }
+    assert c.speeds.len() == 3
+    // One pixel of 160 is 12 of 1920.
+    for s in c.speeds { assert s > 11.0 && s < 13.0 }
+}
+
+/// Half a second at `hz`.
+priv fn tone(hz: f64, level: f64) -> Vec<f32> { [(level * std.f64.sin(2.0 * std.f64.PI * hz * i.to_f64() / PLACED_RATE.to_f64())).to_f32() for i in 0..PLACED_RATE / 2] }
+
+test "a sound is clear beside the music, buried under it and over it when too loud" {
+    let whole = Placement { from: 0.0, to: std.f64.INFINITY, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, curve: "equal_power" }
+    let score = Score { music: Bed { samples: tone(400.0, 0.3), placed: [whole.clone()] }, beds: [], duck: 0.0, fps: 60.0 }
+    let cases: Vec<(f64, f64, str)> = [(2000.0, 0.1, "clear"), (400.0, 0.03, "buried"), (2000.0, 0.9, "over")]
+    for (hz, level, word) in cases {
+        let h = score.hear([Sound { path: "tap.wav", samples: tone(hz, level), at: whole.clone(), voice: false, signature: false, lead: false }])
+        assert h.lines[0].starts_with(word)
+        assert h.passed == (word == "clear")
+    }
+}

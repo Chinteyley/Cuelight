@@ -1,0 +1,155 @@
+/// Plain geometry and colour. Scene-facing numbers are `f64`, like cue times; they narrow once, on
+/// their way to the GPU.
+namespace draw
+
+@derive(Copy, Eq, Show)
+pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+pub fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect { Rect { x, y, w, h } }
+
+/// A rectangle of this size around a centre.
+pub fn around(cx: f64, cy: f64, w: f64, h: f64) -> Rect { Rect { x: cx - w * 0.5, y: cy - h * 0.5, w, h } }
+
+pub fn Rect.cx(r: Rect) -> f64 { r.x + r.w * 0.5 }
+pub fn Rect.cy(r: Rect) -> f64 { r.y + r.h * 0.5 }
+pub fn Rect.right(r: Rect) -> f64 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> f64 { r.y + r.h }
+pub fn Rect.inset(r: Rect, by: f64) -> Rect { Rect { x: r.x + by, y: r.y + by, w: r.w - 2.0 * by, h: r.h - 2.0 * by } }
+pub fn Rect.shift(r: Rect, dx: f64, dy: f64) -> Rect { Rect { x: r.x + dx, y: r.y + dy, ..r } }
+
+/// `a` at 0, `b` at 1: how a card grows into a window.
+pub fn Rect.lerp(a: Rect, b: Rect, t: f64) -> Rect {
+    Rect { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), w: lerp(a.w, b.w, t), h: lerp(a.h, b.h, t) }
+}
+
+/// The largest box of `w` by `h` proportions inside `r` (`cover: false`), or the smallest that
+/// covers it (`cover: true`), centred.
+pub fn Rect.fit(r: Rect, w: f64, h: f64, cover: bool = false) -> Rect {
+    let sx = r.w / w
+    let sy = r.h / h
+    let s = if cover { std.f64.max(sx, sy) } else { std.f64.min(sx, sy) }
+    around(r.cx(), r.cy(), w * s, h * s)
+}
+
+pub fn lerp(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+pub fn clamp01(x: f64) -> f64 { std.f64.max(0.0, std.f64.min(1.0, x)) }
+
+/// Where `x` sits between `from` and `to`, held to 0..1.
+pub fn ramp(x: f64, from: f64, to: f64) -> f64 {
+    if from == to { return if x >= to { 1.0 } else { 0.0 } }
+    clamp01((x - from) / (to - from))
+}
+
+/// Smoothstep of a 0..1 value.
+pub fn smooth(t: f64) -> f64 { let u = clamp01(t); u * u * (3.0 - 2.0 * u) }
+
+/// A projective map of the plane: rotation, scale, and the perspective of a tilted card.
+@derive(Copy)
+pub struct Mat {
+    a: f64, b: f64, c: f64
+    d: f64, e: f64, f: f64
+    g: f64, h: f64, i: f64
+}
+
+pub const IDENTITY: Mat = Mat { a: 1.0, b: 0.0, c: 0.0, d: 0.0, e: 1.0, f: 0.0, g: 0.0, h: 0.0, i: 1.0 }
+
+/// `m.mul(n)` applies `n` first.
+pub fn Mat.mul(m: Mat, n: Mat) -> Mat {
+    Mat {
+        a: m.a * n.a + m.b * n.d + m.c * n.g, b: m.a * n.b + m.b * n.e + m.c * n.h, c: m.a * n.c + m.b * n.f + m.c * n.i
+        d: m.d * n.a + m.e * n.d + m.f * n.g, e: m.d * n.b + m.e * n.e + m.f * n.h, f: m.d * n.c + m.e * n.f + m.f * n.i
+        g: m.g * n.a + m.h * n.d + m.i * n.g, h: m.g * n.b + m.h * n.e + m.i * n.h, i: m.g * n.c + m.h * n.f + m.i * n.i
+    }
+}
+
+pub fn Mat.shift(x: f64, y: f64) -> Mat { Mat { c: x, f: y, ..IDENTITY } }
+pub fn Mat.scale(x: f64, y: f64) -> Mat { Mat { a: x, e: y, ..IDENTITY } }
+pub fn Mat.turn(radians: f64) -> Mat {
+    let s = std.f64.sin(radians)
+    let c = std.f64.cos(radians)
+    Mat { a: c, b: -s, d: s, e: c, ..IDENTITY }
+}
+
+/// A sheet of paper turned about its own origin, `pitch` about x and `yaw` about y, seen from
+/// `distance` away. The nearer the eye, the stronger the perspective.
+pub fn Mat.tilt(pitch: f64, yaw: f64, distance: f64) -> Mat {
+    let sp = std.f64.sin(pitch)
+    let cp = std.f64.cos(pitch)
+    let sy = std.f64.sin(yaw)
+    let cy = std.f64.cos(yaw)
+    // z of a point (x, y, 0) after both turns, positive away from the eye
+    let zx = -sy
+    let zy = sp * cy
+    Mat { a: cy, b: sp * sy, c: 0.0, d: 0.0, e: cp, f: 0.0, g: zx / distance, h: zy / distance, i: 1.0 }
+}
+
+pub fn Mat.inverse(m: Mat) -> Mat {
+    let a = m.e * m.i - m.f * m.h
+    let b = m.f * m.g - m.d * m.i
+    let c = m.d * m.h - m.e * m.g
+    let det = m.a * a + m.b * b + m.c * c
+    let k = if det == 0.0 { 0.0 } else { 1.0 / det }
+    Mat {
+        a: a * k, b: (m.c * m.h - m.b * m.i) * k, c: (m.b * m.f - m.c * m.e) * k
+        d: b * k, e: (m.a * m.i - m.c * m.g) * k, f: (m.c * m.d - m.a * m.f) * k
+        g: c * k, h: (m.b * m.g - m.a * m.h) * k, i: (m.a * m.e - m.b * m.d) * k
+    }
+}
+
+pub fn Mat.at(m: Mat, x: f64, y: f64) -> (f64, f64) {
+    let w = m.g * x + m.h * y + m.i
+    ((m.a * x + m.b * y + m.c) / w, (m.d * x + m.e * y + m.f) / w)
+}
+
+/// Straight-alpha sRGB, 0..1.
+@derive(Copy, Eq, Show)
+pub struct Color { pub r: f64, pub g: f64, pub b: f64, pub a: f64 }
+
+/// `hex(0xF4EFE6)`, optionally with an alpha.
+pub fn hex(rgb: u32, a: f64 = 1.0) -> Color {
+    Color { r: ((rgb >> 16) & 255).to_f64() / 255.0, g: ((rgb >> 8) & 255).to_f64() / 255.0, b: (rgb & 255).to_f64() / 255.0, a }
+}
+
+pub const WHITE: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+pub const BLACK: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+
+pub fn Color.fade(c: Color, by: f64) -> Color { Color { a: c.a * clamp01(by), ..c } }
+
+priv fn linear_of(c: f64) -> f64 { if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) } }
+priv fn srgb_of(c: f64) -> f64 {
+    let x = clamp01(c)
+    if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 }
+}
+
+/// A perceptual mix (OKLab), so blue to yellow doesn't pass through mud.
+pub fn Color.mix(a: Color, b: Color, t: f64) -> Color {
+    let p = oklab(a)
+    let q = oklab(b)
+    let l = lerp(p.0, q.0, t)
+    let u = lerp(p.1, q.1, t)
+    let v = lerp(p.2, q.2, t)
+    let x = l + 0.3963377774 * u + 0.2158037573 * v
+    let y = l - 0.1055613458 * u - 0.0638541728 * v
+    let z = l - 0.0894841775 * u - 1.2914855480 * v
+    let r = x * x * x
+    let g = y * y * y
+    let s = z * z * z
+    Color {
+        r: srgb_of(4.0767416621 * r - 3.3077115913 * g + 0.2309699292 * s)
+        g: srgb_of(-1.2684380046 * r + 2.6097574011 * g - 0.3413193965 * s)
+        b: srgb_of(-0.0041960863 * r - 0.7034186147 * g + 1.7076147010 * s)
+        a: lerp(a.a, b.a, t)
+    }
+}
+
+priv fn oklab(c: Color) -> (f64, f64, f64) {
+    let r = linear_of(c.r)
+    let g = linear_of(c.g)
+    let b = linear_of(c.b)
+    let l = std.f64.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    let m = std.f64.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    let s = std.f64.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    (0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+     1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+     0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s)
+}

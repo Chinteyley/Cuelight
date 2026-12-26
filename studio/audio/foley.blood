@@ -1,0 +1,190 @@
+/// The studio foley kit: the sounds every film so far was cut to. New sounds go in `library.blood`.
+namespace studio.audio
+
+/// How long a kit sound lasts when the cue doesn't say, or `.None` for a name that isn't in the kit.
+/// `key.burst`, `glass.shatter` and `ember.ping` are built from several sounds by the plan.
+priv fn foley_sec(name: str) -> Option<f64> {
+    match name {
+        "key.mech" => .Some(0.085)
+        "ui.click" => .Some(0.055)
+        "ui.switch" | "ui.pop" => .Some(0.09)
+        "whoosh.short" => .Some(0.26)
+        "whoosh.long" => .Some(0.55)
+        "riser" => .Some(1.0)
+        "sub.drop" => .Some(0.85)
+        "impact.boom" => .Some(0.55)
+        "alert.error" => .Some(0.34)
+        "confirm.chime" => .Some(0.72)
+        "pencil.touch" => .Some(0.11)
+        "pencil.stroke" => .Some(1.2)
+        "flint" => .Some(0.22)
+        "wood.creak" => .Some(0.42)
+        "bulb.hum" => .Some(0.52)
+        "glass.shatter" => .Some(0.45)
+        "ember.ping" => .Some(0.12)
+        "key.burst" => .Some(0.0)
+        _ => .None
+    }
+}
+
+/// Whether a cue's own `durSec` (or its event's) stretches the sound.
+priv fn foley_stretches(name: str) -> bool {
+    match name {
+        "whoosh.short" | "whoosh.long" | "riser" | "pencil.stroke" | "wood.creak" | "bulb.hum" => true
+        _ => false
+    }
+}
+
+priv fn foley(n: u64, name: str, pitch: f64, sec: f64, pan: f64, salt: u64, pool: [f32]) -> Clip {
+    match name {
+        "whoosh.short" | "whoosh.long" => stereo(whoosh(n, sec, pan, pool))
+        "pencil.stroke" => stereo(pencil_stroke(n, sec, pan, pool))
+        "riser" => mono(riser(n, sec, pool))
+        "sub.drop" => mono(boom(n, 36.0, 96.0, 0.09, 0.34, pitch, pool))
+        "impact.boom" => mono(boom(n, 48.0, 150.0, 0.025, 0.16, pitch, pool))
+        _ => mono(tick(n, name, pitch, sec, salt, pool))
+    }
+}
+
+/// The short one-shots, one formula each.
+priv fn tick(n: u64, name: str, pitch: f64, sec: f64, salt: u64, pool: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let lp = 0.0
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        let v = match name {
+            "key.mech" => {
+                // A 2 ms leaf snap, then the keycap bottoming out 11 ms later
+                let x = hiss(pool, i * 11 + salt)
+                lp += 0.35 * (x - lp)
+                let b = t - 0.011
+                let thock = if b >= 0.0 { (sine(460.0 * pitch * b) * 0.7 + lp * 0.6) * expo(-b / 0.014) * 0.65 } else { 0.0 }
+                (x - lp) * expo(-t / 0.0026) * 0.9 + sine(3650.0 * pitch * t) * expo(-t / 0.0032) * 0.45 + thock
+            }
+            "ui.click" => {
+                hiss(pool, i * 7 + 19) * expo(-t / 0.0022) * 0.7
+                    + sine(2400.0 * pitch * t) * expo(-t / 0.0075) * 0.65
+                    + sine(620.0 * pitch * t) * expo(-t / 0.014) * 0.4
+            }
+            "ui.switch" => {
+                let x = hiss(pool, i * 5 + 31)
+                let b = t - 0.016
+                let second = if b >= 0.0 { (sine(1450.0 * pitch * b) * 0.75 + x * 0.35) * expo(-b / 0.014) * 0.85 } else { 0.0 }
+                (sine(3100.0 * pitch * t) * 0.6 + x * 0.6) * expo(-t / 0.0035) + second
+            }
+            "ui.pop" => sine((380.0 + 520.0 * expo(-t / 0.012)) * pitch * t) * expo(-t / 0.022)
+            "alert.error" => {
+                let b = t - 0.085
+                let first = (sine(520.0 * t) + 0.6 * sine(554.0 * t)) * expo(-t / 0.09)
+                let second = if b >= 0.0 { (sine(392.0 * b) + 0.5 * sine(415.0 * b)) * expo(-b / 0.11) } else { 0.0 }
+                hiss(pool, i * 7) * expo(-t / 0.008) * 0.45 + first * 0.55 + second * 0.65
+            }
+            "confirm.chime" => {
+                let hz: [f64; 4] = [523.25, 783.99, 1046.5, 1174.66]
+                let ch = hiss(pool, i * 5) * expo(-t / 0.004) * 0.25
+                for k in 0..4u64 {
+                    let b = t - k.to_f64() * 0.018
+                    if b >= 0.0 { ch += sine(hz[k] * pitch * b) * expo(-b / (0.28 + k.to_f64() * 0.04)) * 0.3 }
+                }
+                ch
+            }
+            "pencil.touch" => sine(1650.0 * pitch * t) * expo(-t / 0.018) * 0.55 + hiss(pool, i * 7 + 5) * expo(-t / 0.009) * 0.75
+            "flint" => {
+                let x = hiss(pool, i * 3)
+                (sine(3800.0 * t) * 0.5 + x * 0.9) * expo(-t / 0.014) + x * expo(-hi(0.0, t - 0.01) / 0.055) * 0.45
+            }
+            "wood.creak" => {
+                let arc = sine(t / sec * 0.5)
+                hiss(pool, i * 11) * expo(-t / 0.006) * 0.55
+                    + sine((155.0 + arc * 85.0) * t + 1.8 * sine(14.0 * t) / std.f64.TAU) * arc * 0.55
+            }
+            "bulb.hum" => {
+                let h = 0.0
+                for k in 1..=4u64 { h += sine(180.0 * k.to_f64() * t) / (k * k).to_f64() }
+                hiss(pool, i * 5) * expo(-t / 0.005) * 0.65 + h * lo(1.0, t / 0.02) * expo(-hi(0.0, t - 0.06) / 0.22) * 0.65
+            }
+            "glass.shatter" => {
+                hiss(pool, i * 9 + 7) * expo(-t / 0.012) * 1.1
+                    + (sine(2950.0 * t) * 0.5 + sine(4420.0 * t) * 0.4) * expo(-t / 0.065)
+            }
+            // ember.ping's strike; its ring is a bell in the music
+            _ => sine(1318.5 * pitch * t) * expo(-t / 0.03) * 0.35
+        }
+        out.push(v.to_f32())
+    }
+    out
+}
+
+priv fn shard(n: u64, hz: f64, pool: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let ring = Decay.new(0.026)
+    for i in 0..n {
+        out.push(((sine(hz * i.to_f64() / SR) * 0.65 + hiss(pool, i * 5) * 0.35) * ring.tick() * 0.32).to_f32())
+    }
+    out
+}
+
+priv fn whoosh(n: u64, sec: f64, pan: f64, pool: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n * 2)
+    let lp = 0.0
+    let hp = 0.0
+    for i in 0..n {
+        let p = lo(1.0, i.to_f64() / SR / sec)
+        let arc = hi(0.0, sine(p * 0.5))
+        lp += (0.04 + 0.35 * arc) * (hiss(pool, i * 9 + 53) - lp)
+        hp += 0.025 * (lp - hp)
+        let v = (lp - hp) * 2.1 * std.f64.pow(arc, 1.6)
+        let (gl, gr) = pan_gains(pan + (p - 0.5) * 0.6)
+        out.push((v * gl).to_f32())
+        out.push((v * gr).to_f32())
+    }
+    out
+}
+
+/// Follows an ease-out stroke: a crisp touch, a fast sweep, a gentle lift.
+priv fn pencil_stroke(n: u64, sec: f64, pan: f64, pool: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n * 2)
+    let lp = 0.0
+    let hp = 0.0
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        let p = lo(1.0, t / sec)
+        lp += 0.24 * (hiss(pool, i * 7 + 13) - lp)
+        hp += 0.06 * (lp - hp)
+        let vel = std.f64.pow(1.0 - p, 0.65) * lo(1.0, t / 0.025)
+        let grain = 0.68 + 0.32 * sine((34.0 + 12.0 * p) * t)
+        let v = (lp - hp) * 2.6 * vel * grain
+        let (gl, gr) = pan_gains(pan + (p - 0.5) * 0.4)
+        out.push((v * gl).to_f32())
+        out.push((v * gr).to_f32())
+    }
+    out
+}
+
+/// Leads in: the plan starts it early so it ends on its cue.
+priv fn riser(n: u64, sec: f64, pool: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let lp = 0.0
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        let p = lo(1.0, t / sec)
+        lp += (0.03 + 0.42 * p * p) * (hiss(pool, i * 17 + 11) - lp)
+        let close = if t > sec - 0.015 { hi(0.0, (sec - t) / 0.015) } else { 1.0 }
+        out.push(((lp * 1.4 + sine((140.0 + 720.0 * p * p) * t) * 0.3) * std.f64.pow(p, 2.2) * close).to_f32())
+    }
+    out
+}
+
+/// A low body falling onto `hz`, with a crack on top.
+priv fn boom(n: u64, hz: f64, drop: f64, fall: f64, ring: f64, pitch: f64, pool: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let phase = 0.0
+    let glide = Decay.new(fall)
+    let body = Decay.new(ring)
+    let crack = Decay.new(0.018)
+    for i in 0..n {
+        phase += (hz + drop * glide.tick()) * pitch / SR
+        out.push((soft(sine(phase) * 1.8) * body.tick() * 0.85 + hiss(pool, i * 3) * crack.tick() * 0.52).to_f32())
+    }
+    out
+}

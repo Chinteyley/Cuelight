@@ -6,7 +6,7 @@ A film can have great shots and still feel like slides. The usual cause is that 
 
 - **Open on the chore, then the control.** The first shot shows a task the buyer wants gone. The next shows the exact control that removes it: a switch, a command, a click. Name the control in the treatment.
 - **Each feature sets up the next.** Feature 1 leaves a problem that feature 2 solves. A tour of unrelated features has no joins to carry. Write the chain as one causal sentence (`storyboard.md`).
-- **Compress repeated steps.** Skip steps the viewer can infer, and keep the same object in view while the angle changes. Show the click, then the result; skip the wait in between.
+- **Compress repeated steps.** Skip steps the viewer can infer, and keep the same object in view while the angle changes. Show the click, then the result. When the wait in between is cut, show that time passed (`motion.md`, `timeMode: "skip"`).
 - **Bring an earlier shot back wider.** Reuse a hook shot later with the camera pulled back so the new context reads (the callback). Same subject, new information.
 
 ## 2. When to cut
@@ -15,7 +15,7 @@ A film can have great shots and still feel like slides. The usual cause is that 
 - **Keep the pace steady, then break it once.** A regular cut rhythm earns one break: the twist or the punchline lands off the pattern, or after a held breath (`x-launch.md`, "protect a 0.5–1.0 s breath").
 - **Cut every pause, then restore one.** Remove all dead air first. Put back only the pause that changes what the next line means.
 - **Slow down when words need reading.** Typography sets the cut rate, not the music. `launch lint` warns when a line in `visual.text` gets less time than the reading floor in `type.md` (the longest of 0.83 s, 0.33 s per word, and 1 s per 20 characters).
-- **Hold the big figure.** Only when a number IS the story: round 1 films all reached for a ticking counter or clock by reflex, and a blind judge called it a template tell. Then start a counter just before the milestone, climb into it, then hold the final number dead still for at least 1 s (`Kinetic.counterValue(Cue.since(t, 'milestone'), from, to, dur)`). The hold is the payoff. Light and glow may breathe around it; the digits do not move.
+- **Hold the big figure.** Only when a number IS the story: round 1 films all reached for a ticking counter or clock by reflex, and a blind judge called it a template tell. Then start a counter just before the milestone, climb into it, then hold the final number dead still for at least 1 s (`count_to` and `counter` from the kit). The hold is the payoff. Light and glow may breathe around it; the digits do not move.
 - **Lock the line, swap one word.** A repeated sentence frame with one changing word ("in *my market*" → "in *fitness*") reads instantly. Hold the shared prefix and baseline, and change only the ending, over 4–8 frames.
 - **A three-second stretch with only a cursor, a slow reveal, or a camera drift** needs another cut, a visible consequence, or a shorter stay. If the camera is the only thing moving, lock it.
 
@@ -49,7 +49,7 @@ Other focus tools:
 
 ## 5. Keep graphics on their own layer
 
-Keep prices, numbers, names, and copy in data (`visual.text`, or a `COPY` object at the top of `scene.js`), never baked into captured footage or a screenshot. Then swapping a price, translating a line, or cutting a variant means editing text, not re-capturing. Captured UI is evidence; the claim drawn over it is a layer.
+Keep prices, numbers, names, and copy in data (`visual.text`, or constants at the top of the scene), never baked into captured footage or a screenshot. Then swapping a price, translating a line, or cutting a variant means editing text, not re-capturing. Captured UI is evidence; the claim drawn over it is a layer.
 
 ## 6. Survive the feed
 

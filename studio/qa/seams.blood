@@ -1,0 +1,378 @@
+/// What carries the eye and ear across every cut. Informational: it never fails a film.
+namespace studio.qa
+
+/// Share of an 8 by 8 grid whose structure is lost between two gray frames. Per-cell correlation,
+/// so a flash or a grade is not a cut and a caption bar can't hide one. Flat cells never count.
+priv fn cell_change(a: [u8], b: [u8], w: u64, h: u64) -> f64 requires a.len() == w * h && b.len() == w * h {
+    let cw = w / 8
+    let ch = h / 8
+    let n = (cw * ch).to_f64()
+    let lost: u64 = 0
+    for cy in 0..8 {
+        for cx in 0..8 {
+            let sa: u64 = 0
+            let sb: u64 = 0
+            let saa: u64 = 0
+            let sbb: u64 = 0
+            let sab: u64 = 0
+            for y in cy * ch..(cy + 1) * ch {
+                let from = y * w + cx * cw
+                let ra = a[from..from + cw]
+                let rb = b[from..from + cw]
+                for x in 0..cw {
+                    let p = ra[x].to_u64()
+                    let q = rb[x].to_u64()
+                    sa += p
+                    sb += q
+                    saa += p * p
+                    sbb += q * q
+                    sab += p * q
+                }
+            }
+            let ma = sa.to_f64() / n
+            let mb = sb.to_f64() / n
+            let da = std.f64.sqrt(std.f64.max(0.0, saa.to_f64() / n - ma * ma)) / 255.0
+            let db = std.f64.sqrt(std.f64.max(0.0, sbb.to_f64() / n - mb * mb)) / 255.0
+            let together = (sab.to_f64() / n - ma * mb) / 65025.0
+            if (da >= 0.02 || db >= 0.02) && together / (da * db + 1e-6) < 0.5 { lost += 1 }
+        }
+    }
+    lost.to_f64() / 64.0
+}
+
+/// Where the eye rests: the centre of the strongest 8% of edges, in pixels.
+priv fn focal_point(f: [u8], w: u64, h: u64) -> Option<(f64, f64)> requires f.len() == w * h && w > 1 && h > 1 {
+    let g = Vec.with_capacity<f64>(w * h)
+    for y in 0..h {
+        let up = if y == 0 { 0 } else { y - 1 }
+        let down = std.num.min(y + 1, h - 1)
+        for x in 0..w {
+            let l = if x == 0 { 0 } else { x - 1 }
+            let r = std.num.min(x + 1, w - 1)
+            let gx = (f[y * w + r].to_f64() - f[y * w + l].to_f64()) / 255.0 / (r - l).to_f64()
+            let gy = (f[down * w + x].to_f64() - f[up * w + x].to_f64()) / 255.0 / (down - up).to_f64()
+            g.push(std.f64.sqrt(gx * gx + gy * gy))
+        }
+    }
+    let bar = percentile(g, 92.0)
+    let s = 0.0
+    let sx = 0.0
+    let sy = 0.0
+    for i in 0..g.len() {
+        if g[i] < bar { continue }
+        s += g[i]
+        sx += g[i] * (i % w).to_f64()
+        sy += g[i] * (i / w).to_f64()
+    }
+    if s < 1e-6 { .None } else { .Some((sx / s, sy / s)) }
+}
+
+/// Finds one shift that turns a frame into another (phase correlation).
+pub struct Panner {
+    w: u64
+    h: u64
+    rows: Fft
+    cols: Fft
+    wx: Vec<f64>
+    wy: Vec<f64>
+}
+
+priv fn hanning(n: u64) -> Vec<f64> {
+    let v = Vec.with_capacity<f64>(n)
+    for i in 0..n { v.push(0.5 - 0.5 * std.f64.cos(2.0 * std.f64.PI * i.to_f64() / (n - 1).to_f64())) }
+    v
+}
+
+pub fn Panner.new(w: u64, h: u64) -> Panner requires w > 1 && h > 1 {
+    Panner { w, h, rows: Fft.new(w), cols: Fft.new(h), wx: hanning(w), wy: hanning(h) }
+}
+
+priv fn plane_fft(p: Panner, mut re: Vec<f64>, mut im: Vec<f64>, back: bool) {
+    let r = Vec.filled<f64>(p.w, 0.0)
+    let i = Vec.filled<f64>(p.w, 0.0)
+    let tr = Vec.filled<f64>(p.w, 0.0)
+    let ti = Vec.filled<f64>(p.w, 0.0)
+    for y in 0..p.h {
+        for x in 0..p.w { r[x] = re[y * p.w + x]; i[x] = im[y * p.w + x] }
+        if back { p.rows.inverse(mut r, mut i, mut tr, mut ti) } else { p.rows.run(mut r, mut i, mut tr, mut ti) }
+        for x in 0..p.w { re[y * p.w + x] = r[x]; im[y * p.w + x] = i[x] }
+    }
+    let cr = Vec.filled<f64>(p.h, 0.0)
+    let ci = Vec.filled<f64>(p.h, 0.0)
+    let sr = Vec.filled<f64>(p.h, 0.0)
+    let si = Vec.filled<f64>(p.h, 0.0)
+    for x in 0..p.w {
+        for y in 0..p.h { cr[y] = re[y * p.w + x]; ci[y] = im[y * p.w + x] }
+        if back { p.cols.inverse(mut cr, mut ci, mut sr, mut si) } else { p.cols.run(mut cr, mut ci, mut sr, mut si) }
+        for y in 0..p.h { re[y * p.w + x] = cr[y]; im[y * p.w + x] = ci[y] }
+    }
+}
+
+/// How far `b` moved from `a`, right and down, in pixels. `.None` when no single shift explains it.
+pub fn Panner.shift(p: Panner, a: [u8], b: [u8]) -> Option<(i64, i64)> requires a.len() == p.w * p.h && b.len() == p.w * p.h {
+    // Two real pictures share one complex transform.
+    let n = p.w * p.h
+    let re = Vec.with_capacity<f64>(n)
+    let im = Vec.with_capacity<f64>(n)
+    for y in 0..p.h {
+        for x in 0..p.w {
+            let k = p.wx[x] * p.wy[y] / 255.0
+            re.push(a[y * p.w + x].to_f64() * k)
+            im.push(b[y * p.w + x].to_f64() * k)
+        }
+    }
+    plane_fft(p, mut re, mut im, false)
+    let cr = Vec.filled<f64>(n, 0.0)
+    let ci = Vec.filled<f64>(n, 0.0)
+    for y in 0..p.h {
+        for x in 0..p.w {
+            let k = y * p.w + x
+            let o = ((p.h - y) % p.h) * p.w + (p.w - x) % p.w
+            let ar = 0.5 * (re[k] + re[o])
+            let ai = 0.5 * (im[k] - im[o])
+            let br = 0.5 * (im[k] + im[o])
+            let bi = 0.5 * (re[o] - re[k])
+            let xr = ar * br + ai * bi
+            let xi = ai * br - ar * bi
+            let m = std.f64.sqrt(xr * xr + xi * xi) + 1e-9
+            cr[k] = xr / m
+            ci[k] = xi / m
+        }
+    }
+    plane_fft(p, mut cr, mut ci, true)
+    let at = arg_max(cr)
+    if cr[at] < 0.08 { return .None }
+    let dy = (at / p.w).to_i64()
+    let dx = (at % p.w).to_i64()
+    if dy > (p.h / 2).to_i64() { dy -= p.h.to_i64() }
+    if dx > (p.w / 2).to_i64() { dx -= p.w.to_i64() }
+    .Some((-dx, -dy))
+}
+
+/// `f` moved right and down, wrapping round the edges.
+priv fn rolled(f: [u8], w: u64, h: u64, by: (i64, i64)) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(f.len())
+    for y in 0..h {
+        for x in 0..w {
+            let sy = ((y.to_i64() - by.1) % h.to_i64() + h.to_i64()) % h.to_i64()
+            let sx = ((x.to_i64() - by.0) % w.to_i64() + w.to_i64()) % w.to_i64()
+            out.push(f[(sy * w.to_i64() + sx).to_u64()])
+        }
+    }
+    out
+}
+
+/// One join between shots, with the pictures it is judged by.
+pub struct Joint {
+    /// Where it happens.
+    pub at: u64
+    pub before: u64
+    pub after: u64
+    /// An act boundary with no hard cut on it.
+    pub soft: bool
+    /// 160-wide grays at `before - 2`, `before`, `after` and `after + 2`; empty past the film's ends.
+    pub grays: [Vec<u8>; 4]
+    /// The frames either side, for the contact sheet.
+    pub tiles: Vec<image.Image>
+}
+
+/// One join as reported.
+pub struct Seam {
+    pub at: u64
+    pub before: u64
+    pub after: u64
+    pub soft: bool
+    /// Frames from the nearest beat; negative is early.
+    pub beat: i64
+    /// How far the eye has to jump, in percent of the diagonal.
+    pub focal: Option<f64>
+    pub pan_before: Option<f64>
+    pub pan_after: Option<f64>
+    /// Frames from the cut to its loudest nearby attack; negative leads the picture.
+    pub sound: Option<i64>
+    pub dip_db: Option<f64>
+    pub act: str
+    pub tags: Vec<str>
+    pub detail: Vec<str>
+}
+
+pub fn Seam.label(s: Seam) -> str { if s.tags.len() == 0 { "plain" } else { std.text.join(s.tags, " ") } }
+
+pub struct Seams {
+    pub fps: f64
+    pub frames: u64
+    pub bpm: f64
+    pub cuts: Vec<u64>
+    pub rows: Vec<Seam>
+    /// Stretches of at least 0.8 s where the picture barely moves.
+    pub holds: Vec<(u64, u64)>
+}
+
+pub const MAX_CUTS: u64 = 40
+
+/// Frames from `frame` to the nearest beat.
+priv fn beat_offset(frame: f64, fps: f64, bpm: f64, phase: f64) -> i64 {
+    let period = 60.0 / bpm * fps
+    let r = rem(frame - phase * fps, period)
+    std.f64.round_ties_even(if r <= period / 2.0 { r } else { r - period }).to_i64()
+}
+
+priv fn speed(p: Option<(i64, i64)>, scale: f64) -> Option<f64> {
+    let .Some(m) = p else { return .None }
+    .Some(std.f64.sqrt((m.0 * m.0 + m.1 * m.1).to_f64()) / 2.0 * scale)
+}
+
+/// `k` frames at 60 fps, in frames of a film running `s` times as fast.
+priv fn at_60(k: f64, s: f64) -> i64 { std.f64.round_ties_even(k * s).to_i64() }
+
+/// What a join is judged against.
+pub struct SeamContext {
+    pub layout: Layout
+    pub fps: f64
+    pub frames: u64
+    /// The mix, and the foley and voice when they were rendered: only those can lead a cut.
+    pub mix: Option<SeamSound>
+    pub cues: Option<SeamSound>
+}
+
+priv fn read_joint(j: Joint, c: SeamContext, film: Film, panner: Panner) -> Seam {
+    let w = CUT_W
+    let h = c.layout.cut_h
+    let s = c.fps / 60.0
+    let at = j.at.to_i64()
+    let tags: Vec<str> = []
+    let detail: Vec<str> = []
+    if j.soft { tags.push("soft") }
+    let beat = beat_offset(j.at.to_f64(), c.fps, film.bpm, film.offset_sec)
+    detail.push("beat ${signed_int(beat)}f")
+    if -std.f64.round_ties_even(8.0 * s).to_i64() <= beat && beat <= -1 { tags.push("early") } else if beat == 0 { tags.push("on-beat") }
+
+    let focal: Option<f64> = .None
+    match (focal_point(j.grays[1], w, h), focal_point(j.grays[2], w, h)) {
+        (.Some(b), .Some(a)) => {
+            let jump = std.f64.hypot(a.0 - b.0, a.1 - b.1) / std.f64.hypot(w.to_f64(), h.to_f64()) * 100.0
+            focal = .Some(jump)
+            detail.push("focal ${fix(jump, 0)}%")
+            if jump < 8.0 { tags.push("match") }
+        }
+        _ => {}
+    }
+    let pb: Option<(i64, i64)> = if j.grays[0].len() > 0 { panner.shift(j.grays[0], j.grays[1]) } else { .None }
+    let pa: Option<(i64, i64)> = if j.grays[3].len() > 0 { panner.shift(j.grays[2], j.grays[3]) } else { .None }
+    let scale = c.layout.w.to_f64() / w.to_f64()
+    let sb = speed(pb, scale)
+    let sa = speed(pa, scale)
+    match (sb, sa) {
+        (.Some(b), .Some(a)) => {
+            let top = std.f64.max(a, b)
+            if top > 1.5 {
+                detail.push("pan ${fix(b, 0)}->${fix(a, 0)}px/f")
+                let m = pb ?? (0, 0)
+                let n = pa ?? (0, 0)
+                if m.0 * n.0 + m.1 * n.1 > 0 && std.f64.min(a, b) / top >= 0.6 { tags.push("carried-motion") }
+            }
+        }
+        _ => {}
+    }
+    let sound: Option<i64> = .None
+    let dip: Option<f64> = .None
+    if c.mix is .Some(mix) {
+        let led = c.cues.is_some()
+        let curve = if c.cues is .Some(x) { x.onset.clone() } else { mix.onset.clone() }
+        let win = span(at - at_60(15.0, s), at + at_60(7.0, s), c.frames)
+        let k = win.0 + arg_max(curve[win.0..win.1])
+        if curve[k] >= std.f64.max(0.25, 3.0 * median(curve)) {
+            let lead = k.to_i64() - at
+            let near = beat_offset(k.to_f64(), c.fps, film.bpm, film.offset_sec)
+            let half = beat_offset(k.to_f64() + std.f64.round_ties_even(30.0 / film.bpm * c.fps), c.fps, film.bpm, film.offset_sec)
+            sound = .Some(lead)
+            detail.push("sound ${signed_int(lead)}f")
+            if lead <= -at_60(2.0, s) && (led || std.num.min(gap(near), gap(half)) > 1) { tags.push("sound-leads") }
+        }
+        let wide = span(at - at_60(20.0, s), at + at_60(20.0, s), c.frames)
+        let ref = mean(mix.rms[wide.0..wide.1]) + 1e-9
+        // A gap is a sustained hole, not a sidechain dip.
+        let tight = span(at - at_60(6.0, s), at + at_60(6.0, s), c.frames)
+        let run: i64 = 0
+        let longest: i64 = 0
+        let low = 1e30
+        for f in tight.0..tight.1 {
+            let v = mix.rms[f]
+            run = if db((v + 1e-9) / ref) < -12.0 { run + 1 } else { 0 }
+            longest = std.num.max(longest, run)
+            low = std.f64.min(low, v)
+        }
+        let drop = db((low + 1e-9) / ref)
+        dip = .Some(drop)
+        if ref > 1e-4 {
+            if longest >= std.num.max(2, at_60(4.0, s)) { tags.push("audio-gap"); detail.push("dip ${fix(drop, 0)}dB") }
+            else if drop > -6.0 { tags.push("bridged") }
+        }
+    }
+    // A cut nudged a few frames early still opens its act.
+    let act = ""
+    for a in film.acts { if act == "" && a.from - at >= -2 && a.from - at <= 10 { act = a.id.clone() } }
+    if act != "" { tags.push("act:$act") }
+    Seam { at: j.at, before: j.before, after: j.after, soft: j.soft, beat, focal, pan_before: sb, pan_after: sa, sound, dip_db: dip, act: move act, tags: move tags, detail: move detail }
+}
+
+/// Runs of near-still picture at least 0.8 s long.
+priv fn find_holds(mean_change: [f64], fps: f64, cuts: Vec<u64>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: Option<u64> = .None
+    let n = mean_change.len()
+    for i in 0..n + 1 {
+        let still = i < n && mean_change[i] < 0.004 && !cuts.contains(i)
+        if still { if from.is_none() { from = .Some(i) }; continue }
+        if from is .Some(a) { if (i - a).to_f64() / fps >= 0.8 { out.push((a, i)) } }
+        from = .None
+    }
+    out
+}
+
+/// Reads every join. `joints` are in frame order.
+pub fn Seams.check(film: Film, c: SeamContext, cuts: Vec<u64>, joints: Vec<Joint>, mean_change: [f64]) -> Seams {
+    let panner = Panner.new(CUT_W, c.layout.cut_h)
+    let rows: Vec<Seam> = []
+    for j in joints { rows.push(read_joint(j, c, film, panner)) }
+    Seams { fps: c.fps, frames: c.frames, bpm: film.bpm, holds: find_holds(mean_change, c.fps, cuts), cuts: cuts.clone(), rows: move rows }
+}
+
+pub fn Seams.shots(s: Seams) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let last: u64 = 0
+    for c in s.cuts { out.push((c - last).to_f64() / s.fps); last = c }
+    out.push((s.frames - last).to_f64() / s.fps)
+    out
+}
+
+/// The report as text.
+pub fn Seams.lines(s: Seams, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let sec = s.frames.to_f64() / s.fps
+    let shots = sorted(s.shots())
+    out.push("SEAMS: $name (${s.frames} frames @ ${fix(s.fps, 0)} fps, ${fix(sec, 1)}s)")
+    out.push("beat grid: ${fix(s.bpm, 1)} BPM (cues)")
+    out.push("cuts: ${s.cuts.len()} (${fix(s.cuts.len().to_f64() / sec * 60.0, 0)}/min) · shot median ${fix(median(shots), 2)}s · min ${fix(shots[0], 2)}s · max ${fix(shots[shots.len() - 1], 2)}s")
+    out.push(rule(92))
+    out.push("${right("#", 3)} ${right("TIME", 7)} ${right("FRAME", 6)}  ${left("TAGS", 44)} DETAIL")
+    for i in 0..s.rows.len() {
+        let r = s.rows[i]
+        out.push("${right("${i + 1}", 3)} ${right(fix(std.f64.round_ties_even(r.at.to_f64() / s.fps * 1000.0) / 1000.0, 2), 6)}s ${right("${r.at}", 6)}  ${left(r.label(), 44)} ${std.text.join(r.detail, "  ")}")
+    }
+    if s.cuts.len() > MAX_CUTS { out.push("... ${s.cuts.len() - MAX_CUTS} more cuts not listed (--max-cuts)") }
+    out.push(rule(92))
+    for h in s.holds {
+        out.push("hold  ${right(fix(h.0.to_f64() / s.fps, 2), 6)}s–${right(fix(h.1.to_f64() / s.fps, 2), 6)}s  (${fix((h.1 - h.0).to_f64() / s.fps, 2)}s near-still)")
+    }
+    if s.rows.len() > 0 {
+        let parts: Vec<str> = []
+        for tag in ["early", "on-beat", "match", "carried-motion", "sound-leads", "bridged", "audio-gap"] {
+            let n: u64 = 0
+            for r in s.rows { if r.tags.contains(tag) { n += 1 } }
+            parts.push("$tag ${fix(n.to_f64() / s.rows.len().to_f64() * 100.0, 0)}%")
+        }
+        out.push("summary: ${std.text.join(parts, " · ")}")
+    }
+    out
+}

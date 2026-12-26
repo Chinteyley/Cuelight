@@ -1,0 +1,5 @@
+namespace studio.cli
+
+test "a take's file is named by its line and its key" {
+    assert take_file("vo.hook 1é", "1a2b3c4d5e") == "assets/voice/vo.hook_1_-1a2b3c4d.wav"
+}

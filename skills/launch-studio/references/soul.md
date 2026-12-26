@@ -1,18 +1,16 @@
 # Soul Cinema Mode (Hand-Made Tactile Craft, AV-Locked v2)
 
-Use the `soul` template when the brief calls for the warmth and humanity of an Anthropic, OpenAI (Studio Dumbar), or Apple film: textured hand-made paper, living film grain, dip-pen ink, pointillist murmurations, and signified kinetic type.
+Use this mode when the brief calls for the warmth and humanity of an Anthropic, OpenAI (Studio Dumbar), or Apple film: paper, dip-pen ink, pointillist murmurations, and signified kinetic type.
 
 ## The Four Laws
 
-1. **Hand-made, not rendered.** Textured paper (`Soul.makePaper`), living film grain (`Soul.makeGrain`), warm chiaroscuro light pool (`Soul.lightPool`), dip-pen wobble (`Soul.inkStroke`), and curved-arc pointillist morphs (`Soul.DotField`).
-2. **One Cue Sheet, zero drift.** Author every stroke, morph, shatter, and word entrance in `cues.json` on an exact integer-frame tempo (`100 BPM = 36 f/beat` or `120 BPM = 30 f/beat`). Never hardcode timestamps in `scene.js` or audio scripts.
+1. **One real material.** Pick the single texture this story is made of and use only its tool: paper someone writes on (`sheet`), ink someone draws (`pen`), or film someone shot (grain, as a shader). Everything else in the frame stays clean. Declare it as `treatment.texture` (`treatment.md`, "Shine and texture"). A pool of light is a light, not a texture: use it only where the scene has a lamp, window or flame.
+2. **One Cue Sheet, zero drift.** Author every stroke, morph, shatter, and word entrance in `cues.json` on an exact integer-frame tempo (`100 BPM = 36 f/beat` or `120 BPM = 30 f/beat`). Never hardcode timestamps in the scene.
 3. **A real dynamic arc with a deliberate breath.** Build from close-mic'd touch → heartbeat → invention motif → **~1 s near-silence & bare paper breath** → audio-reactive drop → ember loop back into frame 0.
-4. **Audio-reactive & seek-independent.** Use `Soul.DotField.renderMorph(...)` (pure function of `t` — zero mutable seek history) and drive light-pool warmth, dot-field scale punches, and ink-ray swell directly from `Tel.kick(t)`, `Tel.bass(t)`, and `Tel.motif(t)`. Keep typography crisp and grounded.
+4. **Audio-reactive & seek-independent.** Every part is a function of time, so drive a flock's size, ink swell, or the scene's own light directly from `tel.kick(at)`, `tel.bass(at)`, and `tel.motif(at)`. Keep typography crisp and grounded.
 
-## Key API (`assets/soul-canvas.js`)
-- `Soul.makePaper(W, H, opts)` / `Soul.makeGrain({ seed, tiles })`
-- `Soul.lightPool(ctx, x, y, r, opts)` / `Soul.vignette(ctx, W, H, opts)` / `Soul.iris(ctx, W, H, cx, cy, r)`
-- `Soul.inkStroke(ctx, pts, { progress, width, color, seed, amp })` / `Soul.arcPts(cx, cy, r, a0, a1)`
-- `Soul.sampleShape(drawFn, { step, scale })`
-- `field.renderMorph(ctx, t, { fromTargets, toTargets, fromFill, toFill, progress, swirl, scale, color, alpha })`
-- `Soul.drawWord(ctx, word, cx, cy, { size, weight, color, mode: 'ink'|'weight'|'breathe'|'shatter'|'tremble', t, seed, alpha, italic })`
+## The tools (`launch parts kit`)
+- **Paper:** `sheet` (torn or cut, with grain), `tape`, `sticker`, `stamp`.
+- **Ink:** `pen` draws through points as if by hand, `loop_around` circles a thing, `pen_arrow` and `pen_tick` point and check.
+- **Dots:** `dots_over` scatters, `dots_in` fills letters or a logo, and `flock` flies one picture into the next.
+- **Words:** `lay` and `reveal`, letter by letter where a word is being written.

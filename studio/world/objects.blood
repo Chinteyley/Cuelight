@@ -1,0 +1,547 @@
+/// Ready-made things at their real size, standing on y = 0 and facing +z.
+///
+/// ```blood
+/// s.laptop(Laptop { screen: .Some(ui), lid: 108.0 }, at(0.0, 0.0, 0.0).yaw(-18.0))
+/// s.phone(Phone { screen: .Some(app) }, at(0.0, 0.075, 0.0).pitch(-12.0))
+/// ```
+namespace world
+
+const MM: f64 = 0.001
+
+// Field defaults must be plain calls, so each finish an object starts with has a name.
+priv fn bare_metal() -> Material { aluminium() }
+priv fn warm_metal() -> Material { aluminium(draw.hex(0xB9B4AC)) }
+priv fn frosted() -> Material { Material { color: draw.hex(0xC9C4BB), rough: 0.38, chalk: 0.2, wear: 0.15 } }
+priv fn pale_plastic() -> Material { plastic() }
+priv fn red_plastic() -> Material { plastic(draw.hex(0xD8412F)) }
+priv fn satin_gold() -> Material { gold() }
+priv fn brown_board() -> Material { cardboard() }
+priv fn brown_tape() -> Material { Material { color: draw.hex(0xB98F5E), rough: 0.34, shine: 0.9, chalk: 0.2, wear: 0.6 } }
+priv fn oiled_oak() -> Material { oak() }
+priv fn plain_wall() -> Material { painted_wall() }
+priv fn stoneware() -> Material { Material { color: draw.hex(0xE9E1D2), rough: 0.5, shine: 0.6, wear: 0.4 } }
+priv fn linen() -> Material { Material { color: draw.hex(0xEFE3CC), rough: 0.9, soft: 0.5, thin: true, wear: 0.3 } }
+priv fn dark_enamel() -> Material { Material { color: draw.hex(0x2B2D2E), rough: 0.6, shine: 0.5, wear: 0.4 } }
+
+// --- laptop ---------------------------------------------------------------------------------
+
+/// A 14-inch laptop. Its display is 302 by 196 mm: draw the screen at 1512 by 982.
+pub struct Laptop {
+    pub screen: Option<draw.Image> = .None
+    /// Degrees between the keyboard and the display: 0 is shut, 110 is comfortable.
+    pub lid: f64 = 110.0
+    pub level: f64 = 1.0
+    pub finish: Material = bare_metal()
+    /// A mark on the back of the lid, centred; size it in metres.
+    pub badge: Option<Outline> = .None
+}
+
+pub const LAPTOP_W: f64 = 0.3126
+pub const LAPTOP_D: f64 = 0.2212
+priv const KEY: f64 = 0.0188
+
+/// Where a point of the 1512 by 982 screen drawing ends up on the laptop: for a label, a cursor or a
+/// camera move. Pass it through the laptop's own place with `Place.point`.
+pub fn Laptop.on_screen(l: Laptop, x: f64, y: f64) -> (f64, f64, f64) {
+    at(0.0, 0.0117, -LAPTOP_D * 0.5).pitch(90.0 - l.lid).point((x - 756.0) * 0.0002, 0.1145 - (y - 491.0) * 0.0002, 0.0)
+}
+
+pub fn Scene.laptop(mut s: Scene, how: Laptop = Laptop {}, where_: Place = HERE) needs { World, draw.Stage } {
+    let keys = keyboard_picture()
+    s.group(where_) { s =>
+        let w = LAPTOP_W
+        let d = LAPTOP_D
+        let top = 0.0114
+        // The deck is one piece of metal with openings for the keyboard, the pad and the hinge.
+        let kw = 14.5 * KEY + 1.4 * MM
+        let kh = 6.0 * KEY + 1.4 * MM
+        let kz = -0.0355 // middle of the keyboard
+        let pz = 0.0655  // middle of the trackpad
+        let deck = plate(w, d, 0.0115, true)
+            .cut(plate(kw, kh, 0.0030).shift(0.0, -kz))
+            .cut(plate(0.1304, 0.0774, 0.0034).shift(0.0, -pz))
+            .cut(plate(0.262, 0.012, 0.0008).shift(0.0, d * 0.5 + 0.0002))
+        s.add(slab(move deck, 0.0078, 0.0005, 0.0002), how.finish, flat(top - 0.0039, 0.0))
+        s.add(slab(plate(w - 0.0006, d - 0.0006, 0.0112, true), 0.0030, 0.0001, 0.0026), how.finish, flat(top - 0.00945, 0.0))
+        for x in [-0.128f64, 0.128] { for z in [-0.084f64, 0.084] { s.add(cylinder(0.0062, 0.0012, 0.0004), rubber(), at(x, 0.0005, z)) } }
+        let black = Material { color: draw.hex(0x1B1B1D), rough: 0.62, shine: 0.6, wear: 0.2 }
+        s.add(slab(plate(kw + 0.002, kh + 0.002, 0.003), 0.0008, 0.0), black, flat(top - 0.0021, kz))
+        s.add(slab(plate(0.1300, 0.0770, 0.0032), 0.0010, 0.00025), Material { rough: 0.36, grain: .None, ..how.finish }, flat(top - 0.00056, pz))
+
+        // Keys: one shape per width, one picture of the legends laid over all of them.
+        let legend = Material {
+            color: draw.hex(0x1D1D1F), rough: 0.55, shine: 0.7, grain: .None, wear: 0.5
+            picture: .Some(keys), tile: math.Vec2.new((14.5 * KEY).to_f32(), (6.0 * KEY).to_f32())
+        }
+        for k in key_plan() {
+            let kx = (k.x + k.w * 0.5 - 7.25) * KEY
+            let ky = (3.0 - k.y - k.h * 0.5) * KEY
+            s.add(
+                slab(plate(k.w * KEY - 0.0024, k.h * KEY - (if k.h < 1.0 { 0.0009 } else { 0.0024 }), 0.0017, true), 0.0011, 0.00028)
+                Material { offset: math.Vec2.new(kx.to_f32(), ky.to_f32()), ..legend }
+                flat(top - 0.0006, kz - ky).shift(kx, 0.0, 0.0)
+            )
+        }
+        let hole = Material { color: draw.hex(0x0A0A0B), rough: 0.9, shine: 0.2, wear: 0.0 }
+        for x in [-0.1463f64, 0.1463] { s.add(slab(plate(0.0100, 0.1080, 0.0004), 0.0001, 0.0), Material { grain: .Holes, ..how.finish }, flat(top - 0.00003, kz).shift(x, 0.0, 0.0)) }
+        // Ports on the left, one on the right.
+        for z in [-0.086f64, -0.066, -0.052] { s.add(panel(plate(if z < -0.08 { 0.0165 } else { 0.0090 }, 0.0031, 0.00155)), hole, at(-w * 0.5 - 0.00003, 0.0072, z).yaw(-90.0)) }
+        s.add(panel(plate(0.0090, 0.0031, 0.00155)), hole, at(w * 0.5 + 0.00003, 0.0072, -0.066).yaw(90.0))
+
+        // --- the lid turns about the back edge
+        s.add(cylinder(0.0033, 0.2612, 0.0004), black, at(0.0, top - 0.0036, -d * 0.5 + 0.0036).roll(90.0))
+        s.group(at(0.0, top + 0.0003, -d * 0.5).pitch(90.0 - how.lid)) { s =>
+            s.add(slab(plate(w, d, 0.0115, true), 0.0038, 0.0005, 0.0016), how.finish, at(0.0, d * 0.5, -0.0022))
+            s.add(slab(plate(w - 0.0030, d - 0.0030, 0.0102, true), 0.0006, 0.0002), black_glass(), at(0.0, d * 0.5, -0.00030))
+            s.display(0.3024, 0.1964, 0.0030, how.screen, how.level, at(0.0, 0.1145, 0.00004))
+            s.add(panel(disc(0.0011)), Material { color: draw.hex(0x10131C), coat: 1.0, coat_rough: 0.05, wear: 0.0 }, at(0.0, d - 0.0045, 0.00005))
+            if how.badge is .Some(mark) {
+                s.add(slab(mark.clone(), 0.0002, 0.00005), Material { rough: 0.16, grain: .None, wear: 0.1, ..how.finish }, at(0.0, d * 0.5, -0.00414).yaw(180.0))
+            }
+        }
+    }
+}
+
+priv struct Key { x: f64, y: f64, w: f64, h: f64 = 1.0, a: str = "", b: str = "", at: i64 = 0 } // at: -1 left, 0 middle, 1 right
+
+priv fn row(mut out: Vec<Key>, y: f64, keys: [(f64, str, str, i64)]) {
+    let x = 0.0
+    for k in keys { out.push(Key { x, y, w: k.0, a: k.1, b: k.2, at: k.3 }); x += k.0 }
+}
+/// Lying face up, at height `y`.
+priv fn flat(y: f64, z: f64) -> Place { at(0.0, y, z).pitch(-90.0) }
+
+/// An ANSI keyboard in key units from the top left.
+priv fn key_plan() -> Vec<Key> {
+    let out: Vec<Key> = []
+    row(mut out, 0.0, [(1.5, "esc", "", -1), (1.0, "F1", "", 2), (1.0, "F2", "", 2), (1.0, "F3", "", 2), (1.0, "F4", "", 2), (1.0, "F5", "", 2), (1.0, "F6", "", 2)
+        (1.0, "F7", "", 2), (1.0, "F8", "", 2), (1.0, "F9", "", 2), (1.0, "F10", "", 2), (1.0, "F11", "", 2), (1.0, "F12", "", 2), (1.0, "", "", 0)])
+    row(mut out, 1.0, [(1.0, "`", "~", 0), (1.0, "1", "!", 0), (1.0, "2", "@", 0), (1.0, "3", "#", 0), (1.0, "4", "$$", 0), (1.0, "5", "%", 0), (1.0, "6", "^", 0)
+        (1.0, "7", "&", 0), (1.0, "8", "*", 0), (1.0, "9", "(", 0), (1.0, "0", ")", 0), (1.0, "-", "_", 0), (1.0, "=", "+", 0), (1.5, "delete", "", 1)])
+    row(mut out, 2.0, [(1.5, "tab", "", -1), (1.0, "Q", "", 0), (1.0, "W", "", 0), (1.0, "E", "", 0), (1.0, "R", "", 0), (1.0, "T", "", 0), (1.0, "Y", "", 0)
+        (1.0, "U", "", 0), (1.0, "I", "", 0), (1.0, "O", "", 0), (1.0, "P", "", 0), (1.0, "[", "{", 0), (1.0, "]", "}", 0), (1.0, "\\", "|", 0)])
+    row(mut out, 3.0, [(1.75, "caps lock", "", -1), (1.0, "A", "", 0), (1.0, "S", "", 0), (1.0, "D", "", 0), (1.0, "F", "", 0), (1.0, "G", "", 0), (1.0, "H", "", 0)
+        (1.0, "J", "", 0), (1.0, "K", "", 0), (1.0, "L", "", 0), (1.0, ";", ":", 0), (1.0, "'", "\"", 0), (1.75, "return", "", 1)])
+    row(mut out, 4.0, [(2.25, "shift", "", -1), (1.0, "Z", "", 0), (1.0, "X", "", 0), (1.0, "C", "", 0), (1.0, "V", "", 0), (1.0, "B", "", 0), (1.0, "N", "", 0)
+        (1.0, "M", "", 0), (1.0, ",", "<", 0), (1.0, ".", ">", 0), (1.0, "/", "?", 0), (2.25, "shift", "", 1)])
+    row(mut out, 5.0, [(1.0, "fn", "", -1), (1.0, "control", "", -1), (1.0, "option", "", -1), (1.25, "command", "", -1), (5.0, "", "", 0), (1.25, "command", "", 1), (1.0, "option", "", 1)])
+    out.push(Key { x: 11.5, y: 5.5, w: 1.0, h: 0.5, a: "◀", at: 3 })
+    out.push(Key { x: 12.5, y: 5.0, w: 1.0, h: 0.5, a: "▲", at: 3 })
+    out.push(Key { x: 12.5, y: 5.5, w: 1.0, h: 0.5, a: "▼", at: 3 })
+    out.push(Key { x: 13.5, y: 5.5, w: 1.0, h: 0.5, a: "▶", at: 3 })
+    out
+}
+
+priv fn keyboard_picture() -> draw.Image needs { World, draw.Stage } {
+    screen("keyboard", 2320.0, 960.0) { c =>
+        c.fill(draw.ink(draw.hex(0x1D1D1F)))
+        let white = draw.ink(draw.hex(0xE9E9EA))
+        let big = draw.font("system", 43.0, weight: 400.0)
+        let small = draw.font("system", 24.0, weight: 400.0)
+        let tiny = draw.font("system", 18.0, weight: 400.0)
+        let u = 160.0
+        for k in key_plan() {
+            let x = k.x * u
+            let y = k.y * u
+            let cx = x + k.w * u * 0.5
+            let cy = y + k.h * u * 0.5
+            match k.at {
+                2 => { let _ = c.text(k.a, cx, cy + 34.0, small, white, .Center) }
+                3 => { let _ = c.text(k.a, cx, cy + 7.0, tiny, white, .Center) }
+                -1 => { let _ = c.text(k.a, x + 25.0, y + u - 32.0, small, white, .Left) }
+                1 => { let _ = c.text(k.a, x + k.w * u - 25.0, y + u - 32.0, small, white, .Right) }
+                _ => {
+                    if k.b == "" { let _ = c.text(k.a, cx, cy + 15.0, big, white, .Center) } else {
+                        let _ = c.text(k.b, cx, cy - 13.0, big.at(36.0), white, .Center)
+                        let _ = c.text(k.a, cx, cy + 38.0, big.at(36.0), white, .Center)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// --- phone ----------------------------------------------------------------------------------
+
+/// A 6.3-inch phone standing on its bottom edge, centred on its own middle: put it at y = 0.0748 to
+/// stand on a table. Draw the screen at 402 by 874.
+pub struct Phone {
+    pub screen: Option<draw.Image> = .None
+    pub level: f64 = 1.0
+    pub frame: Material = warm_metal()
+    pub back: Material = frosted()
+    /// The black pill at the top of the display.
+    pub island: bool = true
+    pub badge: Option<Outline> = .None
+}
+
+pub const PHONE_W: f64 = 0.0715
+pub const PHONE_H: f64 = 0.1496
+pub const PHONE_T: f64 = 0.0083
+
+/// Where a point of the 402 by 874 screen drawing ends up on the phone, as for a laptop.
+pub fn Phone.on_screen(p: Phone, x: f64, y: f64) -> (f64, f64, f64) {
+    let k = 0.0668 / 402.0
+    ((x - 201.0) * k, (437.0 - y) * k, PHONE_T * 0.5 + 0.00028)
+}
+
+priv fn side_key(long: f64) -> Shape { slab(plate(0.0030, long, 0.0015), 0.0014, 0.0004) }
+
+pub fn Scene.phone(mut s: Scene, how: Phone = Phone {}, where_: Place = HERE) {
+    s.group(where_) { s =>
+        let w = PHONE_W
+        let h = PHONE_H
+        let t = PHONE_T
+        let hole = Material { color: draw.hex(0x0A0A0B), rough: 0.9, shine: 0.2, wear: 0.0 }
+        s.add(slab(plate(w, h, 0.0122, true), t, 0.0017), how.frame)
+        s.add(slab(plate(w - 0.0024, h - 0.0024, 0.0111, true), 0.0010, 0.00045), black_glass(), at(0.0, 0.0, t * 0.5 - 0.00025))
+        s.display(0.0668, 0.0668 * 874.0 / 402.0, 0.0094, how.screen, how.level, at(0.0, 0.0, t * 0.5 + 0.00028))
+        if how.island && how.screen.is_some() {
+            s.add(panel(plate(0.0205, 0.0060, 0.0030)), Material { coat_ior: 1.3, ..black_glass() }, at(0.0, h * 0.5 - 0.0071, t * 0.5 + 0.00031))
+        }
+        // Buttons, antenna bands, and the bottom edge.
+        s.add(side_key(0.0066), how.frame, at(-w * 0.5 + 0.0003, 0.0420, 0.0).yaw(-90.0))
+        s.add(side_key(0.0112), how.frame, at(-w * 0.5 + 0.0003, 0.0295, 0.0).yaw(-90.0))
+        s.add(side_key(0.0112), how.frame, at(-w * 0.5 + 0.0003, 0.0160, 0.0).yaw(-90.0))
+        s.add(side_key(0.0180), how.frame, at(w * 0.5 - 0.0003, 0.0230, 0.0).yaw(90.0))
+        let band = Material { color: draw.hex(0x8F8B84), rough: 0.6, wear: 0.0 }
+        for x in [-1.0f64, 1.0] { for y in [-1.0f64, 1.0] { s.add(poster(t - 0.0036, 0.0009), band, at(x * (w * 0.5 + 0.00002), y * (h * 0.5 - 0.0165), 0.0).yaw(x * 90.0)) } }
+        s.group(at(0.0, -h * 0.5 - 0.00002, 0.0).pitch(90.0)) { s =>
+            s.add(panel(plate(0.0089, 0.0030, 0.0015)), hole)
+            for x in [-1.0f64, 1.0] { for i in 0..5u64 { s.add(panel(disc(0.00072)), hole, at(x * (0.0105 + i.to_f64() * 0.0025), 0.0, 0.0)) } }
+        }
+        // --- the back
+        s.group(at(0.0, 0.0, -t * 0.5).yaw(180.0)) { s =>
+            s.add(slab(plate(w - 0.0026, h - 0.0026, 0.0110, true), 0.0010, 0.0004), how.back, at(0.0, 0.0, -0.0003))
+            s.group(at(-w * 0.5 + 0.0205, h * 0.5 - 0.0208, 0.0002)) { s =>
+                s.add(slab(plate(0.0365, 0.0370, 0.0098, true), 0.0024, 0.0008), how.back, at(0.0, 0.0, 0.0006))
+                for q in [(-0.0083f64, 0.0084f64), (-0.0083f64, -0.0084f64), (0.0088f64, 0.0f64)] {
+                    s.group(at(q.0, q.1, 0.0018)) { s =>
+                        s.add(slab(disc(0.0077).cut(disc(0.0065)), 0.0028, 0.0004), Material { rough: 0.3, ..how.frame }, at(0.0, 0.0, 0.0006))
+                        s.add(slab(disc(0.0066), 0.0006, 0.0001), black_glass(), at(0.0, 0.0, 0.0012))
+                        s.add(panel(disc(0.0036)), Material { color: draw.hex(0x0B0E18), coat: 1.0, coat_rough: 0.05, coat_ior: 1.9, wear: 0.0 }, at(0.0, 0.0, 0.00153))
+                        s.add(panel(disc(0.0016)), Material { color: draw.hex(0x1A2238), coat: 1.0, coat_rough: 0.05, coat_ior: 2.0, wear: 0.0 }, at(0.0, 0.0, 0.00156))
+                    }
+                }
+                s.add(slab(disc(0.0030), 0.0006, 0.0002), Material { color: draw.hex(0xF4EFD9), rough: 0.25, coat: 0.6, wear: 0.0 }, at(0.0092, 0.0125, 0.0017))
+                s.add(slab(disc(0.0028), 0.0006, 0.0002), black_glass(), at(0.0092, -0.0125, 0.0017))
+            }
+            if how.badge is .Some(mark) { s.add(slab(mark.clone(), 0.0002, 0.00005), Material { rough: 0.12, coat: 0.0, ..how.back }, at(0.0, 0.0, 0.00022)) }
+        }
+    }
+}
+
+// --- from a 3D shot into the 2D stage, and back ---------------------------------------------
+
+/// The camera a push-in ends on: the laptop's display fills a `w` by `h` frame, edge to edge and
+/// square on, so the picture on it lies exactly where the 2D stage does. Draw the display with
+/// [[as_stage]], get there with [[Camera.toward]], then draw the same thing in 2D:
+///
+/// ```blood
+/// let ui = screen("ui", 1512.0, 982.0) { mut c => as_stage(mut c, 1080.0, 1350.0); app(t, mut c) }
+/// let laptop = Laptop { screen: .Some(ui) }
+/// let s = Scene.new(wide.toward(laptop.close_up(place, 1080.0, 1350.0), k))   // k from 0 to 1
+/// ```
+///
+/// Cross-fade to the 2D drawing over the last 0.1 s: that hides the glass. `lens` is in millimetres;
+/// the wide camera's own looks calmest. What the frame's shape leaves out is cut off evenly.
+pub fn Laptop.close_up(l: Laptop, where_: Place, w: f64, h: f64, lens: f64 = 50.0) -> Camera {
+    square_to(on(where_, l.on_screen(756.0, 491.0)), on(where_, l.on_screen(1512.0, 491.0)), on(where_, l.on_screen(756.0, 0.0)), w, h, lens)
+}
+
+/// The camera at which the phone's display fills a `w` by `h` frame, as for a laptop. In a 9:16 frame
+/// the display's width fits, and the island is outside the picture. The camera turns with the phone.
+pub fn Phone.close_up(p: Phone, where_: Place, w: f64, h: f64, lens: f64 = 50.0) -> Camera {
+    square_to(on(where_, p.on_screen(201.0, 437.0)), on(where_, p.on_screen(402.0, 437.0)), on(where_, p.on_screen(201.0, 0.0)), w, h, lens)
+}
+
+/// Call this first when drawing a display, and the rest is in the film's own `w` by `h` units: the
+/// function that draws the 2D stage then draws the display too, and [[Laptop.close_up]] lines them up.
+/// The display shows a little more than the stage, so paint the background with `Canvas.fill`.
+pub fn as_stage(mut c: draw.Canvas, w: f64, h: f64) {
+    let k = std.f64.min(c.w / w, c.h / h)
+    c.shift((c.w - w * k) * 0.5, (c.h - h * k) * 0.5)
+    c.scale(k)
+}
+
+/// The camera part of the way from `a` (0) to `b` (1). It closes in at a steady rate, and what it is
+/// heading for crosses the frame at an even speed, where a plain blend rushes at the near end. Ease
+/// `k` yourself. Going back is the same path: let `k` fall to 0.
+pub fn Camera.toward(a: Camera, b: Camera, k: f64) -> Camera {
+    let va = p_sub(a.at, a.to)
+    let vb = p_sub(b.at, b.to)
+    let da = p_len(va)
+    let db = p_len(vb)
+    // The path is worked out from the wider end.
+    if db / b.lens > da / a.lens { return b.toward(a, 1.0 - k) }
+    let d = zoom_mix(da, db, k)
+    let lens = zoom_mix(a.lens, b.lens, k)
+    let to = p_mix(a.to, b.to, 1.0 - (1.0 - k) * (d / lens) / (da / a.lens))
+    let way = p_mix((va.0 / da, va.1 / da, va.2 / da), (vb.0 / db, vb.1 / db, vb.2 / db), k)
+    let r = d / p_len(way)
+    let open = mix(if a.fstop > 0.0 { 1.0 / a.fstop } else { 0.0 }, if b.fstop > 0.0 { 1.0 / b.fstop } else { 0.0 }, k)
+    Camera {
+        at: (to.0 + way.0 * r, to.1 + way.1 * r, to.2 + way.2 * r), to, lens
+        fstop: if open > 0.0 { 1.0 / open } else { 0.0 }
+        focus: zoom_mix(if a.focus > 0.0 { a.focus } else { da }, if b.focus > 0.0 { b.focus } else { db }, k)
+        roll: mix(a.roll, b.roll, k), exposure: mix(a.exposure, b.exposure, k)
+    }
+}
+
+/// Looks straight at a flat rectangle, given the middle of it, of its right edge and of its top edge,
+/// from where the biggest `w` by `h` piece of it fills the frame.
+priv fn square_to(middle: (f64, f64, f64), right: (f64, f64, f64), top: (f64, f64, f64), w: f64, h: f64, lens: f64) -> Camera {
+    let x = p_sub(right, middle)
+    let y = p_sub(top, middle)
+    let out = v3(x.0, x.1, x.2).cross(v3(y.0, y.1, y.2)).normalize_or_zero()
+    let near_: Camera = Camera { at: (middle.0 + out.x.to_f64(), middle.1 + out.y.to_f64(), middle.2 + out.z.to_f64()), to: middle, lens }
+    let e = near_.eye(w, h)
+    let d = std.f64.min(p_len(y), p_len(x) * h / w) / e.tan
+    let side = v3(x.0, x.1, x.2)
+    let roll = std.f64.atan2(side.dot(e.y).to_f64(), side.dot(e.x).to_f64()) * 180.0 / std.f64.PI
+    Camera { at: (middle.0 + out.x.to_f64() * d, middle.1 + out.y.to_f64() * d, middle.2 + out.z.to_f64() * d), roll, ..near_ }
+}
+
+priv fn on(p: Place, q: (f64, f64, f64)) -> (f64, f64, f64) { p.point(q.0, q.1, q.2) }
+priv fn p_sub(a: (f64, f64, f64), b: (f64, f64, f64)) -> (f64, f64, f64) { (a.0 - b.0, a.1 - b.1, a.2 - b.2) }
+priv fn p_len(a: (f64, f64, f64)) -> f64 { std.f64.sqrt(a.0 * a.0 + a.1 * a.1 + a.2 * a.2) }
+priv fn mix(a: f64, b: f64, k: f64) -> f64 { a + (b - a) * k }
+priv fn p_mix(a: (f64, f64, f64), b: (f64, f64, f64), k: f64) -> (f64, f64, f64) { (mix(a.0, b.0, k), mix(a.1, b.1, k), mix(a.2, b.2, k)) }
+/// Halfway from 1 to 4 is 2: the same change in size every step.
+priv fn zoom_mix(a: f64, b: f64, k: f64) -> f64 { std.f64.exp(mix(std.f64.ln(a), std.f64.ln(b), k)) }
+
+// --- key, button ----------------------------------------------------------------------------
+
+/// One mechanical key on a plate. Its legend is a picture 16 mm square laid on the top.
+pub struct Keycap {
+    pub legend: Option<draw.Image> = .None
+    /// Width in key units: 1.25 for command, 2.25 for return.
+    pub units: f64 = 1.0
+    /// 0 is up, 1 is pressed all the way.
+    pub press: f64 = 0.0
+    pub finish: Material = pale_plastic()
+    /// The plate and switch below; turn off to line up your own keys at 19.05 mm.
+    pub base: bool = true
+}
+
+pub fn Scene.keycap(mut s: Scene, how: Keycap = Keycap {}, where_: Place = HERE) {
+    s.group(where_) { s =>
+        let w = 0.01905 * how.units - 0.00095
+        let up = 0.0062 - 0.0036 * std.f64.clamp(how.press, 0.0, 1.0)
+        if how.base {
+            s.add(slab(plate(w + 0.0130, 0.0311, 0.0060, true).cut(plate(w + 0.0012, 0.0193, 0.0016)), 0.0085, 0.0010, 0.0012), Material { color: draw.hex(0xDAD7D0), ..plastic() }, at(0.0, 0.00425, 0.0).pitch(-90.0))
+            s.add(slab(plate(w + 0.0110, 0.0291, 0.0050), 0.0014, 0.0002), Material { color: draw.hex(0x26262A), ..plastic() }, at(0.0, 0.0009, 0.0).pitch(-90.0))
+            s.add(block(0.0140, 0.0052, 0.0140, 0.0006), Material { color: draw.hex(0x2B2B2F), ..plastic() }, at(0.0, 0.0040, 0.0))
+        }
+        let tile = 0.016f32
+        s.add(keytop(w, 0.0181, 0.0092), Material {
+            grain: if how.legend.is_some() { .None } else { how.finish.grain }, picture: how.legend, tile: math.Vec2.new(tile, tile), ..how.finish
+        }, at(0.0, up, 0.0))
+    }
+}
+
+/// A big round button in a metal ring, `r` metres across the cap's radius.
+pub struct Button {
+    pub r: f64 = 0.020
+    pub press: f64 = 0.0
+    pub finish: Material = red_plastic()
+    pub ring: Material = bare_metal()
+}
+
+pub fn Scene.button(mut s: Scene, how: Button = Button {}, where_: Place = HERE) {
+    s.group(where_) { s =>
+        let r = how.r
+        let up = r * 0.30 * (1.0 - 0.8 * std.f64.clamp(how.press, 0.0, 1.0))
+        s.add(lathe([(r * 1.04, 0.0), (r * 1.42, 0.0), (r * 1.36, r * 0.26), (r * 1.10, r * 0.30), (r * 1.04, r * 0.24), (r * 1.04, 0.0)], r * 0.05), how.ring)
+        s.add(lathe([(0.0, 0.0), (r, 0.0), (r, r * 0.26), (r * 0.55, r * 0.36), (0.0, r * 0.38)], r * 0.09), how.finish, at(0.0, up, 0.0))
+    }
+}
+
+// --- coin -----------------------------------------------------------------------------------
+
+/// A struck coin on edge, facing +z, centred on its middle.
+pub struct Coin {
+    pub r: f64 = 0.0130
+    pub thick: f64 = 0.0024
+    /// What is raised on each side; it is scaled to fit.
+    pub face: Option<Outline> = .None
+    pub back: Option<Outline> = .None
+    pub metal: Material = satin_gold()
+}
+
+pub fn Scene.coin(mut s: Scene, how: Coin = Coin {}, where_: Place = HERE) {
+    s.group(where_) { s =>
+        let r = how.r
+        let t = how.thick
+        let reeds = 110.0
+        let ridge = r * 0.0085
+        let edge: Vec<(f64, f64)> = []
+        for i in 0..880u64 {
+            let a = i.to_f64() / 880.0 * std.f64.TAU
+            let k = r - ridge * std.f64.pow(0.5 - 0.5 * std.f64.cos(a * reeds), 0.7)
+            edge.push((std.f64.cos(a) * k, std.f64.sin(a) * k))
+        }
+        let field = t - 0.00064
+        s.add(slab(Outline { loops: [move edge] }.cut(disc(r * 0.905)), t, 0.00022), how.metal)
+        s.add(slab(disc(r * 0.915), field, 0.0), Material { rough: how.metal.rough * 0.85, ..how.metal })
+        let relief = Material { rough: how.metal.rough * 1.25, ..how.metal }
+        for side in [(0.0f64, how.face.clone()), (180.0f64, how.back.clone())] {
+            s.group(at(0.0, 0.0, 0.0).yaw(side.0)) { s =>
+                for i in 0..64u64 {
+                    let a = i.to_f64() / 64.0 * 360.0
+                    s.add(ball(r * 0.020), relief, at(0.0, 0.0, field * 0.5).roll(a).shift(r * 0.845, 0.0, 0.0).stretch(1.0, 1.0, 0.7))
+                }
+                if side.1 is .Some(mark) {
+                    let b = mark.bounds()
+                    let k = r * 1.18 / std.f64.hypot(b.2 - b.0, b.3 - b.1)
+                    s.add(slab(mark.centered().scale(k), 0.0008, 0.00016), relief, at(0.0, 0.0, field * 0.5 - 0.00012))
+                }
+            }
+        }
+    }
+}
+
+// --- shipping box ---------------------------------------------------------------------------
+
+/// A corrugated shipping box, `w` wide, `h` high and `d` deep outside.
+pub struct Box {
+    pub w: f64 = 0.24
+    pub h: f64 = 0.14
+    pub d: f64 = 0.18
+    /// 0 is taped shut, 1 has all four flaps folded back.
+    pub open: f64 = 0.0
+    pub finish: Material = brown_board()
+    pub tape: Material = brown_tape()
+    /// Printed on the front, sized in metres.
+    pub mark: Option<Outline> = .None
+    pub ink: draw.Color = draw.Color { r: 0.16, g: 0.13, b: 0.11, a: 1.0 }
+}
+
+/// The same stuff cut from another part of the sheet.
+priv fn moved(m: Material, i: f64) -> Material { Material { offset: math.Vec2.new((0.037 * i).to_f32(), (0.061 * i).to_f32()), ..m } }
+
+pub fn Scene.box(mut s: Scene, how: Box = Box {}, where_: Place = HERE) {
+    s.group(where_) { s =>
+        let w = how.w
+        let h = how.h
+        let d = how.d
+        let t = 0.004
+        let k = std.f64.clamp(how.open, 0.0, 1.0)
+        let outer = std.f64.smoothstep(0.0, 1.0, k / 0.72)
+        let inner = std.f64.smoothstep(0.0, 1.0, (k - 0.30) / 0.70)
+        s.add(board(w - 2.0 * t, d - 2.0 * t, t), moved(how.finish, 1.0), at(0.0, t * 0.5, 0.0).pitch(-90.0))
+        for side in [(0.0f64, 2.0f64), (180.0f64, 3.0f64)] {
+            // Front and back, with the long flaps that meet on top.
+            s.group(at(0.0, 0.0, 0.0).yaw(side.0)) { s =>
+                s.add(board(w - 2.0 * t, h, t), moved(how.finish, side.1), at(0.0, h * 0.5, d * 0.5 - t * 0.5))
+                // The board is creased around the corners, not cut there.
+                for x in [-1.0f64, 1.0] { s.add(cylinder(t, h - t, 0.0002), moved(how.finish, side.1 + x), at(x * (w * 0.5 - t), (h - t) * 0.5, d * 0.5 - t)) }
+                let swing = -90.0 + 212.0 * outer + side.1 * 3.0 * outer
+                s.add(cylinder(t * 0.98, w - 0.0008, 0.0002), moved(how.finish, side.1 + 6.0), at(0.0, h, d * 0.5 - t).roll(90.0))
+                s.group(at(0.0, h, d * 0.5 - t).pitch(swing)) { s =>
+                    let long = d * 0.5 - t - 0.0006
+                    s.add(board(w - 0.0010, long, t), moved(how.finish, side.1 + 3.0), at(0.0, long * 0.5, t * 0.5))
+                    s.add(slab(plate(w - 0.0016, 0.0240, 0.0004), 0.00008, 0.00002), how.tape, at(0.0, long - 0.0121, t + 0.00005))
+                }
+            }
+            // The sides, a board lower, with the flaps that fold in first.
+            s.group(at(0.0, 0.0, 0.0).yaw(side.0 + 90.0)) { s =>
+                s.add(board(d - 2.0 * t, h - t, t), moved(how.finish, side.1 + 8.0), at(0.0, (h - t) * 0.5, w * 0.5 - t * 0.5))
+                s.add(cylinder(t * 0.98, d - 2.0 * t - 0.0016, 0.0002), moved(how.finish, side.1 + 14.0), at(0.0, h - t, w * 0.5 - t).roll(90.0))
+                s.group(at(0.0, h - t, w * 0.5 - t).pitch(-90.0 + (205.0 + side.1 * 4.0) * inner)) { s =>
+                    let long = std.f64.min(d * 0.5 - t, w * 0.5 - t - 0.001)
+                    s.add(board(d - 2.0 * t - 0.0016, long, t), moved(how.finish, side.1 + 11.0), at(0.0, long * 0.5, t * 0.5))
+                }
+                s.add(slab(plate(0.0480, 0.0420, 0.0004), 0.00008, 0.00002), how.tape, at(0.0, h - t - 0.0215, w * 0.5 + 0.00005))
+            }
+        }
+        if how.mark is .Some(mark) {
+            s.add(panel(mark.clone()), Material { color: how.ink, rough: 0.85, shine: 0.3, grain: .Paper, wear: 0.0 }, at(0.0, h * 0.5, d * 0.5 + 0.00004))
+        }
+    }
+}
+
+// --- on the desk ----------------------------------------------------------------------------
+
+/// A stoneware mug, 86 mm tall, handle on the left: turn it with `Place.yaw`.
+pub struct Mug { pub finish: Material = stoneware() }
+
+pub fn Scene.mug(mut s: Scene, how: Mug = Mug {}, where_: Place = HERE) {
+    s.group(where_) { s =>
+        s.add(lathe([(0.0, 0.0), (0.036, 0.0), (0.040, 0.006), (0.040, 0.086), (0.0372, 0.086), (0.0366, 0.010), (0.0, 0.008)], 0.0012), how.finish)
+        s.add(tube([(-0.036, 0.070, 0.012), (-0.058, 0.070, 0.020), (-0.064, 0.045, 0.022), (-0.054, 0.022, 0.018), (-0.037, 0.020, 0.012)], 0.0052), how.finish)
+    }
+}
+
+/// A small lamp with a cloth shade, 26 cm tall. Its light comes through the shade and out below it.
+pub struct DeskLamp {
+    /// 0 is off. 1 lights the things around it in a dark room; follow a switch or a dimmer with it.
+    pub level: f64 = 1.0
+    pub color: draw.Color = draw.Color { r: 1.0, g: 0.76, b: 0.48, a: 1.0 }
+    pub shade: Material = linen()
+    pub base: Material = dark_enamel()
+}
+
+pub fn Scene.desk_lamp(mut s: Scene, how: DeskLamp = DeskLamp {}, where_: Place = HERE) {
+    s.group(where_) { s =>
+        s.add(cylinder(0.055, 0.014, 0.002), how.base, at(0.0, 0.007, 0.0))
+        s.add(cylinder(0.006, 0.18, 0.001), how.base, at(0.0, 0.10, 0.0))
+        s.add(lathe([(0.082, 0.150), (0.056, 0.262), (0.0550, 0.262), (0.0808, 0.150), (0.082, 0.150)], 0.0004), Material { glow: 0.55 * how.level, glow_color: how.color, ..how.shade })
+        if how.level > 0.0 { s.bulb(0.022, (0.0, 0.200, 0.0), (0.0, 0.0, 0.22), Light { level: 2.2 * how.level, color: how.color }) }
+    }
+}
+
+/// Sun through a window that is out of the picture: its bars are really there, and their soft shadows
+/// fall across the room. It replaces [[Scene.sun]]; the light from everywhere else is still the [[Sky]].
+pub struct WindowLight {
+    /// Where the sun is, as for [[Scene.sun]].
+    pub heading: f64 = -52.0
+    pub height: f64 = 30.0
+    pub light: Light = morning()
+    /// The point in the middle of a sunny patch, between the shadows. Put it on what matters.
+    pub aim: (f64, f64, f64) = above_the_desk()
+    /// How wide one pane is, in metres. The window's distance follows it, so shadows keep their softness.
+    pub pane: f64 = 0.42
+}
+priv fn above_the_desk() -> (f64, f64, f64) { (0.0, 0.1, 0.0) }
+priv fn morning() -> Light { Light { level: 1.5, color: draw.hex(0xFFEBCF) } }
+
+pub fn Scene.window_light(mut s: Scene, how: WindowLight = WindowLight {}) {
+    s.sun(how.heading, how.height, how.light, 1.2)
+    let a = how.heading * std.f64.PI / 180.0
+    let e = how.height * std.f64.PI / 180.0
+    let p = how.pane
+    let far = 6.0 * p
+    let bar = Material { color: draw.hex(0xF2F0EA), rough: 0.7 }
+    s.group(at(how.aim.0 + far * std.f64.sin(a) * std.f64.cos(e), how.aim.1 + far * std.f64.sin(e), how.aim.2 + far * std.f64.cos(a) * std.f64.cos(e)).yaw(how.heading)) { s =>
+        for i in [-1.5f64, -0.5, 0.5, 1.5] {
+            s.add(block(0.107 * p, 7.0 * p, 0.07 * p, 0.005 * p), bar, at(i * p, 0.0, 0.0))
+            s.add(block(7.0 * p, 0.107 * p, 0.07 * p, 0.005 * p), bar, at(0.0, i * 1.28 * p, 0.0))
+        }
+    }
+}
+
+// --- rooms ----------------------------------------------------------------------------------
+
+/// A seamless paper backdrop: floor, curve and wall in one colour.
+pub fn Scene.cyclorama(mut s: Scene, color: draw.Color = draw.Color { r: 0.93, g: 0.925, b: 0.915, a: 1.0 }, behind: f64 = 0.7) {
+    s.add(sweep(8.0, 5.0, 3.5, 0.6), backdrop(color), at(0.0, 0.0, -behind))
+}
+
+/// A wooden desk against a wall. The top is at y = 0, so things stand on it as they do on a floor.
+/// Your own colours: `Desk { top: oak(hex(0x8A5F3C)), wall: painted_wall(hex(0xAAC4BC)) }`.
+pub struct Desk {
+    pub top: Material = oiled_oak()
+    pub wall: Material = plain_wall()
+    pub w: f64 = 1.8
+    pub d: f64 = 0.80
+}
+
+pub fn Scene.desk(mut s: Scene, how: Desk = Desk {}, where_: Place = HERE) {
+    s.group(where_) { s =>
+        s.add(block(how.w, 0.028, how.d, 0.0025), how.top, at(0.0, -0.014, 0.0))
+        s.add(floor(8.0, 5.0), how.wall, at(0.0, -0.74 + 2.5, -how.d * 0.5 - 0.012).pitch(90.0))
+        s.add(floor(8.0, 6.0), Material { color: draw.hex(0x8F877C), rough: 0.7 }, at(0.0, -0.74, 2.5))
+        for x in [-1.0f64, 1.0] { for z in [-1.0f64, 1.0] { s.add(block(0.05, 0.71, 0.05, 0.003), how.top, at(x * (how.w * 0.5 - 0.06), -0.383, z * (how.d * 0.5 - 0.06))) } }
+    }
+}

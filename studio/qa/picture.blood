@@ -1,0 +1,294 @@
+/// The one pass over the decoded picture. [[Picture.see]] takes each frame once and keeps only what
+/// the checks need: numbers per frame, a short ring of small grays, and the tiles for the sheets.
+namespace studio.qa
+
+pub struct Picture {
+    pub layout: Layout
+    pub fps: f64
+    /// Frames seen so far.
+    pub seen: u64
+    pub level: Vec<f64>
+    pub mean: Vec<f64>
+    /// The same on the 160-wide copy, which is what holds are judged by.
+    pub stir: Vec<f64>
+    /// Change inside each event's own box, in event order.
+    pub boxes: Vec<Vec<f64>>
+    /// Hard cuts: the first frame of each new shot.
+    pub cuts: Vec<u64>
+    pub joints: Vec<Joint>
+    /// Frames for the hook strip and the full strip, 393 px wide.
+    pub tiles: Map<u64, image.Image>
+    /// The 16 small colour frames a film's look is judged by.
+    pub looks: Vec<Vec<u8>>
+    pub hook: Hook
+    pub craft: Craft
+    want_tiles: Vec<u64>
+    want_looks: Vec<u64>
+    regions: Vec<Option<Region>>
+    motion: std.bytes.Bytes
+    motion_was: std.bytes.Bytes
+    /// The last [[RING]] cut-detection grays, by frame number modulo the ring.
+    ring: Vec<std.bytes.Bytes>
+    changed: Vec<f64>
+    /// Frames each side a cut must stand out from.
+    reach: u64
+    /// The frame before, whole.
+    was: std.bytes.Bytes
+    maybe: Vec<Maybe>
+    soft: Vec<Soft>
+    panner: Panner
+}
+
+priv const RING: u64 = 64
+pub const TILE_W: u64 = 393
+pub const SEAM_TILE_W: u64 = 240
+
+/// A frame that may be a cut once the frames after it are known.
+priv struct Maybe { at: u64, tiles: Vec<image.Image> }
+
+/// An act boundary, watched in case no cut lands on it.
+priv struct Soft { at: u64, before: u64, after: u64, grays: [Vec<u8>; 4], tiles: Vec<image.Image> }
+
+/// A box in the 240-wide copy.
+@derive(Copy)
+priv struct Region { x0: u64, x1: u64, y0: u64, y1: u64 }
+
+/// Whether the opening is black or frozen (ffmpeg's `blackdetect=d=0.25:pix_th=0.08` and
+/// `freezedetect=n=0.003:d=0.50`).
+pub struct Hook {
+    pub black: bool
+    pub frozen: bool
+    dark_from: Option<f64>
+    still_from: f64
+    still: std.bytes.Bytes
+}
+
+/// What one pass over a film has to collect.
+pub struct Watch {
+    pub frames: u64
+    /// Frames to keep as strip tiles.
+    pub tiles: Vec<u64>
+}
+
+priv fn region_of(b: [f64; 4], l: Layout) -> Region {
+    let x = b[0]
+    let y = b[1]
+    let w = b[2]
+    let h = b[3]
+    if x > 1.0 || y > 1.0 || w > 1.0 || h > 1.0 {
+        x = x / l.w.to_f64()
+        w = w / l.w.to_f64()
+        y = y / l.h.to_f64()
+        h = h / l.h.to_f64()
+    }
+    let fw = MOTION_W.to_f64()
+    let fh = l.motion_h.to_f64()
+    let x0 = (x * fw).to_u64()
+    let y0 = (y * fh).to_u64()
+    Region {
+        x0: std.num.min(x0, MOTION_W), x1: std.num.min(std.num.max(x0 + 2, ((x + w) * fw).to_u64()), MOTION_W),
+        y0: std.num.min(y0, l.motion_h), y1: std.num.min(std.num.max(y0 + 2, ((y + h) * fh).to_u64()), l.motion_h),
+    }
+}
+
+pub fn Picture.new(layout: Layout, film: Film, fps: f64, watch: Watch) -> Picture {
+    let n = watch.frames
+    let regions: Vec<Option<Region>> = []
+    let boxes: Vec<Vec<f64>> = []
+    for e in film.events {
+        let r: Option<Region> = .None
+        if e.visual is .Some(v) { if v.bbox is .Some(b) { r = .Some(region_of(b, layout)) } }
+        regions.push(r)
+        boxes.push([])
+    }
+    let soft: Vec<Soft> = []
+    for i in 0..film.acts.len() {
+        let b = film.acts[i].from
+        if b <= 0 || b >= n.to_i64() { continue }
+        let next = n.to_i64()
+        for a in film.acts { if a.from > b && a.from < next { next = a.from } }
+        let after = std.num.min(next - 1, b + std.f64.round_ties_even(fps * 0.5).to_i64())
+        soft.push(Soft { at: b.to_u64(), before: std.num.max(b - 2, 0).to_u64(), after: after.to_u64(), grays: [[], [], [], []], tiles: [] })
+    }
+    let want_looks = look_frames(n)
+    let ring: Vec<std.bytes.Bytes> = []
+    for _i in 0..RING { ring.push(std.bytes.Bytes.new()) }
+    Picture {
+        layout, fps, seen: 0, level: [], mean: [], stir: [], boxes: move boxes, cuts: [], joints: [], tiles: Map.new(), looks: [], craft: Craft.new(),
+        hook: Hook { black: false, frozen: false, dark_from: .None, still_from: 0.0, still: std.bytes.Bytes.new() },
+        want_tiles: watch.tiles.clone(), want_looks: move want_looks, regions: move regions,
+        motion: std.bytes.Bytes.new(), motion_was: std.bytes.Bytes.new(),
+        ring: move ring, changed: [], reach: std.num.max(4, std.f64.round_ties_even(fps * 0.25).to_u64()),
+        was: std.bytes.Bytes.new(), maybe: [], soft: move soft, panner: Panner.new(CUT_W, layout.cut_h),
+    }
+}
+
+/// The 16 frames a film of `n` is judged by; none for a shorter one.
+pub fn look_frames(n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if n >= 16 { for i in 0..16 { out.push((i.to_f64() * (n - 1).to_f64() / 15.0).to_u64()) } }
+    out
+}
+
+/// Mean change and motion level between two grays, both 0 to 1.
+priv fn change(a: [u8], b: [u8]) -> (f64, f64) requires a.len() == b.len() && a.len() > 0 {
+    let hist: [u64; 256] = [0; 256]
+    let n = a.len()
+    for i in 0..n {
+        let p = a[i]
+        let q = b[i]
+        hist[(if p > q { p - q } else { q - p }).to_u64()] += 1
+    }
+    let sum: u64 = 0
+    for d in 0..256 { sum += d * hist[d] }
+    let avg = sum.to_f64() / n.to_f64() / 255.0
+    // The 98.5th percentile, between its two nearest ranks.
+    let at = 0.985 * (n - 1).to_f64()
+    let lo = std.f64.floor(at).to_u64()
+    let hi = std.num.min(lo + 1, n - 1)
+    let vlo: u64 = 0
+    let vhi: u64 = 0
+    let count: u64 = 0
+    for d in 0..256 {
+        if hist[d] == 0 { continue }
+        if count <= lo { vlo = d }
+        if count <= hi { vhi = d }
+        count += hist[d]
+    }
+    let local = (vlo.to_f64() + (vhi.to_f64() - vlo.to_f64()) * (at - lo.to_f64())) / 255.0
+    (avg, avg * 0.5 + local * 0.5)
+}
+
+/// Mean change between two grays, 0 to 1.
+priv fn mean_change(a: [u8], b: [u8]) -> f64 requires a.len() == b.len() && a.len() > 0 {
+    let sum: u64 = 0
+    for i in 0..a.len() { sum += (if a[i] > b[i] { a[i] - b[i] } else { b[i] - a[i] }).to_u64() }
+    sum.to_f64() / a.len().to_f64() / 255.0
+}
+
+priv fn region_change(a: [u8], b: [u8], r: Region) -> f64 {
+    let sum: u64 = 0
+    for y in r.y0..r.y1 {
+        let p = a[y * MOTION_W + r.x0..y * MOTION_W + r.x1]
+        let q = b[y * MOTION_W + r.x0..y * MOTION_W + r.x1]
+        for x in 0..p.len() { sum += (if p[x] > q[x] { p[x] - q[x] } else { q[x] - p[x] }).to_u64() }
+    }
+    let n = (r.y1 - r.y0) * (r.x1 - r.x0)
+    if n == 0 { 0.0 } else { sum.to_f64() / n.to_f64() / 255.0 }
+}
+
+/// Takes the opening's frames, `t` seconds in.
+priv fn watch_hook(mut k: Hook, l: Layout, bytes: [u8], t: f64) {
+    if t >= 0.65 { return }
+    let dark: u64 = 0
+    for v in bytes[0..l.w * l.h] { if v <= 33 { dark += 1 } }
+    if dark.to_f64() >= 0.98 * (l.w * l.h).to_f64() {
+        if k.dark_from.is_none() { k.dark_from = .Some(t) }
+        if k.dark_from is .Some(from) { if t - from >= 0.25 - 1e-6 { k.black = true } }
+    } else {
+        if k.dark_from is .Some(from) { if t - from >= 0.25 - 1e-6 { k.black = true } }
+        k.dark_from = .None
+    }
+    let all = bytes[0..l.w * (l.h + l.h / 2)]
+    if k.still.len() == all.len() {
+        if t - k.still_from >= 0.5 - 1e-6 { k.frozen = true }
+        let sum: u64 = 0
+        let was = k.still.view_of()
+        for i in 0..all.len() { sum += (if all[i] > was[i] { all[i] - was[i] } else { was[i] - all[i] }).to_u64() }
+        if sum.to_f64() / all.len().to_f64() / 256.0 <= 0.003 { return }
+    }
+    k.still.clear()
+    k.still.push_bytes(all)
+    k.still_from = t
+}
+
+/// Takes the next frame, `t` seconds into the film.
+pub fn Picture.see(mut p: Picture, bytes: [u8], t: f64) fails { image.Error } requires bytes.len() == p.layout.size() {
+    let i = p.seen
+    let l = p.layout
+    std.mem.swap(mut p.motion, mut p.motion_was)
+    l.motion(bytes, mut p.motion)
+    if i == 0 {
+        p.level.push(0.0)
+        p.mean.push(0.0)
+        for k in 0..p.boxes.len() { if p.regions[k].is_some() { p.boxes[k].push(0.0) } }
+    } else {
+        let c = change(p.motion_was, p.motion)
+        p.mean.push(c.0)
+        p.level.push(c.1)
+        for k in 0..p.boxes.len() { if p.regions[k] is .Some(r) { p.boxes[k].push(region_change(p.motion_was, p.motion, r)) } }
+    }
+    let here = i % RING
+    l.cut(bytes, mut p.ring[here])
+    p.stir.push(if i == 0 { 0.0 } else { mean_change(p.ring[(i - 1) % RING].view_of(), p.ring[here].view_of()) })
+    p.changed.push(if i == 0 { 0.0 } else { cell_change(p.ring[(i - 1) % RING], p.ring[here], CUT_W, l.cut_h) })
+    watch_hook(mut p.hook, l, bytes, t)
+    if i > 0 { p.craft.see(i, l, p.was.view_of(), bytes, p.motion_was.view_of(), p.motion.view_of(), p.mean[i], p.changed[i] >= 0.35) }
+    if p.want_tiles.contains(i) { p.tiles.insert(i, l.tile(bytes, TILE_W)?) }
+    if p.want_looks.contains(i) { p.looks.push(l.look(bytes)) }
+    for k in 0..p.soft.len() {
+        let at: [i64; 4] = [p.soft[k].before.to_i64() - 2, p.soft[k].before.to_i64(), p.soft[k].after.to_i64(), p.soft[k].after.to_i64() + 2]
+        for g in 0..4 { if at[g] == i.to_i64() { p.soft[k].grays[g] = p.ring[here].view_of().to_vec() } }
+        if at[1] == i.to_i64() || at[2] == i.to_i64() { p.soft[k].tiles.push(l.tile(bytes, SEAM_TILE_W)?) }
+    }
+    if i > 0 && p.changed[i] >= 0.35 {
+        let first = std.num.max(1, i - std.num.min(i, p.reach))
+        if p.changed[i] >= peak(p.changed[first..i]) {
+            p.maybe.push(Maybe { at: i, tiles: [l.tile(p.was, SEAM_TILE_W)?, l.tile(bytes, SEAM_TILE_W)?] })
+        }
+    }
+    p.was.clear()
+    p.was.push_bytes(bytes)
+    p.seen = i + 1
+    decide(mut p, false)
+}
+
+/// Settles every candidate whose neighbourhood is complete.
+priv fn decide(mut p: Picture, ended: bool) {
+    while p.maybe.len() > 0 {
+        let i = p.maybe[0].at
+        if !ended && p.seen <= i + p.reach { return }
+        let m = p.maybe.remove(0) ?? Maybe { at: i, tiles: [] }
+        let lo = std.num.max(1, i - std.num.min(i, p.reach))
+        let hi = std.num.min(p.seen, i + p.reach + 1)
+        let here = p.changed[i]
+        if here < peak(p.changed[lo..hi]) { continue }
+        let near: Vec<f64> = []
+        for f in lo..hi { if f != i { near.push(p.changed[f]) } }
+        if here < median(near) + 0.25 { continue }
+        let h = p.layout.cut_h
+        let a = p.ring[(i - 1) % RING].view_of()
+        let b = p.ring[i % RING].view_of()
+        // A fast pan decorrelates the grid too: undo the shift and look again.
+        if p.panner.shift(a, b) is .Some(by) {
+            if std.num.max(gap(by.0), gap(by.1)) >= 2 {
+                if cell_change(rolled(a, CUT_W, h, by), b, CUT_W, h) < 0.35 { continue }
+            }
+        }
+        if p.cuts.len() > 0 { if i - p.cuts[p.cuts.len() - 1] < 6 { continue } }
+        p.cuts.push(i)
+        if p.cuts.len() > MAX_CUTS { continue }
+        p.joints.push(Joint {
+            at: i, before: i - 1, after: i, soft: false,
+            grays: [
+                if i >= 3 { p.ring[(i - 3) % RING].view_of().to_vec() } else { [] },
+                a.to_vec(), b.to_vec(),
+                if i + 2 < p.seen { p.ring[(i + 2) % RING].view_of().to_vec() } else { [] },
+            ],
+            tiles: m.tiles,
+        })
+    }
+}
+
+/// Call once after the last frame: settles the last cuts and keeps the act boundaries without one.
+pub fn Picture.finish(mut p: Picture) {
+    decide(mut p, true)
+    let soft = std.mem.replace(mut p.soft, [])
+    for s in move soft {
+        let cut = false
+        for c in p.cuts { let d = s.at.to_i64() - c.to_i64(); if d >= -2 && d <= 10 { cut = true } }
+        if cut || s.tiles.len() < 2 { continue }
+        p.joints.push(Joint { at: s.at, before: s.before, after: s.after, soft: true, grays: s.grays, tiles: s.tiles })
+    }
+    p.joints.sort_by { (a: Joint, b: Joint) -> Ordering => a.at.cmp(b.at) }
+}

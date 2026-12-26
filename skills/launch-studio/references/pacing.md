@@ -8,7 +8,7 @@ Feed viewers decide in **0.5 seconds** whether to stay or scroll. Strong launch 
 | --- | --- | --- |
 | **Brand / Launch / Viral** (X, IG, LinkedIn) | **18–32 s** | High completion rate, easy rewatches, zero padding |
 | **Product Proof / Demo** | **22–38 s** | Room for a real run + decisive payoff without dragging |
-| **Deep walkthrough** (only when explicitly requested) | **40–60 s** | Pass `--long` to `video_qa.py`; every extra 10 s must earn a genuinely new scene |
+| **Deep walkthrough** (only when explicitly requested) | **40–60 s** | Pass `--long` to `launch qa`; every extra 10 s must earn a genuinely new scene |
 
 Avoid 50–60 s cuts built from slowly swapping static cards. If a scene adds no new visual or emotional information, tighten it.
 
@@ -35,7 +35,7 @@ CLOSE (2.5–4 s)    → Crisp product line + mark
 
 1. **Move by 0.5 s.** Frame 0 is composed and legible, and visible motion or narrative tension starts immediately.
 2. **Transform the stage, not just the heading.** A real pattern break shifts space, scale, material, or lighting — not slapping a flat solid color flood behind a static card.
-3. **Keep the climax alive.** Hold climax copy steady for **2–3 s** while its focal subject (3D lighting sweep, subtle motion, ambient particles, or live UI state) keeps breathing.
+3. **Keep the climax alive.** Hold climax copy steady for **2–3 s** while its focal subject (subtle motion, live UI state, or a light the scene already has) keeps breathing.
 4. **Cut dead holds.** On UI demos, hold `1.0–1.5 s` after a decisive result settles, then move on. Trim or synthesize audio to fit the film rather than stretching dead holds to fill a stock track's bars.
 5. **Short, confident close (2.5–4.0 s).** Resolve cleanly on the final musical phrase so loops feel natural.
 

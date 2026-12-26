@@ -1,0 +1,176 @@
+/// The image sheets QA leaves for eyes: contact strips, a page of seams, and the sync chart.
+namespace studio.qa
+
+/// A picture being drawn. Colours are `0xRRGGBB`; anything outside the edges is dropped.
+pub struct Canvas { w: i64, h: i64, px: Vec<u8> }
+
+priv const GROUND: u32 = 0x0b0b0f
+
+pub fn Canvas.new(w: u64, h: u64, color: u32) -> Canvas {
+    let px = Vec.with_capacity<u8>(w * h * 4)
+    for _i in 0..w * h { px.push((color >> 16).to_u8()); px.push((color >> 8 & 255).to_u8()); px.push((color & 255).to_u8()); px.push(255) }
+    Canvas { w: w.to_i64(), h: h.to_i64(), px: move px }
+}
+
+pub fn Canvas.image(move c: Canvas) -> image.Image { image.Image { w: c.w.to_u32(), h: c.h.to_u32(), pixels: c.px } }
+
+/// Mixes `color` into one pixel; `alpha` runs to 256.
+priv fn Canvas.dot(mut c: Canvas, x: i64, y: i64, color: u32, alpha: u32) {
+    if x < 0 || y < 0 || x >= c.w || y >= c.h { return }
+    let at = ((y * c.w + x) * 4).to_u64()
+    let part: [u32; 3] = [color >> 16, color >> 8 & 255, color & 255]
+    for k in 0..3 { c.px[at + k] = ((c.px[at + k].to_u32() * (256 - alpha) + part[k] * alpha) >> 8).to_u8() }
+}
+
+priv fn Canvas.fill(mut c: Canvas, x: i64, y: i64, w: i64, h: i64, color: u32, alpha: u32 = 256) {
+    for j in y..y + std.num.max(h, 0) { for i in x..x + std.num.max(w, 0) { c.dot(i, j, color, alpha) } }
+}
+
+priv fn Canvas.paste(mut c: Canvas, x: i64, y: i64, tile: image.Image) {
+    let w = std.num.min(tile.w.to_i64(), c.w - x)
+    if w <= 0 { return }
+    for j in 0..tile.h.to_i64() {
+        if y + j >= c.h { return }
+        let from = (j * tile.w.to_i64() * 4).to_u64()
+        let to = (((y + j) * c.w + x) * 4).to_u64()
+        let n = (w * 4).to_u64()
+        let row = c.px.slice_mut(to, to + n)
+        row.copy_from(tile.pixels[from..from + n])
+    }
+}
+
+/// Writes one line, cut off after `room` pixels.
+priv fn Canvas.text(mut c: Canvas, x: i64, y: i64, s: str, color: u32, room: i64 = 100000) {
+    let at = x
+    for ch in s.chars() {
+        if at + GLYPH_W.to_i64() > x + room { return }
+        let cell = glyph(ch)
+        for j in 0..GLYPH_H { for i in 0..GLYPH_W {
+            let v = ink(cell, i, j)
+            if v > 0 { c.dot(at + i.to_i64(), y + j.to_i64(), color, v * 256 / 3) }
+        } }
+        at += GLYPH_W.to_i64()
+    }
+}
+
+/// Writes one line reading upwards, starting at the bottom.
+priv fn Canvas.text_up(mut c: Canvas, x: i64, bottom: i64, s: str, color: u32) {
+    let at = bottom
+    for ch in s.chars() {
+        let cell = glyph(ch)
+        for j in 0..GLYPH_H { for i in 0..GLYPH_W {
+            let v = ink(cell, i, j)
+            if v > 0 { c.dot(x + j.to_i64(), at - i.to_i64(), color, v * 256 / 3) }
+        } }
+        at -= GLYPH_W.to_i64()
+    }
+}
+
+/// Tiles in rows of four, in the order given.
+pub fn strip_sheet(tiles: Vec<image.Image>) -> image.Image {
+    if tiles.len() == 0 { return Canvas.new(16, 16, GROUND).image() }
+    let w = tiles[0].w.to_u64()
+    let h = tiles[0].h.to_u64()
+    let rows = (tiles.len() + 3) / 4
+    let c = Canvas.new(4 * w + 40, rows * h + 8 * (rows + 1), GROUND)
+    for i in 0..tiles.len() { c.paste((8 + i % 4 * (w + 8)).to_i64(), (8 + i / 4 * (h + 8)).to_i64(), tiles[i]) }
+    c.image()
+}
+
+/// The frames either side of every join, two joins to a row, with what was read there.
+pub fn Seams.sheet(s: Seams, joints: Vec<Joint>) -> Option<image.Image> requires s.rows.len() == joints.len() {
+    if joints.len() == 0 || joints[0].tiles.len() < 2 { return .None }
+    let w = joints[0].tiles[0].w.to_i64()
+    let h = joints[0].tiles[0].h.to_i64()
+    let cell = 2 * w + 4
+    let rows = (joints.len().to_i64() + 1) / 2
+    let c = Canvas.new((10 + 2 * (cell + 10)).to_u64(), (10 + rows * (h + 82)).to_u64(), GROUND)
+    for k in 0..joints.len() {
+        let r = s.rows[k]
+        let x = 10 + (k % 2).to_i64() * (cell + 10)
+        let y = 10 + (k / 2).to_i64() * (h + 82)
+        for i in 0..std.num.min(2, joints[k].tiles.len()) { c.paste(x + i.to_i64() * (w + 4), y, joints[k].tiles[i]) }
+        c.text(x, y + h + 6, "#${k + 1}  ${fix(r.at.to_f64() / s.fps, 2)}s  f${r.before}|f${r.after}", 0xf8fafc, cell)
+        c.text(x, y + h + 26, r.label(), 0xfde047, cell)
+        c.text(x, y + h + 46, std.text.join(r.detail, "  "), 0xcbd5e1, cell)
+    }
+    .Some(c.image())
+}
+
+priv const CHART_W: i64 = 1820
+priv const CHART_X: i64 = 64
+priv const PANEL_H: i64 = 270
+
+priv fn across(share: f64) -> i64 { CHART_X + (share * (CHART_W - CHART_X - 16).to_f64()).to_i64() }
+
+/// One panel of a curve that runs 0 to 1, filled down to its floor.
+priv fn Canvas.curve(mut c: Canvas, top: i64, ys: [f64], color: u32) {
+    if ys.len() == 0 { return }
+    let span = CHART_W - CHART_X - 16
+    let floor = top + PANEL_H - 4
+    let was: i64 = -1
+    for x in 0..span {
+        let from = x.to_u64() * ys.len() / span.to_u64()
+        let to = std.num.max(from + 1, (x + 1).to_u64() * ys.len() / span.to_u64())
+        let y = floor - (std.f64.min(1.0, peak(ys[from..std.num.min(to, ys.len())])) * (PANEL_H - 12).to_f64()).to_i64()
+        c.fill(CHART_X + x, y, 1, floor - y, color, 82)
+        let a = if was < 0 { y } else { std.num.min(was, y) }
+        let b = if was < 0 { y } else { std.num.max(was, y) }
+        c.fill(CHART_X + x, a, 1, b - a + 2, color)
+        was = y
+    }
+}
+
+/// Dashes down a whole panel; `on` and `off` in pixels.
+priv fn Canvas.dashes(mut c: Canvas, x: i64, top: i64, color: u32, alpha: u32, on: i64, off: i64) {
+    let y = top
+    while y < top + PANEL_H { c.fill(x, y, 1, std.num.min(on, top + PANEL_H - y), color, alpha); y += on + off }
+}
+
+/// Waveform, attacks and picture motion over the film's length, with every cue marked in its verdict's colour.
+pub fn Sync.chart(s: Sync, mix: [f32], fps: f64, name: str) -> image.Image {
+    let c = Canvas.new(CHART_W.to_u64(), 900, 0x0b0e14)
+    let tops: [i64; 3] = [34, 316, 598]
+    let names: [str; 3] = ["Audio", "Audio Onsets", "Visual Motion"]
+    for i in 0..3 {
+        c.fill(CHART_X, tops[i], CHART_W - CHART_X - 16, PANEL_H, 0x111622)
+        c.text_up(20, tops[i] + PANEL_H / 2 + (names[i].len() * GLYPH_W / 2).to_i64(), names[i], 0xe2e8f0)
+    }
+    c.text(CHART_X, 12, "AV-Sync Report — $name | ${s.fails} FAIL, ${s.warns} WARN", 0xf8fafc)
+    let middle = tops[0] + PANEL_H / 2
+    let span = CHART_W - CHART_X - 16
+    for x in 0..span {
+        let from = x.to_u64() * mix.len() / span.to_u64()
+        let to = (x + 1).to_u64() * mix.len() / span.to_u64()
+        let lo = 0.0
+        let hi = 0.0
+        for v in mix[from..to] { lo = std.f64.min(lo, v.to_f64()); hi = std.f64.max(hi, v.to_f64()) }
+        let half = (PANEL_H / 2 - 4).to_f64()
+        let a = middle - (std.f64.min(hi, 1.0) * half).to_i64()
+        c.fill(CHART_X + x, a, 1, middle - (std.f64.max(lo, -1.0) * half).to_i64() - a + 1, 0x38bdf8, 218)
+    }
+    c.curve(tops[1], s.onset, 0xfbbf24)
+    c.curve(tops[2], s.motion, 0x34d399)
+    let film = std.num.max(s.frames, 1).to_f64()
+    let last = -10.0
+    let low = false
+    for r in s.rows {
+        let x = across(r.frame.to_f64() / film)
+        let color = match r.status { .Pass => 0x10b981u32, .Warn => 0xf59e0b, .Fail => 0xf43f5e, .Skip => 0x64748b }
+        for i in 0..3 { c.dashes(x, tops[i], color, if r.status == .Skip { 90 } else { 192 }, 5, 3) }
+        if r.status == .Skip { continue }
+        // Close neighbours step down so their labels don't collide.
+        let t = r.frame.to_f64() / fps
+        low = t - last < 0.65 && !low
+        last = t
+        let label = "${r.id} A:${r.audio} V:${r.visual}"
+        let len = (width(label) * GLYPH_W).to_i64()
+        c.text_up(x + 2, std.num.min(tops[1] + (if low { 130 } else { 6 }) + len, tops[1] + PANEL_H - 2), label, color)
+    }
+    for f in s.orphans { c.dashes(across(f.to_f64() / film), tops[1], 0xfb7185, 230, 2, 2) }
+    let seconds = film / fps
+    let step: u64 = if seconds > 60.0 { 10 } else if seconds > 24.0 { 5 } else { 2 }
+    let t: u64 = 0
+    while t.to_f64() <= seconds { c.text(across(t.to_f64() / seconds) - 6, 876, "${t}s", 0xcbd5e1); t += step }
+    c.image()
+}

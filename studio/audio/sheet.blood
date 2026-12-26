@@ -1,0 +1,264 @@
+/// The part of a cue sheet that makes sound, read from `cues.resolved.json`.
+///
+/// This is the only file that knows the sheet's fields. Everything after it works on [[Film]].
+namespace studio.audio
+
+/// What is wrong and where: a JSON path, a file, or the name that isn't in the library.
+@derive(Eq)
+pub struct Error {
+    pub at: str
+    pub message: str
+}
+
+impl std.Show for Error {
+    fn show(e: Self, mut out: str) { out.push("${e.at}: ${e.message}") }
+}
+
+pub struct Film {
+    pub fps: u64
+    pub samples_per_frame: u64
+    pub total_frames: u64
+    pub bpm: f64
+    pub beats_per_bar: i64
+    pub offset_sec: f64
+    pub seed: i64
+    pub target_lufs: f64
+    pub style: str
+    pub room_tone: f64
+    pub reverb_mix: Option<f64>
+    pub sidechain_db: f64
+    pub voice_duck_db: f64
+    pub dynamics: Vec<Dynamic>
+    /// A finished track under the film. Set it (and `mute`) to audition another take.
+    pub track: Option<Track>
+    /// Score parts that stay in the sheet but don't sound: `sections`, `chords`, `bassline`, `melody`.
+    pub mute: Vec<str>
+    pub sections: Vec<Section>
+    pub chords: Vec<Chord>
+    pub bassline: Vec<Note>
+    pub melody: Vec<Note>
+    pub events: Vec<Event>
+}
+
+@derive(Copy)
+pub struct Dynamic { pub from: u64, pub to: u64, pub gain_db: f64, pub lowpass_hz: Option<f64> }
+
+pub struct Track { pub file: str, pub gain: f64 = 0.8, pub start_sec: f64 = 0.0, pub fade_out_sec: f64 = 0.5 }
+
+pub struct Section { pub from: i64, pub to: i64, pub drums: str, pub fill: bool, pub gain: f64 }
+
+pub struct Chord { pub from: i64, pub to: i64, pub midi: Vec<f64>, pub instrument: Option<str>, pub gain: f64 }
+
+pub struct Note { pub sample: i64, pub dur_sec: f64, pub midi: f64, pub gain: f64, pub pan: f64, pub instrument: Option<str> }
+
+/// A cued sound. Exactly what the sheet says: an unset field takes its sound's own default.
+pub struct Event {
+    pub id: str
+    pub sample: i64
+    pub dur_sec: f64
+    pub sfx: Option<str>
+    pub file: Option<str>
+    pub is_voice: bool
+    /// The line's generated take, and the silence before its first word.
+    pub voice_file: Option<str>
+    pub voice_lead_sec: f64
+    pub hit: Option<str>
+    pub hit_midi: Vec<f64>
+    pub hit_gain: f64
+    pub gain: Option<f64>
+    pub pan: f64
+    pub pitch: f64
+    /// Pitch class a tonal sound moves onto (`audio.tune`).
+    pub tune_pc: Option<f64>
+    pub sound_sec: Option<f64>
+    pub count: u64
+    pub step_frames: f64
+    pub onset_ms: Option<f64>
+    pub align: str
+    pub hit_sec: Option<f64>
+    pub loops: bool
+    /// `(seconds from the cue, dB)`.
+    pub gain_keys: Vec<(f64, f64)>
+    pub on_voice_bus: bool
+}
+
+pub fn Film.samples(f: Film) -> u64 { f.total_frames * f.samples_per_frame }
+
+pub fn Film.is_muted(f: Film, part: str) -> bool { f.mute.contains(part) }
+
+/// Every audio file the film places, once each, as the sheet names it (relative to the film's folder).
+pub fn Film.files(f: Film) -> Vec<str> {
+    let out: Vec<str> = []
+    if f.track is .Some(t) { out.push(t.file.clone()) }
+    for e in f.events {
+        let path = if e.is_voice { e.voice_file.clone() } else { e.file.clone() }
+        if path is .Some(p) && !out.contains(p) { out.push(p.clone()) }
+    }
+    out
+}
+
+/// The sound in a sheet `cues.compile` made. It goes through the sheet's own JSON, whose
+/// `audio` blocks are free-form anyway, so the defaults live in one place.
+pub fn Film.from_sheet(sheet: cues.Sheet) -> Film fails { Error } { Film.from_json(std.bytes.of_str(sheet.to_json()))? }
+
+/// Reads a resolved sheet. Fails when it isn't one.
+pub fn Film.from_json(bytes: [u8]) -> Film fails { Error } {
+    try { read_film(std.json.Cursor.new(bytes))? } catch {
+        bad => fail Error { at: "cues.resolved.json", message: bad.format_in(bytes) }
+    }
+}
+
+priv fn read_film(root: std.json.Cursor) -> Film fails { std.json.Bad } {
+    let score = root.field("score")?
+    let track: Option<Track> = .None
+    if score.opt_field("track")? is .Some(t) {
+        if t.opt_str("file")? is .Some(file) {
+            track = .Some(Track {
+                file
+                gain: t.f64_or("gain", 1.0)?
+                start_sec: t.f64_or("startSec", 0.0)?
+                fade_out_sec: t.f64_or("fadeOutSec", 0.5)?
+            })
+        }
+    }
+    Film {
+        fps: root.field("fps")?.as_u64()?
+        samples_per_frame: root.field("samplesPerFrame")?.as_u64()?
+        total_frames: root.field("totalFrames")?.as_u64()?
+        bpm: root.field("bpm")?.as_f64()?
+        beats_per_bar: root.i64_or("beatsPerBar", 4)?
+        offset_sec: root.f64_or("offsetSec", 0.0)?
+        seed: root.i64_or("seed", 7)?
+        target_lufs: root.f64_or("masterTargetLufs", -13.5)?
+        style: score.str_or("style", "")?
+        room_tone: score.f64_or("roomTone", 0.008)?
+        reverb_mix: score.opt_f64("reverbMix")?
+        sidechain_db: score.f64_or("sidechainDb", 4.5)?
+        voice_duck_db: score.f64_or("voiceDuckDb", 8.0)?
+        dynamics: read_dynamics(score)?
+        track
+        mute: read_strs(score, "mute")?
+        sections: read_sections(score)?
+        chords: read_chords(score)?
+        bassline: read_notes(score, "bassline", 0.42)?
+        melody: read_notes(score, "melody", 0.24)?
+        events: read_events(root)?
+    }
+}
+
+/// The array at `key`, or an empty one: older sheets lack some.
+priv fn list(c: std.json.Cursor, key: str) -> std.json.Cursor fails { std.json.Bad } {
+    c.opt_field(key)? ?? std.json.Cursor.new("[]")
+}
+
+priv fn read_strs(c: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let it = list(c, key)?
+    while it.next_elem()? is .Some(e) { out.push(e.as_str()?) }
+    out
+}
+
+priv fn read_f64s(c: std.json.Cursor, key: str) -> Vec<f64> fails { std.json.Bad } {
+    let out: Vec<f64> = []
+    let it = list(c, key)?
+    while it.next_elem()? is .Some(e) { out.push(e.as_f64()?) }
+    out
+}
+
+priv fn read_dynamics(score: std.json.Cursor) -> Vec<Dynamic> fails { std.json.Bad } {
+    let out: Vec<Dynamic> = []
+    let it = list(score, "dynamics")?
+    while it.next_elem()? is .Some(d) {
+        out.push(Dynamic {
+            from: d.field("fromFrame")?.as_u64()?
+            to: d.field("toFrame")?.as_u64()?
+            gain_db: d.f64_or("gainDb", 0.0)?
+            lowpass_hz: d.opt_f64("lowpassHz")?
+        })
+    }
+    out
+}
+
+priv fn read_sections(score: std.json.Cursor) -> Vec<Section> fails { std.json.Bad } {
+    let out: Vec<Section> = []
+    let it = list(score, "sections")?
+    while it.next_elem()? is .Some(s) {
+        out.push(Section {
+            from: s.field("fromFrame")?.as_i64()?
+            to: s.field("toFrame")?.as_i64()?
+            drums: s.str_or("drums", "none")?
+            fill: s.bool_or("fill", false)?
+            gain: s.f64_or("gain", 1.0)?
+        })
+    }
+    out
+}
+
+priv fn read_chords(score: std.json.Cursor) -> Vec<Chord> fails { std.json.Bad } {
+    let out: Vec<Chord> = []
+    let it = list(score, "chords")?
+    while it.next_elem()? is .Some(c) {
+        out.push(Chord {
+            from: c.field("fromFrame")?.as_i64()?
+            to: c.field("toFrame")?.as_i64()?
+            midi: read_f64s(c, "midi")?
+            instrument: c.opt_str("instrument")?
+            gain: c.f64_or("gain", 0.15)?
+        })
+    }
+    out
+}
+
+priv fn read_notes(score: std.json.Cursor, key: str, gain: f64) -> Vec<Note> fails { std.json.Bad } {
+    let out: Vec<Note> = []
+    let it = list(score, key)?
+    while it.next_elem()? is .Some(n) {
+        out.push(Note {
+            sample: n.field("sample")?.as_i64()?
+            dur_sec: n.field("durSec")?.as_f64()?
+            midi: n.field("midi")?.as_f64()?
+            gain: n.f64_or("gain", gain)?
+            pan: n.f64_or("pan", 0.0)?
+            instrument: n.opt_str("instrument")?
+        })
+    }
+    out
+}
+
+priv fn read_events(root: std.json.Cursor) -> Vec<Event> fails { std.json.Bad } {
+    let out: Vec<Event> = []
+    let it = list(root, "events")?
+    while it.next_elem()? is .Some(e) {
+        let .Some(au) = e.opt_field("audio")? else { continue }
+        let keys: Vec<(f64, f64)> = []
+        let kit = list(au, "gainKeys")?
+        while kit.next_elem()? is .Some(k) { keys.push((k.index(0)?.as_f64()?, k.index(1)?.as_f64()?)) }
+        out.push(Event {
+            id: e.str_or("id", "")?
+            sample: e.field("sample")?.as_i64()?
+            dur_sec: e.f64_or("durSec", 0.0)?
+            sfx: au.opt_str("sfx")?
+            file: au.opt_str("file")?
+            is_voice: au.opt_field("voice")?.is_some()
+            voice_file: e.opt_str("voiceFile")?
+            voice_lead_sec: e.f64_or("voiceLeadSec", 0.0)?
+            hit: au.opt_str("hit")?
+            hit_midi: read_f64s(au, "hitMidi")?
+            hit_gain: au.f64_or("hitGain", 1.0)?
+            gain: au.opt_f64("gain")?
+            pan: au.f64_or("pan", 0.0)?
+            pitch: au.f64_or("pitch", 1.0)?
+            tune_pc: au.opt_f64("tunePc")?
+            sound_sec: au.opt_f64("durSec")?
+            count: au.u64_or("count", 6)?
+            step_frames: au.f64_or("stepFrames", 4.0)?
+            onset_ms: au.opt_f64("onsetMs")?
+            align: au.str_or("align", "attack")?
+            hit_sec: au.opt_f64("hitSec")?
+            loops: au.bool_or("loop", false)?
+            gain_keys: keys
+            on_voice_bus: au.str_or("bus", "")? == "voice"
+        })
+    }
+    out
+}

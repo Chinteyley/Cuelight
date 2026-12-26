@@ -1,0 +1,448 @@
+/// How much a film shares with the studio's other films. Two films for different products should
+/// differ on most axes; films of one product may share a world on purpose.
+namespace studio.qa
+
+/// What is on disk for one film. Nothing here needs its render except `look`.
+pub struct FilmFiles {
+    pub name: str
+    /// `cues.json`, as its author wrote it.
+    pub sheet: str
+    /// `cues.resolved.json`, or `""`.
+    pub resolved: str
+    /// The scene's code, joined.
+    pub code: str
+    pub fonts: Vec<FontFile>
+    /// When the sheet last changed, in seconds.
+    pub changed: f64
+    pub look: Option<Look>
+    pub cuts_per_min: Option<f64>
+}
+
+@derive(std.Json)
+pub struct Fingerprint {
+    @std.Json(rename_all: "camelCase") film: str,
+    product: str,
+    palette: str,
+    bpm: Option<f64>,
+    key: Option<str>,
+    drums: Vec<str>,
+    foley: Vec<str>,
+    voice: bool,
+    track: bool,
+    fonts: Vec<str>,
+    type_class: Vec<str>,
+    /// Content words of the treatment's hook, layout and ending.
+    story: Vec<str>,
+    structure: str,
+    /// Where the payoff sits, as a share of the film.
+    payoff_at: Option<f64>,
+    accents: Vec<u64>,
+    ground: Option<Ground>,
+    layout: Vec<f64>,
+    cuts_per_min: Option<f64>,
+    period_copy: bool,
+    counter: bool,
+    changed: f64,
+}
+
+/// Every match's `group`, in order.
+priv fn matches(pattern: str, hay: str, group: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let m = regex.Matcher.compile(pattern, regex.CompileOptions {}) ?? return out
+    for c in m.captures_all(hay) { out.push(c.text(hay, group) ?? "") }
+    out
+}
+
+priv fn unique_sorted(xs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in xs { if !out.contains(x) { out.push(x.clone()) } }
+    out.sort()
+    out
+}
+
+/// A field as text: a string as it is, anything else as JSON, nothing as `""`.
+priv fn loose_text(v: std.json.Value, key: str) -> str {
+    let .Some(x) = part(v, key) else { return "" }
+    x.as_str() ?? x.encode()
+}
+
+priv fn items(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let .Some(xs) = part(v, key) else { return out }
+    if !xs.is_array() { return out }
+    for i in 0..xs.len() { if xs.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
+    out
+}
+
+/// A version (`-v2`) or a production round (`-r2`) of one product is a series, not a sibling.
+priv fn product_of(name: str) -> str {
+    let at = name.len()
+    while at > 0 && name.byte(at - 1) >= '0' && name.byte(at - 1) <= '9' { at -= 1 }
+    if at == name.len() || at < 2 { return name.clone() }
+    if (name.byte(at - 1) == 'v' || name.byte(at - 1) == 'r') && name.byte(at - 2) == '-' { name[0..at - 2].clone() } else { name.clone() }
+}
+
+priv const MAJOR: [f64; 12] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
+priv const MINOR: [f64; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+priv const NOTES: [str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+
+/// The key whose Krumhansl profile the score's notes fit best.
+priv fn estimate_key(chords: Vec<std.json.Value>, bass: Vec<std.json.Value>, melody: Vec<std.json.Value>) -> Option<str> {
+    let hist = Vec.filled<f64>(12, 0.0)
+    for c in chords { for m in items(c, "midi") { hist[pitch(m.as_f64() ?? 0.0)] += 1.0 } }
+    for b in bass { hist[pitch(number(b, "midi", 0.0))] += 1.5 * number(b, "durBeats", 1.0) }
+    for m in melody { hist[pitch(number(m, "midi", 0.0))] += 0.5 * number(m, "durBeats", 1.0) }
+    if peak(hist) == 0.0 { return .None }
+    let best = -2.0
+    let name = ""
+    for tonic in 0..12 {
+        for mode in ["major", "minor"] {
+            let turned = [if mode == "major" { MAJOR[(k + 12 - tonic) % 12] } else { MINOR[(k + 12 - tonic) % 12] } for k in 0..12]
+            let r = correlation(hist, turned)
+            if r > best { best = r; name = "${NOTES[tonic]} $mode" }
+        }
+    }
+    .Some(name)
+}
+
+priv fn pitch(midi: f64) -> u64 { rem(midi, 12.0).to_u64() }
+
+priv fn correlation(a: [f64], b: [f64]) -> f64 requires a.len() == b.len() {
+    let ma = mean(a)
+    let mb = mean(b)
+    let ab = 0.0
+    let aa = 0.0
+    let bb = 0.0
+    for i in 0..a.len() { ab += (a[i] - ma) * (b[i] - mb); aa += (a[i] - ma) * (a[i] - ma); bb += (b[i] - mb) * (b[i] - mb) }
+    ab / (std.f64.sqrt(aa * bb) + 1e-12)
+}
+
+/// Families from the font files a film ships.
+priv fn families(fonts: Vec<FontFile>) -> Vec<str> {
+    let drop: Vec<str> = ["latin", "ext", "wght", "normal", "italic", "regular", "variable", "vf", "subset"]
+    let out: Vec<str> = []
+    for f in fonts {
+        let words: Vec<str> = []
+        for w in f.stem.lower().replace("_", "-").replace(" ", "-").split("-") {
+            let digits = w.len() > 0
+            for i in 0..w.len() { if w.byte(i) < '0' || w.byte(i) > '9' { digits = false } }
+            if w != "" && !digits && !drop.contains(w) { words.push(w.clone()) }
+        }
+        if words.len() > 0 { out.push(std.text.join(words, " ")) }
+    }
+    unique_sorted(out)
+}
+
+/// Families the code names, most used first; for a film that ships no font files.
+priv fn named_fonts(code: str) -> Vec<str> {
+    let generic: Vec<str> = ["-apple-system", "blinkmacsystemfont", "system-ui", "sans-serif", "serif", "monospace", "ui-monospace", "ui-sans-serif", "helvetica", "arial", "segoe ui", "inherit"]
+    let lists = matches("font-family\\s*:\\s*([^;\"'}]+)", code, 1)
+    for x in matches("\\d{3}\\s+(?:italic\\s+)?\\$$?\\{?[\\w.]*\\}?\\d*px\\s+([^`'\"]+)[`'\"]", code, 1) { lists.push(x.clone()) }
+    let names: Vec<str> = []
+    for l in lists { for x in l.split(",") { names.push(bare(x)) } }
+    for x in matches("px\\s+([A-Za-z][\\w \\-]*?)['\"`]", code, 1) { names.push(x.trim().clone()) }
+    // A Blood scene's `font("Futura", 64.0)`, or `font(FACE, 64.0)` with the name in a constant.
+    for x in matches("\\bfont\\((\"[^\"]+\"|[A-Z][A-Z0-9_]*)", code, 1) {
+        if x.starts_with("\"") { names.push(bare(x)); continue }
+        for y in matches("const $x: str = \"([^\"]+)\"", code, 1) { names.push(y.clone()) }
+    }
+    let seen: Vec<(str, u64)> = []
+    for n in names {
+        if n == "" || generic.contains(n.lower()) || n.contains("$${") { continue }
+        let at = seen.find_index { s => s.0 == n }
+        if at is .Some(i) { seen[i].1 += 1 } else { seen.push((n.clone(), 1)) }
+    }
+    seen.sort_by { (a: (str, u64), b: (str, u64)) -> Ordering => b.1.cmp(a.1) }
+    let out: Vec<str> = []
+    for s in seen { if out.len() < 3 { out.push(s.0.lower()) } }
+    if out.len() == 0 && (code.contains("-apple-system") || code.contains("system-ui") || code.contains("BlinkMacSystemFont")) { out.push("system") }
+    out
+}
+
+/// `x` without spaces and quotes round it.
+priv fn bare(x: str) -> str {
+    let s = x.trim().clone()
+    while s.starts_with("'") || s.starts_with("\"") { s = s[1..s.len()].clone() }
+    while s.ends_with("'") || s.ends_with("\"") { s = s[0..s.len() - 1].clone() }
+    s
+}
+
+priv fn hex_color(h: str) -> (f64, f64, f64) {
+    let v: u64 = 0
+    for i in 0..h.len() { v = v << 4 | (std.enc.hex_nibble(h.byte(i)) ?? 0).to_u64() }
+    ((v >> 16).to_f64() / 255.0, (v >> 8 & 255).to_f64() / 255.0, (v & 255).to_f64() / 255.0)
+}
+
+/// Saturated hues among the code's colours: the accents of a film that hasn't been rendered.
+priv fn code_accents(code: str) -> Vec<u64> {
+    let hues: [u64; 12] = [0; 12]
+    let total: u64 = 0
+    for h in matches("(?:#|\\b0x)([0-9a-fA-F]{6})\\b", code, 1) {
+        let c = hex_color(h)
+        let x = hsv(c.0, c.1, c.2)
+        if x.1 >= 0.35 && x.2 >= 0.3 { hues[x.0] += 1; total += 1 }
+    }
+    [k for k in 0..12 if total > 0 && hues[k].to_f64() / total.to_f64() >= 0.08]
+}
+
+priv const STOP: str = " a an the and or of to in on for with by from at as is are be it its this that into over under then than not no "
+
+priv fn story_words(treatment: std.json.Value) -> Vec<str> {
+    let all = "${loose_text(treatment, "hook")} ${loose_text(treatment, "layout")} ${loose_text(treatment, "ending")}".lower()
+    unique_sorted([w.clone() for w in matches("[a-z]{4,}", all, 0) if !STOP.contains(" $w ")])
+}
+
+/// Where the payoff event sits, 0 to 1, read from the author's own time for it.
+priv fn payoff_position(sheet: std.json.Value, id: str) -> Option<f64> {
+    if id == "" { return .None }
+    let fps = number(sheet, "fps", 60.0)
+    let length = number(sheet, "durationSec", 0.0)
+    if length == 0.0 { length = number(sheet, "durationFrames", 0.0) / fps }
+    if length == 0.0 { return .None }
+    for e in items(sheet, "events") {
+        if text(e, "id") != id { continue }
+        let .Some(at) = part(e, "at") else { return .None }
+        let sec = 0.0
+        if at.is_object() {
+            if part(at, "frame").is_some() { sec = number(at, "frame", 0.0) / fps } else if part(at, "sec").is_some() { sec = number(at, "sec", 0.0) } else { return .None }
+        } else if at.as_f64() is .Some(n) { sec = n } else {
+            let s = at.as_str() ?? ""
+            let p = s.split(":")
+            if p.len() == 2 {
+                let bar = std.num.parse_i64(p[0]) ?? return .None
+                let beat = std.num.parse_f64(p[1]) ?? return .None
+                sec = ((bar - 1).to_f64() * number(sheet, "beatsPerBar", 4.0) + beat - 1.0) * 60.0 / number(sheet, "bpm", 120.0)
+            } else { sec = std.num.parse_f64(if s.ends_with("s") { s[0..s.len() - 1].clone() } else { s }) ?? return .None }
+        }
+        return .Some(rounded(sec / length, 3))
+    }
+    .None
+}
+
+/// `.None` when the sheet isn't one.
+pub fn Fingerprint.of(f: FilmFiles) -> Option<Fingerprint> {
+    let sheet = std.json.Value.parse(f.sheet) ?? return .None
+    let resolved = std.json.Value.parse(f.resolved) ?? std.json.Value.Null
+    let none: std.json.Value = .Null
+    let score: view std.json.Value = part(sheet, "score") ?? none
+    let compiled: view std.json.Value = part(resolved, "score") ?? none
+    let treatment: view std.json.Value = part(sheet, "treatment") ?? none
+    // The compiled score holds what `score.arrange` composed; the author's sheet leaves it empty.
+    let either: Vec<Vec<std.json.Value>> = []
+    for k in ["sections", "chords", "bassline", "melody"] { either.push(if items(score, k).len() > 0 { items(score, k) } else { items(compiled, k) }) }
+    let muted = false
+    for m in items(score, "mute") { if (m.as_str() ?? "") == "sections" { muted = true } }
+    let drums: Vec<str> = []
+    if !muted { for s in either[0] { let d = text(s, "drums"); if d != "" && d != "none" { drums.push(d) } } }
+    let foley: Vec<str> = []
+    let voice = false
+    let lines: u64 = 0
+    let stops: u64 = 0
+    for e in items(sheet, "events") {
+        if part(e, "audio") is .Some(a) {
+            if text(a, "sfx") != "" { foley.push(text(a, "sfx")) }
+            if text(a, "file") != "" { foley.push("file:${stem_of(text(a, "file"))}") }
+            if part(a, "voice").is_some() { voice = true }
+        }
+        if part(e, "visual") is .Some(v) {
+            let said = loose_text(v, "text").trim().clone()
+            if said.split_whitespace().len() >= 2 { lines += 1; if said.ends_with(".") { stops += 1 } }
+        }
+    }
+    let classes: Vec<str> = []
+    for x in f.fonts { if x.class() is .Some(c) { classes.push(c) } }
+    let fonts = families(f.fonts)
+    let ground: Option<Ground> = .None
+    let hexes = matches("#([0-9a-fA-F]{6})", loose_text(treatment, "ground"), 1)
+    // Before a render, the treatment's own colour stands in.
+    if hexes.len() > 0 { let c = hex_color(hexes[0]); ground = .Some(Ground.of(c.0, c.1, c.2)) }
+    let accents = code_accents(f.code)
+    let layout: Vec<f64> = []
+    if f.look is .Some(l) {
+        ground = .Some(l.ground.clone())
+        layout = l.layout.clone()
+        if l.accents.len() > 0 { accents = l.accents.clone() }
+    }
+    let key = estimate_key(either[1], either[2], either[3])
+    if key.is_none() && text(treatment, "key") != "" { key = .Some(text(treatment, "key").trim().clone()) }
+    let product = text(sheet, "product")
+    if product == "" { product = text(sheet, "slug") }
+    let palette = text(score, "style")
+    Option.Some(Fingerprint {
+        film: f.name.clone(), product: product_of(if product == "" { f.name.clone() } else { product }),
+        palette: if palette == "" { "tech-kinetic" } else { palette },
+        bpm: if part(sheet, "bpm") is .Some(b) { b.as_f64() } else { .None },
+        key, drums: unique_sorted(drums), foley: unique_sorted(foley), voice, track: part(score, "track").is_some(),
+        fonts: if fonts.len() > 0 { fonts } else { named_fonts(f.code) },
+        type_class: unique_sorted(classes), story: story_words(treatment),
+        structure: before(before(loose_text(treatment, "structure").trim().lower(), ":"), " — "),
+        payoff_at: payoff_position(sheet, text(treatment, "payoff")),
+        accents, ground, layout, cuts_per_min: f.cuts_per_min,
+        period_copy: lines > 0 && stops * 2 >= lines, counter: f.code.contains("counterValue"), changed: f.changed,
+    })
+}
+
+/// A file's name without folders or extension.
+pub fn stem_of(path: str) -> str {
+    let parts = path.split("/")
+    let name = parts[parts.len() - 1].clone()
+    let dot = name.len()
+    for i in 1..std.num.max(name.len(), 1) { if name.byte(i) == '.' { dot = i } }
+    name[0..dot].clone()
+}
+
+priv fn before(s: str, mark: str) -> str { s.split(mark)[0].clone() }
+
+/// Hard cuts per minute from a saved seams report.
+pub fn pace(seams: std.json.Value) -> Option<f64> {
+    let sec = number(seams, "frames", 0.0) / std.f64.max(number(seams, "fps", 60.0), 1.0)
+    if sec <= 0.0 { return .None }
+    let n: u64 = 0
+    for c in items(seams, "cuts") { if text(c, "kind") != "soft" { n += 1 } }
+    .Some(rounded(number(seams, "cutCount", n.to_f64()) / sec * 60.0, 1))
+}
+
+/// Hard cuts per minute.
+pub fn pace_of(cuts: u64, frames: u64, fps: f64) -> f64 { rounded(cuts.to_f64() / (std.num.max(frames, 1).to_f64() / fps) * 60.0, 1) }
+
+/// Shared share of two sets; two empty ones are the same.
+priv fn overlap<T: std.Eq>(a: Vec<T>, b: Vec<T>) -> f64 {
+    let both: u64 = 0
+    for x in a { if b.contains(x) { both += 1 } }
+    let all = a.len() + b.len() - both
+    if all == 0 { 1.0 } else { both.to_f64() / all.to_f64() }
+}
+
+/// One axis two films can both answer.
+pub struct Axis { pub name: str, pub group: str, pub shared: bool }
+
+/// Every axis both films can answer. A default neither of them chose says nothing.
+pub fn Fingerprint.compare(a: Fingerprint, b: Fingerprint) -> Vec<Axis> {
+    let out: Vec<Axis> = []
+    out.push(Axis { name: "palette", group: "sound", shared: a.palette == b.palette })
+    if a.bpm is .Some(x) { if b.bpm is .Some(y) { out.push(Axis { name: "tempo", group: "sound", shared: std.f64.abs(x - y) < 6.0 }) } }
+    if a.key is .Some(x) { if b.key is .Some(y) { out.push(Axis { name: "key", group: "sound", shared: x == y }) } }
+    if a.drums.len() + b.drums.len() > 0 { out.push(Axis { name: "drums", group: "sound", shared: overlap(a.drums, b.drums) >= 0.6 }) }
+    if a.foley.len() + b.foley.len() > 0 { out.push(Axis { name: "foley", group: "sound", shared: overlap(a.foley, b.foley) >= 0.5 }) }
+    if a.voice || b.voice || a.track || b.track { out.push(Axis { name: "voice", group: "sound", shared: a.voice == b.voice && a.track == b.track }) }
+    if a.fonts.len() > 0 && b.fonts.len() > 0 { out.push(Axis { name: "type", group: "look", shared: overlap(a.fonts, b.fonts) >= 0.5 }) }
+    if a.accents.len() > 0 && b.accents.len() > 0 { out.push(Axis { name: "accents", group: "look", shared: overlap(a.accents, b.accents) >= 0.5 }) }
+    if a.ground is .Some(x) { if b.ground is .Some(y) {
+        let near = match (x.hue, y.hue) { (.Some(p), .Some(q)) => { let d = if p > q { p - q } else { q - p }; std.num.min(d, 12 - d) <= 1 }, (.None, .None) => true, _ => false }
+        out.push(Axis { name: "ground", group: "look", shared: x.level == y.level && near })
+    } }
+    if a.layout.len() > 0 && a.layout.len() == b.layout.len() {
+        let dot = 0.0
+        for i in 0..a.layout.len() { dot += a.layout[i] * b.layout[i] }
+        out.push(Axis { name: "layout", group: "look", shared: dot >= 0.93 })
+    }
+    if a.type_class.len() > 0 && b.type_class.len() > 0 { out.push(Axis { name: "typeClass", group: "look", shared: overlap(a.type_class, b.type_class) >= 0.5 }) }
+    if a.structure != "" && b.structure != "" { out.push(Axis { name: "structure", group: "edit", shared: a.structure == b.structure }) }
+    if a.payoff_at is .Some(x) { if b.payoff_at is .Some(y) { out.push(Axis { name: "payoffAt", group: "edit", shared: std.f64.abs(x - y) <= 0.08 }) } }
+    if a.story.len() > 0 && b.story.len() > 0 { out.push(Axis { name: "story", group: "edit", shared: overlap(a.story, b.story) >= 0.3 }) }
+    if a.cuts_per_min is .Some(x) { if b.cuts_per_min is .Some(y) { out.push(Axis { name: "rhythm", group: "edit", shared: std.f64.abs(x - y) / std.f64.max(std.f64.max(x, y), 1e-6) <= 0.3 }) } }
+    out
+}
+
+@derive(std.Json)
+pub struct Sibling { @std.Json(rename_all: "camelCase") film: str, same_product: bool, shared: Vec<str>, axes: u64, flag: bool }
+
+/// The shape `siblings.py --json` wrote.
+@derive(std.Json)
+pub struct Siblings.Report { pub me: Fingerprint, pub siblings: Vec<Sibling> }
+
+pub fn Siblings.report(s: Siblings) -> Siblings.Report { Siblings.Report { me: s.me.clone(), siblings: s.rows.clone() } }
+
+pub struct Siblings { pub me: Fingerprint, pub rows: Vec<Sibling>, pub findings: Vec<Finding>, pub lines: Vec<str> }
+
+/// Share of `axes` in `group` that are shared, 0 when fewer than 3 can be answered.
+priv fn group_share(axes: Vec<Axis>, group: str) -> f64 {
+    let n = tally(axes, group)
+    if n.1 < 3 { 0.0 } else { n.0.to_f64() / n.1.to_f64() }
+}
+priv fn tally(axes: Vec<Axis>, group: str) -> (u64, u64) {
+    let shared: u64 = 0
+    let all: u64 = 0
+    for a in axes { if a.group == group { all += 1; if a.shared { shared += 1 } } }
+    (shared, all)
+}
+
+/// `90` or `112.5`.
+priv fn plain(x: Option<f64>) -> str { match x { .Some(v) => short(v), .None => "?" } }
+
+priv fn Ground.word(g: Ground) -> str { match g.hue { .Some(h) => "${g.level}/hue $h", .None => g.level.clone() } }
+
+priv fn row_line(f: Fingerprint) -> str {
+    let fonts = std.text.join(f.fonts, ", ")
+    let short_fonts = ""
+    let n: u64 = 0
+    for c in fonts.chars() { if n < 22 { short_fonts.push_char(c) }; n += 1 }
+    "  ${left(f.film, 26)} ${left(f.palette, 14)} ${right(plain(f.bpm), 5)} ${left(f.key ?? "-", 9)} ${left(if f.voice { "yes" } else { "no" }, 5)} ${left(if fonts == "" { "?" } else { short_fonts }, 22)} ${left(match f.ground { .Some(g) => g.level.clone(), .None => "?" }, 10)} ${left(match f.cuts_per_min { .Some(x) => fix(x, 1), .None => "?" }, 8)} ${left(if f.type_class.len() == 0 { "?" } else { std.text.join(f.type_class, "/") }, 10)} ${plain(f.payoff_at)}"
+}
+
+/// Habits no pairwise average catches: each film can pass against each other one while every
+/// recent film has a serif headline and a payoff at 70%.
+priv fn worn_habits(me: Fingerprint, others: Vec<Fingerprint>) -> (Vec<str>, u64) {
+    let recent: Vec<u64> = [i for i in 0..others.len() if others[i].product != me.product]
+    recent.sort_by { (a: u64, b: u64) -> Ordering => if others[a].changed > others[b].changed { .Less } else if others[a].changed < others[b].changed { .Greater } else { .Equal } }
+    let n = std.num.min(5, recent.len())
+    let out: Vec<str> = []
+    if n < 3 { return (out, n) }
+    for habit in ["serif/slab headlines", "no voice", "payoff at 65-80%", "period-ended copy", "ticking counter", "structure '${me.structure}'", "palette ${me.palette}"] {
+        if !has_habit(me, me, habit) { continue }
+        let count: u64 = 0
+        for i in 0..n { if has_habit(others[recent[i]], me, habit) { count += 1 } }
+        if count >= 3 { out.push("$habit ($count/$n)") }
+    }
+    (out, n)
+}
+
+priv fn has_habit(f: Fingerprint, me: Fingerprint, habit: str) -> bool {
+    if habit == "serif/slab headlines" { return f.type_class.contains("serif") || f.type_class.contains("slab") }
+    if habit == "no voice" { return !f.voice }
+    if habit == "payoff at 65-80%" { return if f.payoff_at is .Some(p) { p >= 0.65 && p <= 0.8 } else { false } }
+    if habit == "period-ended copy" { return f.period_copy }
+    if habit == "ticking counter" { return f.counter }
+    if habit.starts_with("structure") { return me.structure != "" && f.structure == me.structure }
+    f.palette == me.palette
+}
+
+/// Compares `me` with every other film. Never gates.
+pub fn Siblings.check(me: Fingerprint, others: Vec<Fingerprint>) -> Siblings {
+    let out = Siblings { me: me.clone(), rows: [], findings: [], lines: [] }
+    let hues = std.text.join(["$a" for a in me.accents], ", ")
+    out.lines.push("SIBLINGS: ${me.film} (product: ${me.product})")
+    out.lines.push("  palette ${me.palette} · ${plain(me.bpm)} BPM · key ${me.key ?? "None"} · drums ${if me.drums.len() == 0 { "-" } else { std.text.join(me.drums, ",") }} · voice ${if me.voice { "yes" } else { "no" }} · track ${if me.track { "yes" } else { "no" }}")
+    out.lines.push("  type ${if me.fonts.len() == 0 { "?" } else { std.text.join(me.fonts, ", ") }} · accents [$hues] · ground ${match me.ground { .Some(g) => g.word(), .None => "?" }} · cuts/min ${match me.cuts_per_min { .Some(x) => fix(x, 1), .None => "?" }}")
+    out.lines.push(rule(92))
+    out.lines.push("  ${left("FILM", 26)} ${left("PALETTE", 14)} ${right("BPM", 5)} ${left("KEY", 9)} ${left("VOICE", 5)} ${left("TYPE", 22)} ${left("GROUND", 10)} ${left("CUTS/MIN", 8)} ${left("CLASS", 10)} PAYOFF@")
+    out.lines.push(row_line(me))
+    for o in others { out.lines.push(row_line(o)) }
+    out.lines.push(rule(92))
+    let flagged: u64 = 0
+    for o in others {
+        let axes = me.compare(o)
+        let shared = [a.name.clone() for a in axes if a.shared]
+        let same = o.product == me.product
+        // Too close overall, or in the sound or the look alone, so a new palette can't hide an unchanged picture.
+        let close = [g.clone() for g in ["sound", "look"] if group_share(axes, g) >= 0.75]
+        let flag = !same && (shared.len().to_f64() / std.num.max(1, axes.len()).to_f64() > 0.5 || close.len() > 0)
+        if flag { flagged += 1 }
+        let tag = if same { "series" } else if flag { "TOO CLOSE${if close.len() > 0 { " (${std.text.join(close, "/")})" } else { "" }}" } else { "ok" }
+        let by: Vec<str> = []
+        for g in ["sound", "look", "edit"] { let n = tally(axes, g); if n.1 > 0 { by.push("$g ${n.0}/${n.1}") } }
+        out.lines.push("  ${left(o.film, 28)} ${right("${shared.len()}", 2)}/${left("${axes.len()}", 2)} shared  ${left(tag, 17)} [${std.text.join(by, "  ")}]  ${std.text.join(shared, ", ")}")
+        if flag {
+            out.findings.push(Finding { check: "siblings.close", severity: .Warn, at_frame: .None, message: "shares ${shared.len()} of ${axes.len()} axes with ${o.film}: ${std.text.join(shared, ", ")}", fix: "change the shared axes: palette, tempo or key (sound.md), the world (treatment.md), the edit's rhythm" })
+        }
+        out.rows.push(Sibling { film: o.film.clone(), same_product: same, shared, axes: axes.len(), flag })
+    }
+    let worn = worn_habits(me, others)
+    if worn.1 >= 3 {
+        out.lines.push("studio tells vs the last ${worn.1} films: ${if worn.0.len() == 0 { "none worn" } else { "${std.text.join(worn.0, ", ")} — a house habit; break at least one" }}")
+        if worn.0.len() > 0 { out.findings.push(Finding { check: "siblings.habit", severity: .Warn, at_frame: .None, message: "a house habit of the last ${worn.1} films: ${std.text.join(worn.0, ", ")}", fix: "break at least one" }) }
+    }
+    out.lines.push(rule(92))
+    out.lines.push("summary: $flagged different-product sibling(s) share more than 50% of axes${if flagged > 0 { " — change the shared axes (sound.md palettes/tempo/key, treatment.md world, editing rhythm)" } else { "" }}")
+    out
+}

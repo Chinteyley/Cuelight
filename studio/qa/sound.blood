@@ -1,0 +1,269 @@
+/// What the ear gets, one number per film frame: loudness, attacks, and the balance a phone plays.
+namespace studio.qa
+
+/// One signal's envelopes on the film's frames.
+pub struct Envelopes {
+    pub rms: Vec<f64>,
+    /// How hard a sound starts on each frame, 0 to 1 against the signal's hardest.
+    pub onset: Vec<f64>,
+}
+
+/// `|X|^2` for frames of `size` samples centred on every `hop`-th sample, silence outside the
+/// signal. Two real frames share one complex transform.
+priv struct Spectra {
+    plan: Fft
+    hop: u64
+    window: Vec<f64>
+    re: Vec<f64>
+    im: Vec<f64>
+    tre: Vec<f64>
+    tim: Vec<f64>
+}
+
+priv fn Spectra.new(size: u64, hop: u64) -> Spectra {
+    let window = Vec.with_capacity<f64>(size)
+    for i in 0..size { window.push(0.5 - 0.5 * std.f64.cos(2.0 * std.f64.PI * i.to_f64() / size.to_f64())) }
+    Spectra {
+        plan: Fft.new(size), hop, window: move window,
+        re: Vec.filled<f64>(size, 0.0), im: Vec.filled<f64>(size, 0.0),
+        tre: Vec.filled<f64>(size, 0.0), tim: Vec.filled<f64>(size, 0.0),
+    }
+}
+
+priv fn windowed(y: [f32], window: [f64], centre: u64, mut out: [f64]) {
+    let size = window.len()
+    let half = size / 2
+    let skip = if centre < half { half - centre } else { 0 }
+    let from = centre + skip - half
+    let take = if from >= y.len() { 0 } else { std.num.min(size - skip, y.len() - from) }
+    for i in 0..size { out[i] = 0.0 }
+    for i in 0..take { out[skip + i] = y[from + i].to_f64() * window[skip + i] }
+}
+
+/// Power per bin of frames `t` and `t + 1`.
+priv fn Spectra.pair(mut s: Spectra, y: [f32], t: u64, mut a: Vec<f64>, mut b: Vec<f64>) {
+    let n = s.plan.n
+    windowed(y, s.window, t * s.hop, mut s.re.view_of_mut())
+    windowed(y, s.window, (t + 1) * s.hop, mut s.im.view_of_mut())
+    s.plan.run(mut s.re, mut s.im, mut s.tre, mut s.tim)
+    for k in 0..n / 2 + 1 {
+        let o = (n - k) % n
+        let ar = s.re[k] + s.re[o]
+        let ai = s.im[k] - s.im[o]
+        let br = s.im[k] + s.im[o]
+        let bi = s.re[o] - s.re[k]
+        a[k] = 0.25 * (ar * ar + ai * ai)
+        b[k] = 0.25 * (br * br + bi * bi)
+    }
+}
+
+/// How a frame's per-band rises become one number.
+@derive(Copy, Eq)
+priv enum Pool { Mean, Median }
+
+priv const MELS: u64 = 128
+
+/// One mel band: its first bin and its weights from there.
+priv struct Band { from: u64, weights: Vec<f64> }
+
+priv fn mel_hz(m: f64) -> f64 {
+    let knee = 15.0
+    if m < knee { m * 200.0 / 3.0 } else { 1000.0 * std.f64.exp((m - knee) * std.f64.ln(6.4) / 27.0) }
+}
+
+/// Slaney mel bands over `0..rate / 2`, each scaled to the same energy per hertz.
+priv fn mel_bands(rate: u64, size: u64) -> Vec<Band> {
+    let top = 15.0 + std.f64.ln(rate.to_f64() / 2.0 / 1000.0) / (std.f64.ln(6.4) / 27.0)
+    let hz: Vec<f64> = []
+    for i in 0..MELS + 2 { hz.push(mel_hz(top * i.to_f64() / (MELS + 1).to_f64())) }
+    let out: Vec<Band> = []
+    for m in 0..MELS {
+        let weights: Vec<f64> = []
+        let from: u64 = 0
+        for k in 0..size / 2 + 1 {
+            let f = k.to_f64() * rate.to_f64() / size.to_f64()
+            let w = std.f64.min((f - hz[m]) / (hz[m + 1] - hz[m]), (hz[m + 2] - f) / (hz[m + 2] - hz[m + 1]))
+            if w > 0.0 {
+                if weights.len() == 0 { from = k }
+                weights.push(w * 2.0 / (hz[m + 2] - hz[m]))
+            }
+        }
+        out.push(Band { from, weights: move weights })
+    }
+    out
+}
+
+/// Spectral flux over 128 mel bands in decibels (librosa's `onset_strength`): one value per `hop`.
+priv fn onset_strength(y: [f32], rate: u64, hop: u64, pool: Pool) -> Vec<f64> {
+    let size: u64 = 2048
+    let frames = 1 + y.len() / hop
+    let bands = mel_bands(rate, size)
+    let spectra = Spectra.new(size, hop)
+    let a = Vec.filled<f64>(size / 2 + 1, 0.0)
+    let b = Vec.filled<f64>(size / 2 + 1, 0.0)
+    let mel = Vec.filled<f32>(frames * MELS, 0.0)
+    let loudest = -100.0
+    loop (t: u64 = 0) {
+        if t >= frames { break }
+        spectra.pair(y, t, mut a, mut b)
+        for which in 0..std.num.min(2, frames - t) {
+            for m in 0..MELS {
+                let e = 0.0
+                let from = bands[m].from
+                let w = bands[m].weights.view_of()
+                let p = if which == 0 { a[from..from + w.len()] } else { b[from..from + w.len()] }
+                for i in 0..w.len() { e += w[i] * p[i] }
+                let level = 10.0 * std.f64.log10(std.f64.max(1e-10, e))
+                if level > loudest { loudest = level }
+                mel[(t + which) * MELS + m] = level.to_f32()
+            }
+        }
+        continue(t + 2)
+    }
+    let floor = (loudest - 80.0).to_f32()
+    for i in 0..mel.len() { if mel[i] < floor { mel[i] = floor } }
+    // A frame's transform starts half a window early, so its rise is written that much later.
+    let shift = 1 + size / (2 * hop)
+    let out = Vec.filled<f64>(frames, 0.0)
+    let rise = Vec.filled<f64>(MELS, 0.0)
+    for t in 1..frames {
+        let to = t - 1 + shift
+        if to >= frames { break }
+        for m in 0..MELS { rise[m] = std.f64.max(0.0, (mel[t * MELS + m] - mel[(t - 1) * MELS + m]).to_f64()) }
+        out[to] = match pool { .Mean => mean(rise), .Median => median(rise) }
+    }
+    out
+}
+
+/// Rises in the 250 Hz to 10 kHz band, where clicks and foley live: one value per `hop`.
+priv fn band_flux(y: [f32], rate: u64, hop: u64) -> Vec<f64> {
+    let size: u64 = 1024
+    let bin = rate.to_f64() / size.to_f64()
+    let from = std.f64.ceil(250.0 / bin).to_u64()
+    let to = std.num.min(std.f64.floor(10000.0 / bin).to_u64(), size / 2) + 1
+    let spectra = Spectra.new(size, hop)
+    let a = Vec.filled<f64>(size / 2 + 1, 0.0)
+    let b = Vec.filled<f64>(size / 2 + 1, 0.0)
+    let last = Vec.filled<f64>(size / 2 + 1, 0.0)
+    let frames = 1 + y.len() / hop
+    let out = Vec.with_capacity<f64>(frames)
+    loop (t: u64 = 0) {
+        if t >= frames { break }
+        spectra.pair(y, t, mut a, mut b)
+        for which in 0..std.num.min(2, frames - t) {
+            let rise = 0.0
+            for k in from..to {
+                let p = if which == 0 { a[k] } else { b[k] }
+                let level = std.f64.log1p(20.0 * std.f64.sqrt(p))
+                rise += std.f64.max(0.0, level - last[k])
+                last[k] = level
+            }
+            out.push(rise / (to - from).to_f64())
+        }
+        continue(t + 2)
+    }
+    out
+}
+
+/// Loudness of each film frame, silence once the signal ends.
+priv fn frame_rms(y: [f32], per_frame: u64, frames: u64) -> Vec<f64> {
+    let out = Vec.filled<f64>(frames, 0.0)
+    for f in 0..frames {
+        let from = std.num.min(f * per_frame, y.len())
+        let to = std.num.min(from + per_frame, y.len())
+        if to > from {
+            let e = 0.0
+            for i in from..to { let v = y[i].to_f64(); e += v * v }
+            out[f] = std.f64.sqrt(e / (to - from).to_f64())
+        }
+    }
+    out
+}
+
+/// Loudness and attack strength on every film frame.
+pub fn Envelopes.of(y: [f32], rate: u64, fps: u64, frames: u64) -> Envelopes requires fps > 0 && rate >= fps {
+    let hop = rate / fps
+    let tone = fitted(onset_strength(y, rate, hop, .Median), frames)
+    let flux = fitted(band_flux(y, rate, hop), frames)
+    let a = normalized(tone)
+    let b = normalized(flux)
+    let onset = Vec.with_capacity<f64>(frames)
+    for f in 0..frames { onset.push(0.5 * a[f] + 0.5 * b[f]) }
+    Envelopes { rms: frame_rms(y, hop, frames), onset: move onset }
+}
+
+/// Cut or padded with zeros to `n` values.
+priv fn fitted(move v: Vec<f64>, n: u64) -> Vec<f64> {
+    while v.len() < n { v.push(0.0) }
+    v.truncate(n)
+    v
+}
+
+/// Energy under 120 Hz against 250 Hz to 5 kHz, in decibels: what a phone speaker loses.
+pub fn phone_balance(y: [f32], rate: u64) -> f64 {
+    let half: Vec<f32> = Vec.with_capacity(y.len() / 2 + 1)
+    loop (i: u64 = 0) { if i >= y.len() { break }; half.push(y[i]); continue(i + 2) }
+    let size: u64 = 4096
+    let bin = (rate / 2).to_f64() / size.to_f64()
+    let spectra = Spectra.new(size, 2048)
+    let a = Vec.filled<f64>(size / 2 + 1, 0.0)
+    let b = Vec.filled<f64>(size / 2 + 1, 0.0)
+    let frames = 1 + half.len() / 2048
+    let low = 1e-12
+    let mid = 1e-12
+    loop (t: u64 = 0) {
+        if t >= frames { break }
+        spectra.pair(half, t, mut a, mut b)
+        for k in 0..size / 2 + 1 {
+            let f = k.to_f64() * bin
+            let p = a[k] + (if t + 1 < frames { b[k] } else { 0.0 })
+            if f < 120.0 { low += p } else if f >= 250.0 && f <= 5000.0 { mid += p }
+        }
+        continue(t + 2)
+    }
+    10.0 * std.f64.log10(low / mid)
+}
+
+/// Loudness and attacks on film frames from finer 256-sample steps, for reading a cut.
+pub struct SeamSound { pub onset: Vec<f64>, pub rms: Vec<f64> }
+
+pub fn SeamSound.of(y: [f32], rate: u64, fps: f64, frames: u64) -> SeamSound {
+    let hop: u64 = 256
+    let strength = onset_strength(y, rate, hop, .Mean)
+    let top = peak(strength) + 1e-9
+    for i in 0..strength.len() { strength[i] = strength[i] / top }
+    let level: Vec<f64> = []
+    for t in 0..1 + y.len() / hop {
+        let from = if t * hop < 1024 { 0 } else { t * hop - 1024 }
+        let to = std.num.min(t * hop + 1024, y.len())
+        let e = 0.0
+        for i in from..to { let v = y[i].to_f64(); e += v * v }
+        level.push(std.f64.sqrt(e / 2048.0))
+    }
+    let step = hop.to_f64() / rate.to_f64()
+    SeamSound { onset: resampled(strength, step, fps, frames), rms: resampled(level, step, fps, frames) }
+}
+
+/// Foley and voice together: the sounds that can lead a cut. `.None` when neither was rendered.
+pub fn SeamSound.of_cues(foley: Option<Vec<f32>>, voice: Option<Vec<f32>>, rate: u64, fps: f64, frames: u64) -> Option<SeamSound> {
+    let sum: Vec<f32> = []
+    if foley is .Some(y) { if loudest(y) > 1e-4 { add(mut sum, y) } }
+    if voice is .Some(y) { if loudest(y) > 1e-4 { add(mut sum, y) } }
+    if sum.len() == 0 { .None } else { .Some(SeamSound.of(sum, rate, fps, frames)) }
+}
+
+/// Adds `y` onto `sum`, which grows to hold it.
+pub fn add(mut sum: Vec<f32>, y: [f32]) {
+    for i in 0..y.len() { if i < sum.len() { sum[i] = sum[i] + y[i] } else { sum.push(y[i]) } }
+}
+
+/// `xs`, one value every `step` seconds, read at each film frame.
+priv fn resampled(xs: [f64], step: f64, fps: f64, frames: u64) -> Vec<f64> requires xs.len() > 0 {
+    let out = Vec.with_capacity<f64>(frames)
+    for f in 0..frames {
+        let at = f.to_f64() / fps / step
+        let i = at.to_u64()
+        out.push(if i + 1 >= xs.len() { xs[xs.len() - 1] } else { xs[i] + (xs[i + 1] - xs[i]) * (at - i.to_f64()) })
+    }
+    out
+}

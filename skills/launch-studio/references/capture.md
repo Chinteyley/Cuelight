@@ -1,6 +1,6 @@
 # Capturing the product
 
-The product's own run is the film's evidence (`storyboard.md` Branch B). Capture it so it reads at the film's size, plays at the film's rate, and shows every word it needs. HyperFrames films and single-file Canvas films (`canvas-engine.md`) both use these rules.
+The product's own run is the film's evidence (`storyboard.md` Branch B). Capture it so it reads at the film's size, plays at the film's rate, and shows every word it needs. 
 
 ## Size it at the capture
 
@@ -9,13 +9,13 @@ The product's own run is the film's evidence (`storyboard.md` Branch B). Capture
 
 ## Play it at the film's rate
 
-A screen recording is usually variable frame rate (`ffprobe` shows `avg_frame_rate` under `r_frame_rate`), and a browser `<video>` seeked by HyperFrames then shows each state up to about 0.5 s off the time `ffmpeg -ss` gives. Re-encode it first at a rate that divides the film's 60 fps:
+A screen recording is usually variable frame rate (`ffprobe` shows `avg_frame_rate` under `r_frame_rate`), so its states drift from the times you read in a player. Re-encode it first at a rate that divides the film's 60 fps:
 
 ```bash
 mkdir -p clips && ffmpeg -i run.mov -vf "fps=30,scale=trunc(iw/2)*2:trunc(ih/2)*2" -c:v libx264 -crf 12 -pix_fmt yuv420p clips/run.mp4   # a capture under 60 fps
 ```
 
-Use `fps=60` only for a capture recorded at a steady 60. The `scale` rounds an odd crop to even sides, which `yuv420p` needs. A 40 fps capture forced to 60 repeats frames 1-2-1-2, which reads as dropped frames. Place the clip on its own `<video>` track (`hyperframes-engine.md`), or for canvas scenes pre-extract a PNG sequence (`canvas-engine.md` §3), and start it from a `Cue.t(id)`, never a typed number.
+Use `fps=60` only for a capture recorded at a steady 60. The `scale` rounds an odd crop to even sides, which `yuv420p` needs. A 40 fps capture forced to 60 repeats frames 1-2-1-2, which reads as dropped frames. Play it with `draw.Stage.footage("clips/run.mp4", s.cue.since(at, s.run))`, so it starts on its cue.
 
 ## A deterministic capture of a web page
 
@@ -39,4 +39,4 @@ The clock drives `Date`, timers and `requestAnimationFrame`. CSS animations and 
 
 ## Check its edges
 
-No automated check reads text inside a capture, so it can't see a word that the capture's edge, a crop, or a mask cuts. Take a full-size `hyperframes snapshot` at the capture's first and last held frames and read along every edge: no line may clip or wrap mid-word or mid-number. Then check the decisive value's size against `type.md`'s capture floor on the same snapshots.
+No automated check reads text inside a capture, so it can't see a word that the capture's edge, a crop, or a mask cuts. Take a `launch still` at the capture's first and last held frames and read along every edge: no line may clip or wrap mid-word or mid-number. Then check the decisive value's size against `type.md`'s capture floor on the same stills.

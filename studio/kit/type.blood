@@ -1,0 +1,611 @@
+/// Moving type. `lay` sets copy into a box once (balanced lines, shrunk to fit), then the copy is
+/// shown, revealed, marked or found inside.
+///
+/// ```blood
+/// let claim = lay("Every order on one screen", rect(90.0, 300.0, 900.0, 400.0), font("system", 132.0, weight: 700.0))
+/// highlight(mut c, claim, "one screen", hex(0xFFE27A), cue.since(at, mark))
+/// reveal(mut c, claim, ink(INK), cue.since(at, line), times: voice_times(cue, line))
+/// type_on(mut c, "launch render orders", rect(120.0, 900.0, 0.0, 0.0), font("mono", 44.0), ink(INK), t)
+/// counter(mut c, count_to(t, 0.0, 1284.0), 540.0, 1200.0, font("system", 220.0, weight: 700.0), ink(INK), align: .Center)
+/// ```
+namespace kit
+
+/// One word of set copy: its left edge, baseline, width and line. Words come in the order they are
+/// read, which in Arabic or Hebrew runs from right to left.
+pub struct SetWord { pub text: str, pub x: f64, pub y: f64, pub w: f64, pub line: u64 }
+
+/// Copy set into a box.
+pub struct Lines {
+    pub words: Vec<SetWord>
+    pub face: draw.Type
+    /// What the copy covers, from the first line's top to the last line's bottom.
+    pub bounds: draw.Rect
+    pub line_height: f64
+    /// Baseline below the top of a line.
+    pub ascent: f64
+}
+
+@derive(Copy)
+pub struct Setting {
+    pub align: draw.Align = .Left
+    /// Where the copy sits in the box: 0 top, 0.5 middle, 1 bottom.
+    pub down: f64 = 0.0
+    /// Line height over size: 1.12 suits titles, 1.3 captions and body.
+    pub leading: f64 = 1.12
+}
+
+/// Which word starts each line, breaking `widths` into as few lines as `width` allows and then
+/// evening them out, so no line is left with one short word.
+pub fn balance(widths: [f64], space: f64, width: f64) -> Vec<u64> {
+    let best = greedy(widths, space, width)
+    if best.len() < 2 { return best }
+    let lo = width * 0.3
+    let hi = width
+    for _ in 0..14 {
+        let mid = (lo + hi) * 0.5
+        let tried = greedy(widths, space, mid)
+        if tried.len() == best.len() && widest(widths, space, tried) <= mid { hi = mid } else { lo = mid }
+    }
+    greedy(widths, space, hi)
+}
+
+priv fn greedy(widths: [f64], space: f64, width: f64) -> Vec<u64> {
+    let starts: Vec<u64> = []
+    let at = 0.0
+    for i in 0..widths.len() {
+        if i == 0 || at + space + widths[i] > width + 1e-6 {
+            starts.push(i)
+            at = widths[i]
+        } else { at += space + widths[i] }
+    }
+    starts
+}
+
+priv fn widest(widths: [f64], space: f64, starts: [u64]) -> f64 {
+    let most = 0.0
+    for k in 0..starts.len() {
+        let end = if k + 1 < starts.len() { starts[k + 1] } else { widths.len() }
+        most = std.f64.max(most, run_width(widths, space, starts[k], end))
+    }
+    most
+}
+
+priv fn run_width(widths: [f64], space: f64, from: u64, to: u64) -> f64 {
+    let w = 0.0
+    for i in from..to { w += widths[i] + (if i > from { space } else { 0.0 }) }
+    w
+}
+
+priv fn measure(words: Vec<str>, face: draw.Type) -> Vec<f64> needs { draw.Stage } {
+    let out: Vec<f64> = []
+    for w in words { out.push(draw.Stage.layout(w, face, 0.0, .Left).width()) }
+    out
+}
+
+/// Sets `text` into `r`. The face's size is the most it may be: the copy shrinks until it fits, so
+/// a large size fills the box. A newline in the text always breaks.
+pub fn lay(text: str, r: draw.Rect, face: draw.Type, how: Setting = Setting {}) -> Lines needs { draw.Stage } {
+    let words: Vec<str> = []
+    let breaks: Vec<bool> = []
+    for part in text.split("\n") {
+        let first = true
+        for w in part.split(" ") {
+            if w.is_empty() { continue }
+            breaks.push(first && words.len() > 0)
+            words.push(w.clone())
+            first = false
+        }
+    }
+    let widths = measure(words, face)
+    let space = space_of(face)
+    let k = 1.0
+    for _ in 0..80 {
+        let scaled = widths.map { w => w * k }
+        let starts = break_all(scaled, breaks, space * k, r.w)
+        if widest(scaled, space * k, starts) <= r.w + 0.5 && (r.h <= 0.0 || starts.len().to_f64() * face.size * k * how.leading <= r.h + 0.5) { break }
+        k *= 0.97
+    }
+    let f = face.at(face.size * k)
+    // Measured again: a system face changes its spacing with its size.
+    let w2 = if k < 1.0 { measure(words, f) } else { move widths }
+    let sp = space_of(f)
+    let starts = break_all(w2, breaks, sp, r.w + 1.0)
+    let lh = f.size * how.leading
+    let high = lh * starts.len().to_f64()
+    let top = r.y + std.f64.max(r.h - high, 0.0) * how.down
+    let m = draw.Stage.layout("Hx", f, 0.0, .Left).m
+    let ascent = m.ascent.to_f64() + (lh - m.ascent.to_f64() - m.descent.to_f64()) * 0.5
+    let out: Vec<SetWord> = []
+    let left = r.x + r.w
+    let right = r.x
+    for line in 0..starts.len() {
+        let end = if line + 1 < starts.len() { starts[line + 1] } else { words.len() }
+        let wide = run_width(w2, sp, starts[line], end)
+        let x = match how.align { .Left => r.x, .Center => r.cx() - wide * 0.5, .Right => r.right() - wide }
+        let x0 = x
+        left = std.f64.min(left, x)
+        right = std.f64.max(right, x + wide)
+        let turned = turned_line(words[starts[line]..end], f)
+        for i in starts[line]..end {
+            let at = if turned.len() > 0 { x0 + turned[i - starts[line]] } else { x }
+            out.push(SetWord { text: words[i].clone(), x: at, y: top + ascent + lh * line.to_f64(), w: w2[i], line })
+            x += w2[i] + sp
+        }
+    }
+    Lines { words: move out, face: move f, bounds: rect(left, top, std.f64.max(right - left, 0.0), high), line_height: lh, ascent }
+}
+
+/// Where each word of a line lies from its left end when some of it reads from right to left; empty
+/// for a line that reads left to right. Only the whole line, shaped at once, knows the order.
+priv fn turned_line(words: [str], face: draw.Type) -> Vec<f64> needs { draw.Stage } {
+    let text = ""
+    let ends: Vec<u64> = []
+    for w in words {
+        text.push(w)
+        ends.push(text.len())
+        text.push(" ")
+    }
+    let letters: Vec<(u64, f64)> = []
+    // Marks sit on their letter and may hang out of the word.
+    for g in draw.Stage.layout(text, face, 0.0, .Left).glyphs { if g.advance > 0.0 { letters.push((g.cluster.to_u64(), g.x.to_f64())) } }
+    turned_words(ends, letters)
+}
+
+/// The left edge of each word, given the byte each one ends at and the byte and place of every
+/// letter; empty when no word lies left of the one before it.
+priv fn turned_words(ends: [u64], letters: [(u64, f64)]) -> Vec<f64> {
+    let out = Vec.filled<f64>(ends.len(), std.f64.INFINITY)
+    for (byte, x) in letters {
+        for i in 0..ends.len() {
+            if byte < ends[i] { out[i] = std.f64.min(out[i], x); break }
+            // The space after a word belongs to none.
+            if byte == ends[i] { break }
+        }
+    }
+    let turned = false
+    let first = std.f64.INFINITY
+    for i in 0..out.len() {
+        if i > 0 && out[i] < out[i - 1] { turned = true }
+        first = std.f64.min(first, out[i])
+    }
+    if !turned { return [] }
+    out.map { x => x - first }
+}
+
+priv fn space_of(face: draw.Type) -> f64 needs { draw.Stage } {
+    draw.Stage.layout("a b", face, 0.0, .Left).width() - draw.Stage.layout("ab", face, 0.0, .Left).width()
+}
+
+priv fn break_all(widths: [f64], breaks: [bool], space: f64, width: f64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let from: u64 = 0
+    for i in 1..=widths.len() {
+        if i == widths.len() || breaks[i] {
+            for s in balance(widths[from..i], space, width) { out.push(from + s) }
+            from = i
+        }
+    }
+    out
+}
+
+/// Draws the copy, held.
+pub fn show(mut c: draw.Canvas, l: Lines, p: draw.Paint) needs { draw.Stage } {
+    for w in l.words { let _ = c.text(w.text, w.x, w.y, l.face, p) }
+}
+
+@derive(Copy, Eq)
+pub enum Unit { Word, Letter, Line }
+
+@derive(Copy, Eq)
+pub enum Entrance {
+    /// Comes up from behind its own baseline.
+    Rise,
+    /// Is simply there, on its cue. The honest default for dense copy and fast cuts.
+    Cut,
+    /// Lands from slightly larger, for one word on a hit.
+    Slam,
+}
+
+pub struct Reveal {
+    pub by: Unit = .Word
+    pub style: Entrance = .Rise
+    /// Seconds between one unit and the next, when `times` is empty.
+    pub gap: f64 = 0.055
+    /// When each word starts, on the clock of `t`. See [[voice_times]].
+    pub times: Vec<f64> = []
+    /// Seconds since the copy was told to leave; negative while it stays.
+    pub out: f64 = -1.0
+}
+
+/// When each spoken word starts, counted from its line's cue: `times: voice_times(cue, line)`.
+pub fn voice_times(cue: cues.Cue, line: cues.Event) -> Vec<f64> {
+    let from = cue.t(line)
+    let out: Vec<f64> = []
+    for w in cue.words(line) { out.push(w.sec - from) }
+    out
+}
+
+/// Brings copy in unit by unit, `t` seconds since its cue.
+pub fn reveal(mut c: draw.Canvas, l: Lines, p: draw.Paint, t: f64, how: Reveal = Reveal {}) needs { draw.Stage } {
+    let n: u64 = 0
+    for i in 0..l.words.len() {
+        let w = l.words[i]
+        let start = if i < how.times.len() { how.times[i] } else {
+            match how.by { .Line => w.line.to_f64() * how.gap * 1.8, .Word => i.to_f64() * how.gap, .Letter => 0.0 }
+        }
+        let gone = clamp01((how.out - (if how.by is .Line { w.line } else { i }).to_f64() * 0.018) / 0.24)
+        if gone >= 1.0 { continue }
+        let away = motion.ease_at(motion.Ease.exit(), gone.to_f32()).to_f64()
+        c.save()
+        // Room for a descender and an overhanging italic.
+        if how.style is .Rise || gone > 0.0 { c.clip(rect(w.x - l.face.size * 0.12, w.y - l.ascent, w.w + l.face.size * 0.24, l.line_height * 1.06)) }
+        if gone > 0.0 { c.shift(0.0, -l.line_height * 1.08 * away) }
+        if how.by is .Letter {
+            for g in draw.Stage.layout(w.text, l.face, 0.0, .Left).glyphs {
+                enter(mut c, l, t - n.to_f64() * how.gap * 0.5, how.style, w.x + g.x.to_f64() + g.advance.to_f64() * 0.5, w.y) { c => c.glyph(g, w.x + g.x.to_f64(), w.y, p) }
+                n += 1
+            }
+        } else {
+            enter(mut c, l, t - start, how.style, w.x + w.w * 0.5, w.y) { c => let _ = c.text(w.text, w.x, w.y, l.face, p) }
+        }
+        c.restore()
+    }
+}
+
+priv fn enter(mut c: draw.Canvas, l: Lines, t: f64, style: Entrance, cx: f64, y: f64, draw: (mut draw.Canvas) -> ()) {
+    if t < 0.0 { return }
+    c.save()
+    match style {
+        .Cut => {}
+        .Rise => c.shift(0.0, l.line_height * 1.08 * (1.0 - motion.ease_at(motion.Ease.snap(), clamp01(t / 0.5).to_f32()).to_f64()))
+        .Slam => {
+            c.zoom(lerp(1.22, 1.0, spring(t, 260.0, weight: .Light, bounce: 0.12)), cx, y - l.face.size * 0.35)
+            c.fade(t / 0.05)
+        }
+    }
+    draw(mut c)
+    c.restore()
+}
+
+/// Where a phrase sits in set copy, one box per line it covers. Punctuation at its end may be left
+/// out. Empty when the phrase isn't there.
+pub fn Lines.find(l: Lines, phrase: str) -> Vec<draw.Rect> {
+    let want = phrase.split(" ")
+    let out: Vec<draw.Rect> = []
+    if want.len() == 0 || want.len() > l.words.len() { return out }
+    for i in 0..=l.words.len() - want.len() {
+        let hit = true
+        for k in 0..want.len() {
+            let have = l.words[i + k].text
+            if have != want[k] && !(k + 1 == want.len() && have.len() == want[k].len() + 1 && have.starts_with(want[k])) { hit = false }
+        }
+        if !hit { continue }
+        for k in 0..want.len() {
+            let w = l.words[i + k]
+            let r = rect(w.x, w.y - l.ascent, w.w, l.line_height)
+            let last = out.len()
+            if last > 0 && std.f64.abs(out[last - 1].y - r.y) < 0.5 {
+                let x = std.f64.min(out[last - 1].x, r.x)
+                out[last - 1] = rect(x, r.y, std.f64.max(out[last - 1].right(), r.right()) - x, r.h)
+            } else { out.push(r) }
+        }
+        return out
+    }
+    out
+}
+
+/// A marker pulled across a phrase, line by line. Draw it before the copy.
+pub fn highlight(mut c: draw.Canvas, l: Lines, phrase: str, color: draw.Color, t: f64) needs { draw.Stage } {
+    let since = t
+    for r in l.find(phrase) {
+        let time = travel_time(r.w * 1.6, weight: .Light)
+        if since > 0.0 {
+            let s = l.face.size
+            let base = r.y + l.ascent
+            let x = lerp(r.x - s * 0.09, r.right() + s * 0.1, ease(since / time))
+            // A chisel tip held by a hand: slanted ends, a slight climb.
+            let p = draw.Path.new()
+            p.to(r.x - s * 0.06, base - s * 0.70)
+            p.quad((r.x + x) * 0.5, base - s * 0.755, x + s * 0.05, base - s * 0.735)
+            p.quad(x + s * 0.045, base - s * 0.25, x, base + s * 0.115)
+            p.quad((r.x + x) * 0.5, base + s * 0.165, r.x - s * 0.1, base + s * 0.14)
+            p.quad(r.x - s * 0.07, base - s * 0.3, r.x - s * 0.06, base - s * 0.70)
+            p.close()
+            c.path(p, ink(color))
+        }
+        since -= time * 0.9
+    }
+}
+
+/// A pen line under a phrase.
+pub fn underline(mut c: draw.Canvas, l: Lines, phrase: str, color: draw.Color, t: f64) needs { draw.Stage } {
+    let since = t
+    for r in l.find(phrase) {
+        let s = l.face.size
+        let y = r.y + l.ascent + s * 0.21
+        let time = travel_time(r.w * 1.4, weight: .Light)
+        let pts = [(r.x - s * 0.04, y + s * 0.02), (r.x + r.w * 0.35, y - s * 0.012), (r.x + r.w * 0.7, y + s * 0.004), (r.right() + s * 0.06, y - s * 0.03)]
+        pen(mut c, pts, ease(since / time), color, width: std.f64.max(s * 0.065, 3.0))
+        since -= time * 0.9
+    }
+}
+
+// --- typing -----------------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct Typing {
+    /// Characters a second. People type 5 to 8, a fast typist 11. Faster needs a "2x" label.
+    pub speed: f64 = 10.0
+    pub seed: u32 = 1
+    pub caret: bool = true
+    /// Seconds the caret waits before the first key.
+    pub wait: f64 = 0.0
+}
+
+priv const LEFT_HAND: str = "qwertasdfgzxcvb12345"
+
+/// The moment each byte of `text` is typed. Hands are uneven in a known way: doubled letters and
+/// keys under alternating hands come fast, a new word and a capital come slow, and a sentence end
+/// makes people think.
+pub fn typing_times(text: str, how: Typing = Typing {}) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let t = how.wait
+    let beat = 1.0 / how.speed
+    let before: u8 = ' '
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        // The rest of a character that takes several bytes lands with its first.
+        if b >= 128 && b < 192 { out.push(t); continue }
+        let k = 0.62 + 0.62 * dice(how.seed, i) + 0.35 * dice(how.seed + 7, i) * dice(how.seed + 13, i)
+        if b == before { k *= 0.72 } else if left(b) != left(before) { k *= 0.88 }
+        if before == ' ' { k *= 1.22 }
+        if before == ',' || before == ';' { k *= 1.9 }
+        if before == '.' || before == '?' || before == '!' || before == '\n' { k *= 3.0 }
+        if b >= 'A' && b <= 'Z' { k *= 1.35 }
+        if i > 0 { t += beat * k }
+        out.push(t)
+        before = b
+    }
+    out
+}
+
+priv fn left(b: u8) -> bool {
+    let low = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+    for i in 0..LEFT_HAND.len() { if LEFT_HAND.byte(i) == low { return true } }
+    false
+}
+
+/// Seconds the whole text takes: chain the next thing to it.
+pub fn typing_time(text: str, how: Typing = Typing {}) -> f64 {
+    let times = typing_times(text, how)
+    if times.len() == 0 { how.wait } else { times[times.len() - 1] }
+}
+
+/// How much of the text is typed at `t`, in bytes, never inside a character.
+pub fn typed(text: str, t: f64, how: Typing = Typing {}) -> u64 {
+    let times = typing_times(text, how)
+    let n: u64 = 0
+    while n < times.len() && times[n] <= t { n += 1 }
+    text.floor_char_boundary(n)
+}
+
+/// Whether a caret shows: solid while keys come, then a blink of half a second.
+pub fn caret_on(since_key: f64) -> bool {
+    if since_key < 0.5 { return true }
+    let phase = (since_key - 0.5) / 1.06
+    phase - std.f64.floor(phase) >= 0.5
+}
+
+/// Text typed by a person into `r` from its top left. It wraps when `r` has a width. Nothing
+/// already typed moves, because the whole text is set first.
+pub fn type_on(mut c: draw.Canvas, text: str, r: draw.Rect, face: draw.Type, p: draw.Paint, t: f64, how: Typing = Typing {}) needs { draw.Stage } {
+    let b = draw.Stage.layout(text, face, r.w, .Left)
+    let n = typed(text, t, how)
+    let x = 0.0
+    let y = b.m.first_baseline.to_f64()
+    for g in b.glyphs {
+        if g.cluster.to_u64() < n {
+            c.glyph(g, r.x + g.x.to_f64(), r.y + g.y.to_f64(), p)
+            x = g.x.to_f64() + g.advance.to_f64()
+            y = g.y.to_f64()
+        }
+    }
+    if !how.caret || t < 0.0 { return }
+    let times = typing_times(text, how)
+    let key = if n > 0 { times[n - 1] } else { 0.0 }
+    if caret_on(t - key) {
+        let s = face.size
+        c.round(rect(r.x + x + s * 0.03, r.y + y - s * 0.86, std.f64.max(s * 0.06, 2.0), s * 1.1), s * 0.03, p)
+    }
+}
+
+// --- numbers ----------------------------------------------------------------------------------
+
+/// A number that climbs before its cue and lands on `to` exactly at the cue, then stays. A counter
+/// can't tell a number at rest from one passing by, so when `to` has more decimals than the counter
+/// shows, give the counter's `decimals` here: `count_to(t, 0.0, 1234.56, 1.2, 0)` rests on 1,235
+/// instead of between two digits.
+pub fn count_to(t: f64, from: f64, to: f64, over: f64 = 1.2, decimals: i64 = -1) -> f64 {
+    let end = if decimals < 0 { to } else { std.f64.round(to * power(decimals.to_u64())) / power(decimals.to_u64()) }
+    if t >= 0.0 { return end }
+    let p = clamp01(1.0 + t / over)
+    end - (end - from) * (1.0 - p) * (1.0 - p) * (1.0 - p)
+}
+
+pub struct Digits {
+    pub decimals: u64 = 0
+    pub prefix: str = ""
+    pub suffix: str = ""
+    /// Commas between thousands.
+    pub group: bool = true
+    pub align: draw.Align = .Left
+}
+
+/// One wheel of a counter: the digit it shows, how far it has turned toward the next, and how much
+/// of its width it has (a new leading digit opens its own space).
+@derive(Copy, Eq, Show)
+pub struct Wheel { pub digit: u64, pub turn: f64, pub open: f64 }
+
+/// The wheels showing `value`, highest place first. Like an odometer, a wheel turns only while
+/// every wheel to its right goes from 9 to 0.
+pub fn wheels(value: f64, decimals: u64) -> Vec<Wheel> {
+    let unit: f64 = 1.0
+    for _ in 0..decimals { unit *= 10.0 }
+    let u = std.f64.max(value, 0.0) * unit
+    // 12.30 * 100 is 1229.9999999999998
+    if std.f64.abs(u - std.f64.round(u)) < 1e-4 { u = std.f64.round(u) }
+    let whole = std.f64.floor(u)
+    let n = whole.to_u64()
+    let turn = u - whole
+    let out: Vec<Wheel> = []
+    let place: u64 = 0
+    while n > 0 || place <= decimals || turn > 0.0 {
+        let digit = n % 10
+        let leading = n == 0 && place > decimals
+        out.push(Wheel { digit, turn, open: if leading { turn } else { 1.0 } })
+        turn = if digit == 9 { turn } else { 0.0 }
+        n = n / 10
+        place += 1
+    }
+    out.reverse()
+    out
+}
+
+/// The same face with digits of one width, so a changing number doesn't shake.
+pub fn tabular(face: draw.Type) -> draw.Type {
+    let how = face.how.clone()
+    how.features = if how.features.is_empty() { "tnum" } else { "${how.features},tnum" }
+    draw.Type { family: face.family.clone(), size: face.size, how: move how }
+}
+
+/// Draws a number whose digits roll, with its baseline at `y`. Returns its width.
+pub fn counter(mut c: draw.Canvas, value: f64, x: f64, y: f64, face: draw.Type, p: draw.Paint, how: Digits = Digits {}) -> f64 needs { draw.Stage } {
+    let f = tabular(face)
+    let ws = wheels(std.f64.abs(value), how.decimals)
+    let wide = draw.Stage.layout("0", f, 0.0, .Left).width()
+    let comma = draw.Stage.layout(",", f, 0.0, .Left).width()
+    let point = draw.Stage.layout(".", f, 0.0, .Left).width()
+    let prefix = if value < 0.0 { "-${how.prefix}" } else { how.prefix.clone() }
+    let head = if prefix.is_empty() { 0.0 } else { draw.Stage.layout(prefix, face, 0.0, .Left).width() }
+    let tail = if how.suffix.is_empty() { 0.0 } else { draw.Stage.layout(how.suffix, face, 0.0, .Left).width() }
+    let total = head + tail
+    for i in 0..ws.len() {
+        total += wide * ws[i].open
+        let right = ws.len() - 1 - i
+        if right == how.decimals && right > 0 { total += point }
+        if how.group && right > how.decimals && (right - how.decimals) % 3 == 0 { total += comma * ws[i].open }
+    }
+    let at = match how.align { .Left => x, .Center => x - total * 0.5, .Right => x - total }
+    if head > 0.0 { let _ = c.text(prefix, at, y, face, p) }
+    at += head
+    let s = f.size
+    for i in 0..ws.len() {
+        let w = ws[i]
+        c.save()
+        if w.turn > 0.0 { c.clip(rect(at - s * 0.05, y - s * 0.80, wide + s * 0.1, s * 0.90)) }
+        let left = at - wide * (1.0 - w.open)
+        let up = s * 0.92 * w.turn
+        if w.open >= 1.0 || w.digit > 0 { let _ = c.text(digit_text(w.digit), left, y - up, f, p) }
+        if w.turn > 0.0 { let _ = c.text(digit_text((w.digit + 1) % 10), left, y - up + s * 0.92, f, p) }
+        c.restore()
+        at += wide * w.open
+        let right = ws.len() - 1 - i
+        if right == how.decimals && right > 0 {
+            let _ = c.text(".", at, y, f, p)
+            at += point
+        }
+        if how.group && right > how.decimals && (right - how.decimals) % 3 == 0 {
+            if w.open > 0.5 { let _ = c.text(",", at, y, f, p) }
+            at += comma * w.open
+        }
+    }
+    if tail > 0.0 { let _ = c.text(how.suffix, at, y, face, p) }
+    total
+}
+
+priv fn digit_text(d: u64) -> str { "$d" }
+
+/// Changes the end of a line in place: the words both lines share stay where they are, the rest
+/// rolls over. Baseline at `y`.
+pub fn swap(mut c: draw.Canvas, from: str, to: str, x: f64, y: f64, face: draw.Type, p: draw.Paint, t: f64, align: draw.Align = .Left) needs { draw.Stage } {
+    let keep: u64 = 0
+    for i in 0..std.num.min(from.len(), to.len()) {
+        if from.byte(i) != to.byte(i) { break }
+        if from.byte(i) == ' ' { keep = i + 1 }
+    }
+    let s = face.size
+    let k = motion.ease_at(motion.Ease.snap(), clamp01(t / 0.45).to_f32()).to_f64()
+    let wa = draw.Stage.layout(from, face, 0.0, .Left).width()
+    let wb = draw.Stage.layout(to, face, 0.0, .Left).width()
+    let w = lerp(wa, wb, k)
+    let left = match align { .Left => x, .Center => x - w * 0.5, .Right => x - w }
+    c.save()
+    c.clip(rect(left - s, y - s * 0.95, std.f64.max(wa, wb) + s * 2.0, s * 1.22))
+    let a = draw.Stage.layout(from, face, 0.0, .Left)
+    for g in a.glyphs {
+        if g.cluster.to_u64() < keep { c.glyph(g, left + g.x.to_f64(), y, p) } else if k < 1.0 { c.glyph(g, left + g.x.to_f64(), y - s * 1.22 * k, p) }
+    }
+    if t > 0.0 {
+        let b = draw.Stage.layout(to, face, 0.0, .Left)
+        for g in b.glyphs { if g.cluster.to_u64() >= keep { c.glyph(g, left + g.x.to_f64(), y + s * 1.22 * (1.0 - k), p) } }
+    }
+    c.restore()
+}
+
+// --- captions ---------------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct Captions {
+    pub size: f64 = 46.0
+    pub color: draw.Color = draw.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    /// The word being said. Transparent keeps it in `color`.
+    pub now: draw.Color = draw.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    /// Behind the words. Transparent draws none, for a ground that is already plain.
+    pub plate: draw.Color = draw.Color { r: 0.05, g: 0.05, b: 0.06, a: 0.82 }
+    /// Seconds the last words stay after they are said.
+    pub hold: f64 = 0.45
+}
+
+/// Splits spoken words into pages of at most `most` characters, breaking after punctuation when
+/// it can: the first word of each page.
+pub fn caption_pages(words: [cues.Word], most: u64 = 34) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n: u64 = 0
+    for i in 0..words.len() {
+        let len = words[i].text.len()
+        let paused = i > 0 && n > most / 2 && (words[i - 1].text.ends_with(",") || words[i - 1].text.ends_with(".") || words[i - 1].text.ends_with("?") || words[i - 1].text.ends_with("!"))
+        if i == 0 || n + 1 + len > most || paused {
+            out.push(i)
+            n = len
+        } else { n += 1 + len }
+    }
+    out
+}
+
+/// Captions for a voice line, centred on `x` with the plate's bottom at `y`. Words light up as
+/// they are said; the ones to come stay readable but quiet.
+pub fn captions(mut c: draw.Canvas, cue: cues.Cue, at: cues.Time, line: cues.Event, x: f64, y: f64, width: f64, how: Captions = Captions {}) needs { draw.Stage } {
+    let words = cue.words(line)
+    if words.len() == 0 { return }
+    let now = at.sec(cue.fps) + 1e-6
+    if now < words[0].sec - 0.05 || now > words[words.len() - 1].end_sec + how.hold { return }
+    let pages = caption_pages(words, (width * 1.9 / (how.size * 0.52)).to_u64())
+    let page: u64 = 0
+    for i in 0..pages.len() { if now >= words[pages[i]].sec - 0.05 { page = i } }
+    let from = pages[page]
+    let to = if page + 1 < pages.len() { pages[page + 1] } else { words.len() }
+    let text = ""
+    for i in from..to { text.push("${words[i].text} ") }
+    let l = lay(text, rect(x - width * 0.5, y - how.size * 3.1, width, how.size * 2.7), font("system", how.size, weight: 650.0), align: .Center, down: 1.0, leading: 1.28)
+    if how.plate.a > 0.0 {
+        let b = l.bounds
+        c.round(rect(b.x - how.size * 0.5, b.y - how.size * 0.22, b.w + how.size, b.h + how.size * 0.44), how.size * 0.42, ink(how.plate))
+    }
+    for i in 0..l.words.len() {
+        let w = l.words[i]
+        let spoken = words[from + i]
+        let on = ease((now - spoken.sec + 0.04) / 0.09)
+        let said = if how.now.a > 0.0 && now < spoken.end_sec + 0.05 { how.now } else { how.color }
+        let _ = c.text(w.text, w.x, w.y, l.face, ink(how.color.fade(0.5).mix(said, on)))
+    }
+}

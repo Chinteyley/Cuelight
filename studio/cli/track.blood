@@ -1,0 +1,160 @@
+/// `launch track`: fits a music file to the film's grid. It measures the tempo and first bar,
+/// stretches by 8% at most, trims so that the first downbeat is frame 0, and sets `score.track`.
+namespace studio.cli
+
+/// Where the source starts: on its first bar, or on its first sound.
+@derive(Copy, Eq)
+enum Trim { Bar, Onset }
+
+/// What `track_map.py` heard in a music file.
+@derive(Copy)
+struct Heard { bpm: f64, bar: Option<f64>, agree: Option<f64>, phase: f64, free: bool = false }
+
+fn Heard.read(v: std.json.Value) -> Heard fails { Stop } {
+    let .Some(bpm) = number_at(v, "bpm") else { fail Stop { why: "track_map.py found no tempo" } }
+    Heard { bpm, bar: number_at(v, "bar1"), agree: number_at(v, "bar1_agree"), phase: number_at(v, "grid.phase") ?? 0.0 }
+}
+
+/// How a source becomes the film's track. `pad_sec` is silence put in front.
+@derive(Copy)
+struct Fit { measured: f64, stretch: f64, from_sec: f64, pad_sec: f64 = 0.0 }
+
+/// Tempos whose beat is a whole number of frames.
+priv const GRID: [f64; 9] = [72.0, 75.0, 80.0, 90.0, 100.0, 112.5, 120.0, 144.0, 150.0]
+
+/// The fit onto a film at `target` BPM, or why it can't be one.
+fn fit_track(m: Heard, target: f64, trim: Trim) -> Fit fails { Stop } {
+    let measured = nearest_octave(m.bpm, target)
+    let stretch = target / measured
+    if std.f64.abs(stretch - 1.0) > 0.08 {
+        let near = GRID[0]
+        for g in GRID { if std.f64.abs(g - m.bpm) < std.f64.abs(near - m.bpm) { near = g } }
+        fail Stop { why: "TRACK REJECTED: it reads ${plain(m.bpm)} BPM, too far from the cue sheet's ${plain(target)}. Set \"bpm\": ${plain(near)} (whole frames per beat) and re-time, or regenerate the music at ${plain(target)} BPM." }
+    }
+    if trim == .Bar { return Fit { measured, stretch, from_sec: m.bar ?? m.phase } }
+    // A generated track's sections are sized to the acts from its start, so it doesn't jump to bar
+    // 1: it moves by under half a beat, cut or padded, to put its beats on the grid
+    let beat = 60.0 / m.bpm
+    let x = wrapped(m.phase, beat)
+    if x <= beat / 2.0 { Fit { measured, stretch, from_sec: x } } else { Fit { measured, stretch, from_sec: 0.0, pad_sec: beat - x } }
+}
+
+/// `x` moved into `[0, n)`.
+priv fn wrapped(x: f64, n: f64) -> f64 { (x % n + n) % n }
+
+/// ffmpeg's filters for a fit. Trimming here is exact; seeking in an MP3 lands on a frame boundary.
+fn Fit.filters(f: Fit) -> str {
+    let out = "atrim=start=${plain(f.from_sec)},asetpts=N/SR/TB"
+    if f.pad_sec > 0.0 { out.push(",adelay=${plain(round(f.pad_sec * 1000.0))}:all=1") }
+    if std.f64.abs(f.stretch - 1.0) > 0.0001 { out.push(",atempo=${fixed(f.stretch, 6)}") }
+    out
+}
+
+/// What else a caller asks for.
+@derive(Copy)
+struct Wish { gain: Option<f64> = .None, trim: Trim = .Bar, layer: bool = false, free: bool = false }
+
+pub fn track(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let usage = "launch track <film> <music-file> [--gain 0.9] [--trim bar1|onset] [--layer] [--free]"
+    let w = Words { list: args }
+    let gain = w.number("--gain", usage)?
+    let trim = match w.value("--trim", usage)? ?? "bar1" {
+        "bar1" => Trim.Bar,
+        "onset" => Trim.Onset,
+        other => fail misused("--trim is bar1 or onset, not \"$other\"", usage),
+    }
+    let wish = Wish { gain, trim, layer: w.has("--layer"), free: w.has("--free") }
+    let .Some(film) = w.word() else { fail misused("the film's folder is missing", usage) }
+    let .Some(file) = w.word() else { fail misused("the music file is missing", usage) }
+    w.done(usage)?
+    let song = absolute(file)?
+    if !std.sys.Fs.exists(song)? { fail misused("there is no $song", usage) }
+    let _ = place_track(film_dir(film)?, song, wish)?
+}
+
+/// Fits `song` and saves it as the film's track. Returns how far it was stretched.
+fn place_track(dir: str, song: str, wish: Wish) -> f64 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let sheet = "$dir/cues.json"
+    let raw = json(read_text(sheet)?, sheet)?
+    let .Some(target) = number_at(raw, "bpm") else { fail Stop { why: "$sheet has no \"bpm\" to fit the track to" } }
+
+    let map = script_quiet("track_map.py", [song.clone(), "--json"])?
+    let heard: Option<std.json.Value> = .None
+    if map.ok { heard = .Some(json(last_line(map.out), "track_map.py's answer")?) }
+    let fit = Fit { measured: target, stretch: 1.0, from_sec: 0.0 }
+    let agree: Option<f64> = .None
+    if heard is .Some(m) {
+        let h = Heard.read(m)?
+        fit = fit_track(h, target, wish.trim)?
+        agree = h.agree
+    } else {
+        // Beatless audio (ambient, a drone) has no grid to fit: it's placed from its first sound, as is
+        if !wish.free { fail Stop { why: "${map.err.trim()}\nThis track has no beat grid to fit. For an ambient bed, run again with --free (placed from its first sound, unstretched)." } }
+        std.sys.Stdio.eprintln("TRACK WARN: no beat grid found (ambient or free-time) — placing it unstretched from its first sound; time cues to the picture")
+        fit.from_sec = std.num.min(0.15, onset(samples_of(song)?, 0.03))
+    }
+    if wish.trim == .Bar && (agree ?? 1.0) < 0.8 {
+        std.sys.Stdio.eprintln("TRACK WARN: only ${fixed((agree ?? 1.0) * 100.0, 0)}% of downbeats agree on bar 1 (${plain(fit.from_sec)}s) — check the first bar by ear; a wrong guess shifts every section by a beat or more")
+    }
+
+    std.sys.Fs.make_dir_all("$dir/assets/music")?
+    let file = "assets/music/track.wav"
+    let fitted = "$dir/$file"
+    // Made beside it first: the source may be the current track itself
+    let next = "$dir/assets/music/.track.next.wav"
+    ffmpeg("fit $song", ["-i", song.clone(), "-af", fit.filters(), "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", next.clone()])?
+    std.sys.Fs.rename(next, fitted)?
+    // The old song's beats must not outlive it
+    delete("$dir/assets/music/track-feel.json")
+    let sec = (samples_of(fitted)?.len() / 2).to_f64() / 48000.0
+    if heard.is_some() {
+        // Measured again: its beats must now sit on the film's frames
+        let again = script_quiet("track_map.py", [fitted.clone(), "--json"])?
+        if again.ok {
+            let h = Heard.read(json(last_line(again.out), "track_map.py's answer")?)?
+            let beat = 60.0 / target
+            let x = wrapped(h.phase, beat)
+            let off = std.num.min(x, beat - x) * 1000.0
+            say("fit check: ${plain(h.bpm)} BPM, beats ${fixed(off, 0)} ms off the grid${if off > 25.0 { " — TRACK WARN: more than a frame and a half; re-check bar 1" } else { "" }}")?
+        }
+    }
+
+    let film_sec = number_at(raw, "durationSec") ?? (number_at(raw, "durationFrames") ?? 0.0) / (number_at(raw, "fps") ?? 60.0)
+    if !wish.layer { say("muted the synthesized score under the track (still readable by Cue.*; --layer keeps it sounding)")? }
+    let source = if song.starts_with("$dir/") { song[dir.len() + 1..song.len()].clone() } else { song.clone() }
+    std.sys.Fs.write_atomic(sheet, std.bytes.of_str(json_text(with_track(raw, file, source, fit, wish))))?
+    // What the track really does (beats, accents, turns), so the picture follows what's heard
+    let feel = "$dir/assets/music/track-feel.json"
+    let next_feel = "$dir/assets/music/.track-feel.next.json"
+    delete(next_feel)
+    if script("track_feel.py", [fitted, next_feel.clone(), "--duration", plain(film_sec)])? == 0 && std.sys.Fs.exists(next_feel)? {
+        std.sys.Fs.rename(next_feel, feel)?
+    } else {
+        std.sys.Stdio.eprintln("TRACK WARN: couldn't read the track's beats and accents, so scenes can't follow them")
+    }
+    say("track fitted -> $file: ${fixed(fit.measured, 2)} -> ${plain(target)} BPM (x${fixed(fit.stretch, 4)}), first bar at ${plain(fit.from_sec)}s of the source, ${fixed(sec, 1)}s long")?
+    if sec < film_sec - 0.05 { std.sys.Stdio.eprintln("TRACK WARN: ${fixed(sec, 1)}s of music for a ${plain(film_sec)}s film — the end will be silent") }
+    if heard is .Some(m) { if text_at(m, "ending") != "" { say("ending: ${text_at(m, "ending")}")? } }
+    rounded(fit.stretch, 5)
+}
+
+/// The sheet with the track in it. The score is muted, not deleted: scenes still read its sections
+/// and chords.
+fn with_track(raw: std.json.Value, file: str, source: str, fit: Fit, wish: Wish) -> std.json.Value {
+    let score = if at(raw, "score") is .Some(s) { s.to_owned() } else { std.json.Value.Null }
+    if wish.layer {
+        score = without(score, "mute")
+    } else {
+        let parts = std.buf.new<std.json.Value>()
+        for p in SCORE_PARTS { parts.push(str_value(p)) }
+        score = put(move score, "mute", .List { items: move parts })
+    }
+    let t = put(.Null, "file", str_value(file))
+    t = put(move t, "gain", std.json.Value.from_f64(wish.gain ?? number_at(raw, "score.track.gain") ?? 0.9))
+    t = put(move t, "startSec", std.json.Value.from_f64(0.0))
+    t = put(move t, "fadeOutSec", std.json.Value.from_f64(number_at(raw, "score.track.fadeOutSec") ?? 0.6))
+    t = put(move t, "source", str_value(source))
+    t = put(move t, "measuredBpm", std.json.Value.from_f64(fit.measured))
+    t = put(move t, "stretch", std.json.Value.from_f64(rounded(fit.stretch, 5)))
+    put(raw.clone(), "score", put(move score, "track", move t))
+}

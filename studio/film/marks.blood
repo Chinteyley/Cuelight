@@ -1,0 +1,92 @@
+/// Moments of a film the way a person or an agent names them.
+namespace film
+
+struct Mark { id: str, frame: i64 }
+
+struct Marks { list: Vec<Mark>, grid: cues.Grid, fps: f64, frames: i64 }
+
+pub fn Marks.new(s: cues.Sheet) -> Marks {
+    let list = [Mark { id: e.id.clone(), frame: e.frame } for e in s.events]
+    let swing = cues.swing_of(s.score.style) ?? 0.0
+    Marks {
+        list
+        grid: cues.Grid.new(s.fps.to_f64(), s.samples_per_frame.to_i64(), s.bpm, s.beats_per_bar, s.offset_sec, swing)
+        fps: s.fps.to_f64()
+        frames: s.total_frames
+    }
+}
+
+/// One moment: an event id (`win.1`, `win.1+0.4`, `win.1-6f`), `3:1`, `2.5s`, `90f`, or `end`.
+pub fn Marks.frame(m: Marks, written: str) -> i64 fails { Wrong } {
+    let n = m.point(written)?
+    // The film's own length means its end.
+    if n == m.frames { return n - 1 }
+    if n < 0 || n >= m.frames { fail oops("$written is frame $n, but the film has frames 0 to ${m.frames - 1}") }
+    n
+}
+
+pub fn Marks.point(m: Marks, written: str) -> i64 fails { Wrong } {
+    if written == "end" { return m.frames - 1 }
+    if written == "0" { return 0 }
+    if m.event(written) is .Some(f) { return f }
+    // An id may hold a dash, so the offset is what follows the last sign.
+    let k = written.len()
+    while k > 1 {
+        k -= 1
+        let sign = written.byte(k)
+        if sign == '+' || sign == '-' {
+            if m.event(written[0..k]) is .Some(f) {
+                let by = written[k + 1..written.len()]
+                let frames = if by.ends_with("f") { number(by[0..by.len() - 1])? } else {
+                    number(if by.ends_with("s") { by[0..by.len() - 1] } else { by })? * m.fps
+                }
+                return f + std.f64.round(if sign == '-' { -frames } else { frames }).to_i64()
+            }
+        }
+    }
+    let spec = m.grid.spec_text(written, "time") catch {
+        cues.Error { .. } => { fail oops("\"$written\" is no event id and no time; write an id (win.1, win.1+0.4), 3:1, 2.5s, 90f or end") }
+    }
+    m.grid.swung(spec).frame
+}
+
+priv fn number(s: str) -> f64 fails { Wrong } {
+    std.num.parse_f64(s) catch { std.Malformed { .. } => { fail oops("\"$s\" is not a number") } }
+}
+
+pub fn Marks.event(m: Marks, id: str) -> Option<i64> {
+    for x in m.list { if x.id == id { return .Some(x.frame) } }
+    .None
+}
+
+/// One moment, or several spread over a stretch: `win.1..win.2/8`.
+pub fn Marks.frames(m: Marks, written: str) -> Vec<i64> fails { Wrong } {
+    if !written.contains("..") { return [m.frame(written)?] }
+    let ends = written.split("..")
+    let tail = ends[1].split("/")
+    let count = if tail.len() > 1 { std.num.clamp(number(tail[1])?, 2.0, 200.0).to_i64() } else { 8 }
+    let from = m.frame(ends[0])?
+    let to = m.frame(tail[0])?
+    [from + std.f64.round((to - from).to_f64() * i.to_f64() / (count - 1).to_f64()).to_i64() for i in 0..count]
+}
+
+/// Where `frame` is, for a contact sheet: `3.200s win.1+0.20`.
+pub fn Marks.name(m: Marks, frame: i64) -> str {
+    let last: Option<u64> = .None
+    for i in 0..m.list.len() {
+        if m.list[i].frame <= frame { if last is .Some(k) { if m.list[k].frame > m.list[i].frame { continue } }; last = .Some(i) }
+    }
+    let at = "${fixed(frame.to_f64() / m.fps, 2)}s"
+    if last is .Some(i) {
+        let since = frame - m.list[i].frame
+        if since == 0 { "$at  ${m.list[i].id}" } else { "$at  ${m.list[i].id}+${fixed(since.to_f64() / m.fps, 2)}" }
+    } else { at }
+}
+
+priv fn fixed(x: f64, digits: u64) -> str {
+    let k = if digits == 1 { 10 } else { 100 }
+    let n = std.f64.round(x * k.to_f64()).to_i64()
+    let rest = n % k
+    let pad = if k == 100 && rest < 10 { "0" } else { "" }
+    "${n / k}.$pad$rest"
+}
