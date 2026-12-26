@@ -65,9 +65,8 @@ fn Outline.side(o: Outline, x: f64, y: f64) -> Shore {
     Shore { far: if solid { -d } else { d }, x: (x - qx) * k, y: (y - qy) * k }
 }
 
-/// How much wider to cut a letter so that it is as fat when full as it was drawn: a flat tube loses a third
-/// of its width as it turns round.
-priv fn Outline.slack(o: Outline) -> f64 {
+/// How wide its strokes are, more or less.
+fn Outline.stroke(o: Outline) -> f64 {
     let (area, edge): (f64, f64) = (0.0, 0.0)
     for l in o.loops {
         let own = 0.0
@@ -81,7 +80,7 @@ priv fn Outline.slack(o: Outline) -> f64 {
         for m in o.loops { if encloses(m, l[0].0, l[0].1) { inside += 1 } }
         area += if inside % 2 == 0 { std.f64.abs(own) } else { -std.f64.abs(own) }
     }
-    0.28 * 2.0 * area / edge
+    if edge > 0.0 { 2.0 * area / edge } else { 0.0 }
 }
 /// How much of `wide` there is room for at a point of the edge: holes and notches keep half of theirs, or a W
 /// would fill up into a block.
@@ -161,7 +160,9 @@ priv fn shaken(i: u64, j: u64, k: u64) -> f64 { std.f64.fract(std.f64.abs(std.f6
 /// A letter cut out of foil twice and joined at the edge. Its skin has the points of the edge twice, so that
 /// light breaks on the seam; the second answer says which point of the foil each of the skin's is.
 fn Foil.cut(o: Outline, step: f64, place: Place) -> (Foil, Mesh, Vec<u32>) {
-    let (flat, one) = o.tiled(step, o.slack())
+    // Cut wider, so that it is as fat when full as it was drawn: a flat tube loses a third of its width as it
+    // turns round
+    let (flat, one) = o.tiled(step, 0.28 * o.stroke())
     let n = flat.len()
     // An edge that only one triangle has is the seam
     let used: Map<u64, u32> = []
@@ -257,19 +258,19 @@ priv fn Foil.run(f: Foil, fill: [f64], tall: f64) -> Bake {
     let (first, last): (u64, u64) = (fill.len(), 0)
     for k in 1..fill.len() { if fill[k] != fill[k - 1] { first = std.num.min(first, k); last = k } }
     for _ in 0..(0.25 / h).to_u64() { b.step(f, ties, h, holds * fill[0] * 1.03, press, 20.0) }
-    let all: Vec<D3> = []
-    for _ in 0..std.num.min(first, fill.len()) { for p in b.x { all.push(p) } }
+    let all = Bake { n: b.x.len(), rate: AIR_RATE, data: [] }
+    for _ in 0..std.num.min(first, fill.len()) { all.add(b.x) }
     for k in first..fill.len() {
         for i in 1..=steps {
             let to = fill[k - 1] + (fill[k] - fill[k - 1]) * i.to_f64() / steps.to_f64()
             b.step(f, ties, h, holds * to * 1.03, press, 9.0)
         }
-        for p in b.x { all.push(p) }
+        all.add(b.x)
         let quick = 0.0
         for v in b.v { quick = std.f64.max(quick, v.dot(v)) }
         if k > last && quick < 0.0025 * tall * tall { break }
     }
-    Bake.of(all, f.points.len(), AIR_RATE)
+    all
 }
 
 /// One step: gas up to `volume` but never harder than `press`, then every thread back to its length.

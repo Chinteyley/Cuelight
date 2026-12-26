@@ -52,10 +52,12 @@ fn Draped.solve(c: Draped) -> Vec<Bake> {
         // Hands keep its middle where it belongs until the rest hangs: left to itself it would glide off to one
         // side, as a sheet of paper does
         if t < 0.75 { for q in middle_ { b.x[q].x = laid[q].x; b.x[q].z = laid[q].z; b.v[q].x = 0.0; b.v[q].z = 0.0 } }
-        b.step(c, ties, backs, k, 8.0 + 20.0 * std.f64.smoothstep(0.6, 1.0, t), 1.0)
+        // It hardly grips yet, so that its hem slides in under the folds and doesn't stay where it touched down
+        b.step(c, ties, backs, k, 8.0 + 20.0 * std.f64.smoothstep(0.6, 1.0, t), 0.05)
     }
     b.v = Vec.filled(n, D0)
-    let all: Vec<D3> = b.x.clone()
+    let all = Bake { n, rate: WEAVE_RATE, data: [] }
+    all.add(b.x)
     // What the hand holds, and where that was when it took it
     let held: Vec<(u64, D3)> = []
     let mid = D0
@@ -75,7 +77,7 @@ fn Draped.solve(c: Draped) -> Vec<Bake> {
             held.clear(); mid = D0
         }
         // Until someone takes it, it just lies there
-        if !moving_ { for q in 0..n { all.push(b.x[q]) }; continue }
+        if !moving_ { all.add(b.x); continue }
         let from = c.tugs[k - 1] ?? D0
         for s in 1..=WEAVE_STEPS {
             if c.tugs[k] is .Some(to) {
@@ -89,14 +91,14 @@ fn Draped.solve(c: Draped) -> Vec<Bake> {
             }
             b.step(c, ties, backs, k * WEAVE_STEPS + s, 1.0, 0.35)
         }
-        for q in 0..n { all.push(b.x[q]) }
+        all.add(b.x)
     }
-    [Bake.of(all, n, WEAVE_RATE)]
+    [move all]
 }
 
 /// The threads both ways, then the slant ones, then those over two cells that keep it from creasing. `long`
 /// is their length; `firm` goes by which third they are in.
-priv fn Draped.threads(c: Draped, cell: f64) -> [Vec<Tie>; 3] {
+fn Draped.threads(c: Draped, cell: f64) -> [Vec<Tie>; 3] {
     let up = c.deep / (c.nz - 1).to_f64()
     let (straight, slant, over): (Vec<Tie>, Vec<Tie>, Vec<Tie>) = ([], [], [])
     for j in 0..c.nz { for i in 0..c.nx {
@@ -114,7 +116,7 @@ priv fn Draped.threads(c: Draped, cell: f64) -> [Vec<Tie>; 3] {
     [move straight, move slant, move over]
 }
 
-priv fn Weave.step(mut b: Weave, c: Draped, ties: [Vec<Tie>; 3], backs: [(Solid, math.Transform, math.Transform)], k: u64, thick: f64, rub: f64) {
+fn Weave.step(mut b: Weave, c: Draped, ties: [Vec<Tie>; 3], backs: [(Solid, math.Transform, math.Transform)], k: u64, thick: f64, rub: f64) {
     let (h, n) = (b.h, b.x.len())
     b.blow(c, thick)
     for i in 0..n {
@@ -136,14 +138,16 @@ priv fn Weave.step(mut b: Weave, c: Draped, ties: [Vec<Tie>; 3], backs: [(Solid,
         for (solid, to, back) in backs {
             let here = back.transform_point3(p.vec())
             let (deep, out) = outside(solid, here)
-            let deep_ = deep.to_f64() - skin
-            if deep_ >= 0.0 { continue }
-            let q = D3.of(to.transform_point3(here.add(out.scale((-deep_).to_f32()))))
-            p = q.plus(dragged(b.old[i].minus(q), q.minus(p), rub))
+            // How far off it is in the world, where the solid may be bigger than it was made
+            let n = D3.of(outward(back, out))
+            let long = n.len()
+            if deep.to_f64() >= skin * long { continue }
+            let q = D3.of(to.transform_point3(here.sub(out.scale(deep)))).with(n, skin / long)
+            p = q.plus(dragged(q.minus(b.old[i]), q.minus(p), rub))
         }
         if p.y < 0.4 * b.cell {
             let q = d3(p.x, 0.4 * b.cell, p.z)
-            p = q.plus(dragged(b.old[i].minus(q), q.minus(p), std.f64.max(rub, 0.5)))
+            p = q.plus(dragged(q.minus(b.old[i]), q.minus(p), rub))
         }
         b.x[i] = p
     }

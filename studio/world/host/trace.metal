@@ -692,16 +692,22 @@ static float3 reach(constant World &w, float3 p, float3 d, float far) {
     if (cast(w, r, SEE_SHADOW, true).type != intersection_type::none) return 0;
     float3 pass = 1;
     if (!(w.f.seed.w & FRAME_GLASS)) return pass;
-    uint within = 0; // the body the light is inside of, + 1
-    float from = 0;
+    // The bodies the light is inside of, + 1, and where it went in: soft things may overlap
+    uint within[4] = {0, 0, 0, 0};
+    float from[4];
     for (int k = 0; k < 12; k++) {
         Hit h = cast(w, r, SEE_GLASS, false);
         if (h.type == intersection_type::none) break;
         Body b = w.bodies[h.instance_id];
         device const Item &it = w.items[b.item];
         pass *= sqrt(it.matter.base.rgb * tinted(b.tint)) * 0.94;
-        if (within == h.instance_id + 1) { pass *= exp(-it.matter.absorb.rgb * (h.distance - from)); within = 0; }
-        else if (!(it.refs.w & ITEM_THIN)) { within = h.instance_id + 1; from = h.distance; }
+        if (!(it.refs.w & ITEM_THIN)) {
+            int in = 0, room = 0;
+            while (in < 4 && within[in] != h.instance_id + 1) in++;
+            while (room < 4 && within[room] != 0) room++;
+            if (in < 4) { pass *= exp(-it.matter.absorb.rgb * (h.distance - from[in])); within[in] = 0; }
+            else if (room < 4) { within[room] = h.instance_id + 1; from[room] = h.distance; }
+        }
         r.min_distance = h.distance + 2e-6;
         if (r.min_distance >= far) break;
     }
