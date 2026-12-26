@@ -36,6 +36,8 @@ pub struct Pose {
     tall: f64 = 1.0
     /// Which way all of it faces, in degrees.
     yaw: f64 = 0.0
+    /// How much of it somebody really danced. [[Actor.alive]] leaves that as it is.
+    kept: f64 = 0.0
 }
 
 /// How much about or along each of the three ways. Leave out the ones you don't need.
@@ -95,7 +97,7 @@ pub fn Pose.show(move p: Pose, key: str, by: f64) -> Pose {
 }
 
 /// Bends the two bones above `bone` so that it stands where it does at rest, whatever the hips do, and
-/// stays turned as it was. `x`, `y` and `z` move that place, as for a step or a jump.
+/// stays turned as it was, or as [[Pose.turn]] has that bone. `x`, `y` and `z` move that place, as for a step or a jump.
 pub fn Pose.stand(move p: Pose, bone: str, by: Along = Along {}) -> Pose { p.goes(bone, Reached { by: v3(by.x, by.y, by.z), knee: math.Vec3.Z, flat: true, k: 1.0 }) }
 
 /// Down and behind, where an elbow points by itself.
@@ -111,7 +113,7 @@ pub fn Pose.reach(move p: Pose, bone: str, to: (f64, f64, f64), how: Grab = Grab
     p.goes(bone, Reached { by: p3(to), knee: p3(how.elbow), flat: false, k: how.k })
 }
 
-priv fn Pose.goes(move p: Pose, bone: str, by: Reached) -> Pose {
+fn Pose.goes(move p: Pose, bone: str, by: Reached) -> Pose {
     if found(p.reached, bone) is .Some(i) { p.reached[i].1 = by } else { p.reached.push((bone.clone(), by)) }
     p
 }
@@ -125,6 +127,7 @@ pub fn Pose.with(move p: Pose, q: Pose) -> Pose {
         if found(p.aimed, bone) is .Some(i) { p.aimed[i].1 = p.aimed[i].1.over(a) } else { p.aimed.push((bone.clone(), a)) }
     }
     for (bone, by) in q.reached { p = if found(p.reached, bone) is .Some(i) { let was = p.reached[i].1; p.goes(bone, was.over(by)) } else { p.goes(bone, by) } }
+    p.kept = std.f64.max(p.kept, q.kept)
     p.squash(q.tall).face(q.yaw)
 }
 
@@ -149,9 +152,9 @@ fn Pose.lightly(move p: Pose, k: f64) -> Pose { for i in 0..p.reached.len() { p.
 
 /// Part of the way to another pose; below 0 it draws back first, and above 1 it goes too far. A hand or foot only one of them places goes there by `k`.
 pub fn Pose.toward(p: Pose, q: Pose, k: f64) -> Pose {
-    let out = Pose { tall: p.tall + (q.tall - p.tall) * k, yaw: p.yaw + (q.yaw - p.yaw) * k }
     // Past either end a face stays a face
     let shown = std.f64.clamp(k, 0.0, 1.0)
+    let out = Pose { tall: p.tall + (q.tall - p.tall) * k, yaw: p.yaw + (q.yaw - p.yaw) * k, kept: p.kept + (q.kept - p.kept) * shown }
     for (bone, a) in p.aimed {
         if found(q.aimed, bone) is .Some(i) {
             let b = q.aimed[i].1
@@ -197,6 +200,12 @@ priv fn name_key(n: str) -> u64 { let d = Digest {}; for i in 0..n.len() { d.wor
 priv fn spin(axis: math.Vec3, radians: f64) -> math.Quat {
     let k = std.f64.sin(radians * 0.5).to_f32()
     math.Quat.from_xyzw(axis.x * k, axis.y * k, axis.z * k, std.f64.cos(radians * 0.5).to_f32())
+}
+
+/// What [[Pose.turn]] says.
+priv fn by_degrees(v: math.Vec3) -> math.Quat {
+    let deg = std.f64.PI / 180.0
+    spin(math.Vec3.Y, v.y.to_f64() * deg).mul(spin(math.Vec3.X, v.x.to_f64() * deg)).mul(spin(math.Vec3.Z, v.z.to_f64() * deg))
 }
 
 /// The shortest turn from one direction to another; right about, it goes by way of the front.
@@ -264,8 +273,7 @@ fn strike(mut all: Vec<Stance>, g: std.json.Value, pose: Pose) -> str {
         all[i].loosen()
         // The way the file turns the bone's parent, so that x, y and z mean the same for every bone
         let over = if up[i] == i { math.Quat {} } else { facing_of(rest[up[i]]) }
-        let deg = std.f64.PI / 180.0
-        let by = spin(math.Vec3.Y, h.turn.y.to_f64() * deg).mul(spin(math.Vec3.X, h.turn.x.to_f64() * deg)).mul(spin(math.Vec3.Z, h.turn.z.to_f64() * deg))
+        let by = by_degrees(h.turn)
         all[i].r = over.conjugate().mul(by).mul(over).mul(all[i].r).normalize_or_identity()
         if h.grown.length() > 0.0 { all[i].s = all[i].s.mul(as_it_lies(rest[i], h.grown)) }
         all[i].t = all[i].t.add(if up[i] == i { h.shift } else { rest[up[i]].inverse().transform_vector3(h.shift) })
@@ -314,7 +322,7 @@ fn strike(mut all: Vec<Stance>, g: std.json.Value, pose: Pose) -> str {
         point(mut all, up, bent, shin, bent[foot].translation.sub(bent[shin].translation), goal.sub(bent[shin].translation), 1.0)
         if r.flat {
             let (_, there) = pieces(g, all)
-            all[foot].r = facing_of(there[shin]).conjugate().mul(facing_of(rest[foot]))
+            all[foot].r = facing_of(there[shin]).conjugate().mul(by_degrees(pose.holds(bone).turn)).mul(facing_of(rest[foot]))
         }
         if r.k < 1.0 {
             let k = r.k.to_f32()

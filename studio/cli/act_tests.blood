@@ -1,0 +1,103 @@
+namespace studio.cli
+
+priv fn joint_(name: str, at_: str, inside: str, ways: str = "3 Zrotation Xrotation Yrotation") -> str { "JOINT $name\n{\nOFFSET $at_\nCHANNELS $ways\n$inside}\n" }
+
+/// A small body in a library's own names and centimetres, looking along -x: `rows` are its hips' place and turns,
+/// then the turns of all the others.
+priv fn bvh(rows: [str]) -> str {
+    let sides = ""
+    for (s, z) in [("Left", "10"), ("Right", "-10")] {
+        sides = "$sides${joint_("${s}UpLeg", "0 0 $z", joint_("${s}Leg", "0 -40 0", joint_("${s}Foot", "0 -44 0", joint_("${s}ToeBase", "-15 -6 0", "End Site\n{\nOFFSET -5 0 0\n}\n"))))}"
+    }
+    let arms = ""
+    for (s, k) in [("Left", ""), ("Right", "-")] { arms = "$arms${joint_("${s}Arm", "0 10 ${k}18", joint_("${s}ForeArm", "0 0 ${k}28", joint_("${s}Hand", "0 0 ${k}26", "")))}" }
+    let body = "$sides${joint_("Spine", "0 20 0", "${joint_("Neck", "0 25 0", joint_("Head", "0 8 0", "End Site\n{\nOFFSET 0 18 0\n}\n"))}$arms")}"
+    let out = "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation\n$body}\nMOTION\nFrames: ${rows.len()}\nFrame Time: 0.0333333\n"
+    for r in rows { out = "$out$r\n" }
+    out
+}
+
+/// Both arms turned `down` about x, one the other way round: at 0 they point out to the sides.
+priv fn row(x: f64, down: f64) -> str {
+    let none = "0 0 0 0 0 0 0 0 0 0 0 0"
+    "$x 95 0 0 0 0 $none $none 0 0 0 0 0 0 0 0 0 0 $down 0 0 0 0 0 0 0 0 ${-down} 0 0 0 0 0 0 0"
+}
+
+test "a library's file is one body, whatever its names, its size and the way it looks" {
+    let rows = [row(0.0, 0.0), row(0.0, 80.0), row(0.0, 80.0), row(0.0, 80.0), row(0.0, 80.0)]
+    for text in [bvh(rows), bvh(rows).replace("Hips", "mixamorig:Hips").replace("ForeArm", "Elbow").replace("LeftArm", "LeftShoulder").replace("RightArm", "RightShoulder")] {
+        let all = recorded_bvh(text)?
+        // The arms held out to line the skeleton up are nobody's dance
+        assert all.frames.len() == 4
+        let a = kept(all, 0.0, 0.1)
+        let p = a.frames[1].view_of()
+        assert std.f32.abs(p[HIP].distance(p[KNEE]) + p[KNEE].distance(p[ANKLE]) - LEG.to_f32()) < 0.001
+        // Left is on the viewer's right, the nose and the toes to the front, the soles on the ground
+        assert p[HIP].x > 0.05 && p[NOSE_].z > p[3].z + 0.05 && p[TOE].z > p[ANKLE].z + 0.1 && std.f32.abs(p[TOE].y) < 0.001
+        assert p[WRIST_].y < p[5].y - 0.4 && a.rest[WRIST_].x > 0.6
+    }
+}
+
+test "a file that isn't a dance says what is wrong with it" {
+    let good = bvh([row(0.0, 0.0), row(0.0, 1.0), row(0.0, 2.0)])
+    for (text, why) in [("hello", "no motion"), (good.replace("LeftArm", "Left"), "no left arm; it has Hips"), (good.replace(" 95 ", " x "), "damaged"), ("$good 1 2 3\n", "a frame has 3 numbers")] {
+        let said = try { let _ = recorded_bvh(text)?; "" } catch { Stop { why, .. } => why }
+        assert said.contains(why)
+    }
+}
+
+/// Swings from side to side, stopping at 0.5, 1, 1.5 and so on, and steps on each.
+priv fn swung(t: f64) -> Vec<math.Vec3> {
+    let p = Vec.filled(19, v3(0.2 * std.f64.cos(t * std.f64.TAU), 1.0, 0.0))
+    for s in 0..2u64 {
+        let u = t + 0.5 * s.to_f64() - std.f64.floor(t + 0.5 * s.to_f64())
+        let up = if u > 0.5 { std.f64.sin((u - 0.5) * std.f64.TAU) } else { 0.0 }
+        p[ANKLE + s] = v3(0.1 + 0.3 * up, 0.09 + 0.15 * up, 0.0); p[TOE + s] = v3(0.1 + 0.3 * up, 0.03 + 0.15 * up, 0.15)
+    }
+    p
+}
+
+test "it notes when a foot stands and when the body stops" {
+    let a = Recorded { fps: 30.0, rest: swung(0.0), frames: [swung(i.to_f64() / 30.0) for i in 0..91u64] }
+    let left = stands(a, 0)
+    assert left.len() >= 3 && std.f64.abs(left[1].0 - 1.0) < 0.07 && std.f64.abs(left[1].1 - 1.5) < 0.07
+    let l = hits(a)
+    assert l.len() >= 4
+    for t in l { let k = t * 2.0; assert std.f64.abs(k - std.f64.floor(k + 0.5)) < 0.1 }
+    // The file says it all in whole numbers a line of JSON holds
+    let made = json(noted(a, "a \"dance\".bvh 0..3").text, "test")?
+    assert text_at(made, "from") == "a \"dance\".bvh 0..3" && number_at(made, "fps") == .Some(30.0)
+    assert at(made, "frames") is .Some(f) && f.len() == a.frames.len()
+}
+
+/// What the tracker would say of somebody standing with an arm going up and down, while the camera drifts.
+priv fn watched(i: u64) -> Seen {
+    let t = i.to_f64() / 30.0
+    let up = std.f64.sin(t * 3.0)
+    let j: Vec<math.Vec3> = [
+        v3(0.0, 0.0, 0.0), v3(0.0, 0.25, 0.0), v3(0.0, 0.5, 0.0), v3(0.0, 0.75, 0.0), v3(0.18, 0.48, 0.0), v3(-0.18, 0.48, 0.0)
+        v3(0.4, 0.48, 0.0), v3(-0.4, 0.48, 0.0), v3(0.4 + 0.25 * std.f64.cos(up), 0.48 + 0.25 * std.f64.sin(up), 0.0), v3(-0.65, 0.48, 0.0)
+        v3(0.1, 0.0, 0.0), v3(-0.1, 0.0, 0.0), v3(0.1, -0.42, 0.02), v3(-0.1, -0.42, 0.02), v3(0.1, -0.84, 0.0), v3(-0.1, -0.84, 0.0)
+    ]
+    let places = [(0.5 + 0.1 * t + p.x.to_f64() * 0.4, 0.5 + 0.02 * t + p.y.to_f64() * 0.4) for p in j]
+    Seen { t, joints: move j, places: move places }
+}
+
+test "a tracked dancer stands still under a moving camera, and one wild frame is put back" {
+    let all = [watched(i) for i in 0..90u64]
+    all[40].joints[8] = v3(-0.5, -0.5, 0.6)
+    all[60] = Seen { t: 2.0, joints: [], places: [] }
+    let (a, told) = danced(all)?
+    assert a.frames.len() == 90 && told.contains("found in 98% of 90 frames") && told.contains("good")
+    let there = a.frames[40][WRIST_]
+    assert there.distance(a.frames[39][WRIST_]) < 0.05 && there.x > 0.5
+    let b = kept(a, 0.0, 2.9)
+    for s in 0..2u64 { assert b.frames[0][ANKLE + s].distance(b.frames[80][ANKLE + s]) < 0.03 }
+    assert stands(b, 0).len() == 1
+}
+
+test "a video of nobody is no dance" {
+    let all = [if i % 3 == 0 { watched(i) } else { Seen { t: i.to_f64() / 30.0, joints: [], places: [] } } for i in 0..60u64]
+    let said = try { let _ = danced(all)?; "" } catch { Stop { why, .. } => why }
+    assert said.contains("only 20 of 60 frames")
+}
