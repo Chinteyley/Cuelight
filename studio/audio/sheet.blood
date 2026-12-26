@@ -23,6 +23,8 @@ pub struct Film {
     pub offset_sec: f64
     pub seed: i64
     pub target_lufs: f64
+    /// It plays round and round, so its end isn't faded out.
+    pub loops: bool
     pub style: str
     pub room_tone: f64
     pub reverb_mix: Option<f64>
@@ -134,6 +136,7 @@ priv fn read_film(root: std.json.Cursor) -> Film fails { std.json.Bad } {
         offset_sec: root.f64_or("offsetSec", 0.0)?
         seed: root.i64_or("seed", 7)?
         target_lufs: root.f64_or("masterTargetLufs", -13.5)?
+        loops: root.bool_or("loop", false)?
         style: score.str_or("style", "")?
         room_tone: score.f64_or("roomTone", 0.008)?
         reverb_mix: score.opt_f64("reverbMix")?

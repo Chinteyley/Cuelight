@@ -156,6 +156,46 @@ fn pursue(t: f64, from: f64, speed: f64, goals: [Goal], how: Springy) -> f64 {
 /// so text, cursors and UI stay sharp as they move, and digits never blend into each other.
 pub fn crisp(at: cues.Time) -> cues.Time { cues.Time.at(at.frame) }
 
+/// How the world stops for [[frozen]].
+@derive(Copy)
+pub struct Freeze {
+    /// How long it hangs, in seconds. Under 1 it looks like a dropped frame.
+    pub hold: f64 = 1.5
+    /// How fast it still goes meanwhile: a little, so that it hangs and isn't a photograph.
+    pub creep: f64 = 0.03
+    /// How long it takes to stop, and to go again.
+    pub ramp: f64 = 0.15
+}
+
+/// The world's clock when the world stops at `stop` seconds and the camera doesn't: move things by this and the
+/// camera by `t`. Once it goes again it is real time, so what lands on a beat still does. Before the stop it
+/// is ahead by the time that will be lost ([[time_lost]]): everything up to there happens that much sooner.
+///
+/// ```blood
+/// let then = frozen(t, s.cue.t(s.stop), hold: 1.6)     // the splash, the toast, the dice
+/// let camera = wide.orbit(t - s.cue.t(s.stop), 2.4, 75.0)
+/// ```
+///
+/// What hangs in the air is what would be happening as the clock starts again, at `stop + hold + 2 ramp`.
+/// Put that a little before the landing.
+pub fn frozen(t: f64, stop: f64, how: Freeze = Freeze {}) -> f64 {
+    let s = t - stop
+    let (r, c) = (std.f64.max(how.ramp, 0.0), how.creep)
+    let end = how.hold + 2.0 * r
+    if s <= 0.0 { return t + time_lost(how) }
+    if s >= end { return t }
+    // Down to a creep; the way up is the same read backwards from the end
+    if s < r { return stop + time_lost(how) + s - (1.0 - c) * r * eased_area(s / r) }
+    if s > end - r { let q = end - s; return stop + end - q + (1.0 - c) * r * eased_area(q / r) }
+    stop + end - r + (1.0 - c) * r * 0.5 - c * (end - r - s)
+}
+
+/// How many seconds a [[frozen]] world falls behind.
+pub fn time_lost(how: Freeze = Freeze {}) -> f64 { (1.0 - how.creep) * (how.hold + std.f64.max(how.ramp, 0.0)) }
+
+/// The area under [[ease]] from 0 to `p`.
+priv fn eased_area(p: f64) -> f64 { let q = p * p; q * q * (2.5 + p * (p - 3.0)) }
+
 /// A repeatable 0..1 value for item `i`, for variation that is the same on every render.
 pub fn dice(seed: u32, i: u64) -> f64 {
     let h = noise.Noise { seed }.hash((i % 1_000_000_007).to_i32(), 17, 0, 0)
