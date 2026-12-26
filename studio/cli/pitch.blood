@@ -96,6 +96,8 @@ priv fn read_cells(raw: std.json.Value) -> Vec<Cell> fails { Stop } {
         if at(c, "sounds") is .Some(s) { sheet = sounded(move sheet, s, where_)? }
         let text = json_text(sheet)
         let made = cues.compile(text) catch { cues.Error { at, message } => { fail Stop { why: "$where_ $at: $message" } } }
+        let mute = unplayable(made)
+        if mute != "" { fail Stop { why: "$where_ $mute" } }
         if !made.direction.declared || made.direction.name == "" { fail Stop { why: "$where_.direction needs a \"name\"; the scene draws by it" } }
         if out.any({ o => o.sheet.direction.name == made.direction.name }) { fail Stop { why: "two cells are called \"${made.direction.name}\"" } }
         out.push(Cell { fit: number_at(c, "fit") ?? 0.5, sheet: made, text })
@@ -211,7 +213,7 @@ priv fn board_of(raw: std.json.Value, cells: Vec<Cell>, shown: [u64]) -> Board f
         let i = shown[slot]
         let d = cells[i].sheet.direction
         let (col, row) = ((slot % 3).to_f64(), (slot / 3).to_f64())
-        let every = if d.hand.hold == 1 { "every frame" } else { "${plain(60.0 / d.hand.hold.to_f64())} pictures a second" }
+        let every = if d.hand.hold == 1 { "every frame" } else { "${plain(rounded(cells[i].sheet.fps.to_f64() / d.hand.hold.to_f64(), 1))} pictures a second" }
         b.cells.push(BoardCell {
             x: GAP + col * (cw + GAP), y: GAP + row * (ch + CAPTION + GAP), w: cw, h: ch
             number: "${slot + 1}", name: d.name.clone(), line: "${d.hand.force.name()} · $every · ${d.camera}"
@@ -267,12 +269,11 @@ priv fn lay_grid(b: Board, here: str, made: [str], sec: f64, fps: u64, out: str)
 /// Reads the cells back: whether each holds its pictures as it said, and whether two of them are one
 /// layout in two colours.
 priv fn look_back(cells: Vec<Cell>, shown: [u64], made: Vec<str>) needs { std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
-    let (how, gaps) = studio.qa.report.compare_cells(made, cells[0].sheet.total_frames.to_u64()) catch { studio.qa.report.Problem { message } => { fail Stop { why: message } } }
+    let (how, gaps) = studio.qa.report.compare_cells(made, [cells[i].sheet.to_json() for i in shown]) catch { studio.qa.report.Problem { message } => { fail Stop { why: message } } }
     for k in 0..shown.len() {
-        let i = shown[k]
-        let d = cells[i].sheet.direction
-        say("${k + 1} ${d.name}: ${how[k].line()}")?
-        if how[k].hold != 0 && how[k].hold.to_i64() != d.hand.hold { say("PITCH WARN ${k + 1} \"${d.name}\" declares a picture every ${d.hand.hold} frames and shows one every ${how[k].hold}")? }
+        let name = cells[shown[k]].sheet.direction.name.clone()
+        say("${k + 1} $name: ${how[k].0.line()}")?
+        for f in how[k].1.findings { say("PITCH WARN ${k + 1} \"$name\" ${f.message}")? }
     }
     for (i, j, far) in gaps { if far < 0.25 { say("PITCH WARN ${i + 1} and ${j + 1} fill the frame alike (${fixed(far, 2)} of 1 without colour): one layout in two skins")? } }
 }

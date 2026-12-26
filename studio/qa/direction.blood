@@ -148,6 +148,10 @@ pub fn ink_share(frames: Vec<Vec<u8>>, inks: Vec<[f64; 3]>) -> f64 {
 /// Under this many pixels a frame, at 1920 wide, the camera stands.
 priv const STANDS: f64 = 1.5
 
+/// Over this many pixels at 1920 wide the whole frame has moved: codec noise reads as 0.2, and the
+/// kit's own nudge as 1.4 to 6.
+priv const JOGS: f64 = 0.5
+
 /// What the film did about each rule it declared.
 pub struct Direction { pub lines: Vec<str>, pub findings: Vec<Finding> }
 
@@ -158,17 +162,8 @@ priv fn Direction.says(mut r: Direction, rule: str, kept: bool, what: str, fix: 
 
 pub fn Direction.check(d: Film.Direction, p: Picture) -> Direction {
     let r = Direction { lines: [], findings: [] }
-    let fresh = new_pictures(p.mean)
-    let due = due(d, fresh.len())
-    if held(fresh, due, { i => !breaks(d, "hold", i) }) is .Some(found) {
-        r.says("hold", found.0, "${found.1}, declared ${d.hold}", "draw from s.film.direction.at(at), and keep grain, clocks and cameras on it too")
-    } else { r.lines.push("  --   hold: too little moves to tell") }
-    if d.rule == "hold" {
-        if held(fresh, due, { i => breaks(d, "hold", i) }) is .Some(found) {
-            r.says("break", found.0, "from ${seconds(d.from_frame.to_u64(), p.fps)} ${found.1}, declared ${d.to}", "the break is what the film was saving up for: let it show", .Some(d.from_frame.to_u64()))
-        }
-    }
-    if p.pan is .Some(pan) { r.camera(d, pan, fresh) }
+    r.holds(d, p.meter.mean, p.fps)
+    if p.pan is .Some(pan) { r.camera(d, pan, new_pictures(p.meter.mean)) }
     if d.inks.len() > 0 {
         let at = look_frames(p.seen)
         let kept: Vec<Vec<u8>> = []
@@ -184,6 +179,26 @@ pub fn Direction.check(d: Film.Direction, p: Picture) -> Direction {
         r.says("cuts", !soft || hits.len() == 0, "${hits.len()} hard cut${plural(hits.len())}, declared ${std.text.join(d.cuts, ", ")}", "carry the shot over with a declared cut", if hits.len() > 0 { .Some(hits[0]) } else { .None })
     }
     r
+}
+
+/// The one judge of how long pictures hold, for a finished film and for a cell of a pitch.
+pub fn Direction.cadence(film: Film, meter: Moves.Meter) -> Direction {
+    let r = Direction { lines: [], findings: [] }
+    if film.direction is .Some(d) { r.holds(d, meter.mean, film.fps.to_f64()) }
+    r
+}
+
+priv fn Direction.holds(mut r: Direction, d: Film.Direction, mean: [f64], fps: f64) {
+    let fresh = new_pictures(mean)
+    let due = due(d, fresh.len())
+    if held(fresh, due, { i => !breaks(d, "hold", i) }) is .Some(found) {
+        r.says("hold", found.0, "${found.1}, declared ${d.hold}", "draw from s.film.direction.at(at), and keep grain, clocks and cameras on it too")
+    } else { r.lines.push("  --   hold: too little moves to tell") }
+    if d.rule == "hold" {
+        if held(fresh, due, { i => breaks(d, "hold", i) }) is .Some(found) {
+            r.says("break", found.0, "from ${seconds(d.from_frame.to_u64(), fps)} ${found.1}, declared ${d.to}", "the break is what the film was saving up for: let it show", .Some(d.from_frame.to_u64()))
+        }
+    }
 }
 
 /// Whether new pictures come when they are `due`, and usually every time, and what was seen. `.None`
@@ -209,14 +224,16 @@ priv fn Direction.camera(mut r: Direction, d: Film.Direction, pan: Camera, fresh
     // The flow leaves out the first frame
     let used = [i for i in 0..pan.speeds.len() if !breaks(d, "camera", i + 1)]
     if used.len() == 0 { return }
-    let stood = [i for i in used if !pan.carried[i]].len().to_f64() / used.len().to_f64()
+    let stood = [i for i in used if !pan.carried(i)].len().to_f64() / used.len().to_f64()
     if d.camera.starts_with("locked") {
         r.says("camera", stood >= 0.98, "stands for ${fix(stood * 100.0, 0)}% of the film, declared locked (wants 98%)", "keep the camera still, or declare how it moves")
         return
     }
     if d.camera.starts_with("nudge") {
-        let jogs = [i for i in used if fresh[i + 1] && pan.speeds[i] > 0.3].len()
-        r.says("camera", jogs > 0, "jogged with $jogs new pictures, declared nudge", "shift the frame by s.film.direction.nudge(at)")
+        let new = [i for i in used if fresh[i + 1]]
+        let jogs = [i for i in new if pan.whole[i] > JOGS].len()
+        // A cut carries the whole frame too, so a few are no habit
+        r.says("camera", jogs > 0 && jogs * 4 >= new.len(), "the whole frame jogged with $jogs of ${new.len()} new pictures, declared nudge", "shift the frame by s.film.direction.nudge(at)")
         return
     }
     // A rail: one way at a time, at one speed.
@@ -224,7 +241,7 @@ priv fn Direction.camera(mut r: Direction, d: Film.Direction, pan: Camera, fresh
     let off: u64 = 0
     for i in used {
         // Something that crosses a standing frame is no camera
-        if pan.speeds[i] < STANDS || !pan.carried[i] { continue }
+        if pan.speeds[i] < STANDS || !pan.carried(i) { continue }
         let (x, y) = (std.f64.abs(pan.drift[i].0), std.f64.abs(pan.drift[i].1))
         let (long, short) = if x > y { (x, y) } else { (y, x) }
         if short > std.f64.max(0.5, long * 0.12) { off += 1 }

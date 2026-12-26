@@ -8,15 +8,15 @@ pub struct Camera {
     pub speeds: Vec<f64>
     /// Which way the picture went with them, right and down.
     pub drift: Vec<(f64, f64)>
-    /// Whether the whole picture went, and not only something large in it: a camera carries every
-    /// part of the frame that has anything to see.
-    pub carried: Vec<bool>
+    /// How far the whole picture went, in pixels at 1920 wide, and not only something large in it: a
+    /// camera carries every part of the frame that has anything to see.
+    pub whole: Vec<f64>
     last: Option<Fits>
 }
 
 pub const CAMERA_W: u64 = 480
 
-pub fn Camera.new(fps: f64) -> Camera { Camera { fps, speeds: [], drift: [], carried: [], last: .None } }
+pub fn Camera.new(fps: f64) -> Camera { Camera { fps, speeds: [], drift: [], whole: [], last: .None } }
 
 /// Takes the next frame, [[CAMERA_W]] pixels wide.
 pub fn Camera.see(mut c: Camera, frame: Plane) requires frame.w > 5 && frame.h > 5 {
@@ -37,7 +37,7 @@ pub fn Camera.see(mut c: Camera, frame: Plane) requires frame.w > 5 && frame.h >
     // Of what moves about that fast: flat areas read as still and would drag it to nothing
     let (x, y, n) = (0.0f64, 0.0f64, 0.0f64)
     for i in 0..size.len() { if size[i] >= speed * 0.7 && size[i] <= speed * 1.4 { x += flow.px[2 * i].to_f64(); y += flow.px[2 * i + 1].to_f64(); n += 1.0 } }
-    c.carried.push(went(size, flow.w, flow.h, busy, 1.5 / unit))
+    c.whole.push(went(size, flow.w, flow.h, busy) * 1920.0 / flow.w.to_f64())
     c.drift.push(if n > 0.0 { (x / n * unit, y / n * unit) } else { (0.0, 0.0) })
 }
 
@@ -53,21 +53,25 @@ priv fn textured(f: Plane) -> Vec<bool> {
     out
 }
 
-/// Whether most of the `busy` parts moved faster than `than`.
-priv fn went(size: Vec<f64>, w: u64, h: u64, busy: Vec<bool>, than: f64) -> bool {
-    let (parts, moving) = (0u64, 0u64)
+/// How far 7 in 10 of the `busy` parts went, or farther.
+priv fn went(size: Vec<f64>, w: u64, h: u64, busy: Vec<bool>) -> f64 {
+    let far: Vec<f64> = []
     for part in 0..25 {
         if !busy[part] { continue }
         let own: Vec<f64> = []
         for y in part / 5 * h / 5..(part / 5 + 1) * h / 5 { for x in part % 5 * w / 5..(part % 5 + 1) * w / 5 { own.push(size[y * w + x]) } }
-        parts += 1
-        if own.len() > 0 && percentile(own, 75.0) > than { moving += 1 }
+        far.push(if own.len() > 0 { percentile(own, 75.0) } else { 0.0 })
     }
-    parts > 0 && moving.to_f64() >= 0.7 * parts.to_f64()
+    if far.is_empty() { return 0.0 }
+    far.sort_by { a, b => b.cmp(a) }
+    far[(far.len() * 7 + 9) / 10 - 1]
 }
 
+/// Whether the camera moved on this frame, and didn't only drift by less than an eye sees.
+pub fn Camera.carried(c: Camera, i: u64) -> bool { c.whole[i] * c.fps / 60.0 > 1.5 }
+
 /// The same frame again: nothing moved.
-pub fn Camera.stood(mut c: Camera) { c.speeds.push(0.0); c.drift.push((0.0, 0.0)); c.carried.push(false) }
+pub fn Camera.stood(mut c: Camera) { c.speeds.push(0.0); c.drift.push((0.0, 0.0)); c.whole.push(0.0) }
 
 /// The report: peak and median speed, how much runs fast or held, every fast run, and each second.
 pub fn Camera.lines(c: Camera, fast: f64, still: f64) -> Vec<str> requires c.speeds.len() > 0 && c.fps > 0.0 {
