@@ -1,0 +1,124 @@
+/// The beat grid: turns `"4:2.5"`, `"12.5s"`, `"90f"` and `{ beat: 6 }` into whole frames.
+namespace cues
+
+pub struct Grid {
+    priv fps: f64
+    priv samples_per_frame: i64
+    priv bpm: f64
+    priv beats_per_bar: f64
+    priv offset_sec: f64
+    priv beat_sec: f64
+    priv frames_per_beat: f64
+    /// Frames an off-beat (x.5) and a last sixteenth (x.75) land late, as the drums do.
+    priv swing_half: i64
+    priv swing_last: i64
+}
+
+/// A time as written. One written in bars and beats belongs to the groove and swings, and so does any
+/// that is snapped to it.
+@derive(Copy)
+pub enum Spec { Beat(f64), Sec(f64), Frame(f64) }
+
+@derive(Copy)
+pub struct Point {
+    pub frame: i64
+    priv sec: f64
+    priv sample: i64
+    priv beat: f64
+}
+
+priv const HOW_TO_WRITE_A_TIME: str = "write \"4:2.5\" (bar:beat, from 1:1), \"12.5s\", \"90f\", seconds as a number, or { \"beat\": 6 }"
+
+pub fn Grid.new(fps: f64, samples_per_frame: i64, bpm: f64, beats_per_bar: f64, offset_sec: f64, swing: f64) -> Grid {
+    let beat_sec = 60.0 / bpm
+    let per_beat = beat_sec * fps
+    Grid {
+        fps, samples_per_frame, bpm, beats_per_bar, offset_sec, beat_sec
+        frames_per_beat: per_beat
+        swing_half: js_round((0.5 + swing * 0.5) * per_beat) - js_round(0.5 * per_beat)
+        swing_last: js_round((0.75 + swing * 0.25) * per_beat) - js_round(0.75 * per_beat)
+    }
+}
+
+/// `Number(s)` for a plain decimal number.
+priv fn decimal(s: str) -> Option<f64> {
+    let t = s.trim()
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if !((c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E') { return .None }
+    }
+    let n = std.num.parse_f64(t) catch { Malformed { .. } => { return .None } }
+    if std.f64.is_finite(n) { .Some(n) } else { .None }
+}
+
+pub fn Grid.spec_text(g: Grid, written: str, path: str) -> Spec fails { Error } {
+    let s = written.trim()
+    if s.contains(":") {
+        let parts = s.split(":")
+        let bar = decimal(parts[0]) ?? 0.0
+        let beat = decimal(parts[1]) ?? 0.0
+        if bar >= 1.0 && beat >= 1.0 { return .Beat((bar - 1.0) * g.beats_per_bar + (beat - 1.0)) }
+        fail Error { at: path.clone(), message: "\"$written\" is not a bar:beat time; both count from 1, like \"1:1\" or \"4:2.5\"" }
+    }
+    if s.len() > 1 {
+        if decimal(s[0..s.floor_char_boundary(s.len() - 1)]) is .Some(n) {
+            if s.ends_with("f") { return .Frame(n) }
+            if s.ends_with("s") { return .Sec(n) }
+        }
+    }
+    fail Error { at: path.clone(), message: "\"$written\" is not a time; $HOW_TO_WRITE_A_TIME" }
+}
+
+/// The time at `obj[key]`.
+pub fn Grid.spec(g: Grid, obj: std.json.Value, key: str, path: str) -> Spec fails { Error } {
+    let here = at_key(path, key)
+    let .Some(v) = field(obj, key) else { fail Error { at: here, message: "a time is missing; $HOW_TO_WRITE_A_TIME" } }
+    match v {
+        .Str { value } => g.spec_text(value, here)?,
+        .Number { .. } => .Sec(v.as_f64() ?? 0.0),
+        .Object { .. } => {
+            let beat = num(v, "beat", here)?
+            if num(v, "frame", here)? is .Some(n) { return .Frame(n) }
+            if num(v, "bar", here)? is .Some(bar) { return .Beat((bar - 1.0) * g.beats_per_bar + ((beat ?? 1.0) - 1.0)) }
+            if beat is .Some(n) { return .Beat(n) }
+            if num(v, "sec", here)? is .Some(n) { return .Sec(n) }
+            fail Error { at: here, message: "the time object needs \"bar\", \"beat\", \"frame\" or \"sec\"" }
+        },
+        _ => fail Error { at: here, message: "${kind_name(v)} is not a time; $HOW_TO_WRITE_A_TIME" },
+    }
+}
+
+pub fn Grid.at_frame(g: Grid, frame: i64) -> Point {
+    let sec = frame.to_f64() / g.fps
+    Point { frame, sec, sample: frame * g.samples_per_frame, beat: (sec - g.offset_sec) / g.beat_sec }
+}
+
+/// The frame a time lands on. `per_beat` snaps it to that many divisions of a beat first.
+pub fn Grid.point(g: Grid, spec: Spec, per_beat: Option<f64> = .None) -> Point {
+    let (sec, beat): (f64, f64) = match spec {
+        .Frame(n) => return g.at_frame(js_round(n)),
+        .Beat(b) => (g.offset_sec + b * g.beat_sec, b),
+        .Sec(s) => (s, (s - g.offset_sec) / g.beat_sec),
+    }
+    if per_beat is .Some(div) {
+        beat = js_round(beat * div).to_f64() / div
+        sec = g.offset_sec + beat * g.beat_sec
+    }
+    let frame = js_round(sec * g.fps)
+    Point { frame, sec: to_fixed(frame.to_f64() / g.fps, 6), sample: frame * g.samples_per_frame, beat: to_fixed(beat, 4) }
+}
+
+/// [[Grid.point]], with a musically written or snapped off-beat moved to where the palette's swung hat lands,
+/// so cues, notes and drums keep one groove.
+pub fn Grid.swung(g: Grid, spec: Spec, per_beat: Option<f64> = .None) -> Point {
+    let p = g.point(spec, per_beat)
+    if g.swing_half == 0 || !(spec is .Beat(_) || per_beat.is_some()) { return p }
+    let part = p.beat - std.f64.floor(p.beat)
+    let shift = if std.f64.abs(part - 0.5) < 1e-6 { g.swing_half } else if std.f64.abs(part - 0.75) < 1e-6 { g.swing_last } else { 0 }
+    if shift == 0 { p } else { g.at_frame(p.frame + shift) }
+}
+
+/// `frames` in seconds, rounded as the sheet writes durations.
+pub fn Grid.secs(g: Grid, frames: i64) -> f64 { to_fixed(frames.to_f64() / g.fps, 6) }
+
+pub fn Grid.beats_to_frames(g: Grid, beats: f64) -> i64 { js_round(beats * g.beat_sec * g.fps) }

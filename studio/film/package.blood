@@ -1,0 +1,8 @@
+/// The program around one film: it compiles the cue sheet, hands the scene its cues, and turns
+/// `render`, `still` and `sheet` commands into files. A film's own package holds only its scene.
+Package {
+    name: "film"
+    caps: [.Fs, .Env, .Stdio, .Clock]
+    test_caps: [.Fs, .Env, .Process, .Stdio, .Clock]
+    deps: [Dep { name: "cues" }, Dep { name: "draw", allow_ffi: true }, Dep { name: "world", allow_ffi: true }]
+}

@@ -1,0 +1,38 @@
+/// `cue doctor` and `palettes`: what's installed, and which sounds there are.
+namespace studio.cli
+
+struct Tool { name: str, program: str, args: Vec<str>, required: bool = false, about: str = "" }
+
+pub fn doctor(move args: Vec<str>) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    Words { list: args }.done("cue doctor")?
+    let version: Vec<str> = ["--version"]
+    let tools: Vec<Tool> = [
+        Tool { name: "blood", program: "blood", args: version.clone(), required: true }
+        Tool { name: "ffmpeg", program: "ffmpeg", args: ["-version"], required: true }
+        Tool { name: "ffprobe", program: "ffprobe", args: ["-version"], required: true }
+        Tool { name: "uv", program: "uv", args: version.clone(), required: true }
+        Tool { name: "bun", program: "bun", args: version.clone(), about: "renders the films made for the browser" }
+        Tool { name: "curl", program: "curl", args: version.clone(), about: "voices, music and effects from ElevenLabs" }
+        Tool { name: "agent-browser", program: "agent-browser", args: version.clone() }
+        Tool { name: "baku (ba)", program: "ba", args: version.clone(), about: "3D shots from Blender" }
+        Tool { name: "hyperframes", program: "bunx", args: ["--no-install", "--bun", "hyperframes", "--version"], about: "fetched when a browser film first needs it" }
+    ]
+    say("LAUNCH_HOME = ${home()?}")?
+    let missing = false
+    for t in tools {
+        let r = quiet(t.program, t.args)
+        if r.ok {
+            say("  [OK]   ${pad(t.name, 15)} ${(if r.out == "" { r.err } else { r.out }).split("\n")[0].trim()}")?
+        } else {
+            say("  [${if t.required { "MISS" } else { "none" }}] ${pad(t.name, 15)} not found${if t.about == "" { "" } else { " (${t.about})" }}")?
+            if t.required { missing = true }
+        }
+    }
+    if missing { fail Stop { why: "" } }
+}
+
+/// The styles, one a line.
+pub fn palettes(move args: Vec<str>) needs { std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    Words { list: args }.done("cue palettes")?
+    for style in studio.audio.STYLES { say(style)? }
+}

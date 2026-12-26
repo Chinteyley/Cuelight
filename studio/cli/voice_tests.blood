@@ -1,0 +1,11 @@
+namespace studio.cli
+
+test "a take's file is named by its line and its key" {
+    assert take_file("vo.hook 1é", "1a2b3c4d5e") == "assets/voice/vo.hook_1_-1a2b3c4d.wav"
+}
+
+test "a take two lines share outlives one of them" {
+    let manifest = json("{\"vo_1\": {\"file\": \"assets/voice/vo_1-1a2b3c4d.wav\"}}", "test")?
+    assert is_used(manifest, take_file("vo 1", "1a2b3c4d5e"))
+    assert !is_used(manifest, take_file("vo 2", "1a2b3c4d5e"))
+}

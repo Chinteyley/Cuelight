@@ -1,0 +1,292 @@
+/// Things that drop, bounce, topple and come to rest the way real ones do. The whole fall is worked
+/// out once, in the film's setup, and any moment can be read from it after that.
+///
+/// ```blood
+/// let coins = fall([Body { solid: .Disc { r: 0.0121, h: 0.002 }, from: at(0.0, 0.2, 0.0).pitch(30.0) }], 2.0)
+/// s.coin(Coin {}, coins.at(0, seconds))
+/// ```
+///
+/// The floor is y = 0. Bodies are solid and even; boxes, discs and balls can hit each other. Very
+/// thin or very fast things may pass through one another; the floor always holds.
+namespace world
+
+@derive(Copy)
+pub enum Solid {
+    /// Width, height and depth, like [[block]].
+    Box { w: f64, h: f64, d: f64 }
+    Ball { r: f64 }
+    /// A coin facing +z, `h` thick, like [[Coin]].
+    Disc { r: f64, h: f64 }
+}
+
+@derive(Copy)
+pub struct Body {
+    pub solid: Solid
+    /// Where it starts.
+    pub from: Place
+    /// Metres per second, and degrees per second about each world axis.
+    pub speed: (f64, f64, f64) = still()
+    pub spin: (f64, f64, f64) = still()
+    /// Seconds it waits before it is let go.
+    pub after: f64 = 0.0
+    /// How much of its speed a bounce gives back: 0.1 cardboard, 0.35 metal, 0.7 rubber.
+    pub bounce: f64 = 0.3
+    /// 0 slides like ice, 0.5 is wood on wood.
+    pub grip: f64 = 0.45
+    /// Only matters between things that hit each other. Water is 1000.
+    pub density: f64 = 1000.0
+}
+priv fn still() -> (f64, f64, f64) { (0.0, 0.0, 0.0) }
+
+/// A finished fall: every body's place at every step.
+pub struct Fall { n: u64, poses: Vec<Pose> }
+@derive(Copy)
+struct Pose { x: math.Vec3, q: math.Quat }
+
+priv const RATE: f64 = 120.0
+priv const STEPS: u64 = 12
+
+/// Where body `i` is, `seconds` after the first one is let go.
+pub fn Fall.at(f: Fall, i: u64, seconds: f64) -> Place {
+    let last = f.poses.len() / f.n - 1
+    let t = std.f64.clamp(seconds * RATE, 0.0, last.to_f64())
+    let k = std.num.min(t.to_u64(), last)
+    let a = f.poses[k * f.n + i]
+    let b = f.poses[std.num.min(k + 1, last) * f.n + i]
+    let u = (t - k.to_f64()).to_f32()
+    Place { m: math.Transform.from_rotation_translation(a.q.slerp(b.q, u), a.x.add(b.x.sub(a.x).scale(u))) }
+}
+
+@derive(Copy)
+struct Rigid {
+    solid: Solid
+    x: math.Vec3, q: math.Quat, x0: math.Vec3, q0: math.Quat, v: math.Vec3, w: math.Vec3
+    light: f32          // one over the mass; 0 can't be moved
+    turn: math.Vec3     // one over the inertia about its own axes
+    reach: f32          // radius of a ball around it
+    bounce: f32, grip: f32, calm: f32
+}
+
+/// Two bodies touching at a point.
+@derive(Copy)
+struct Touch { a: u64, b: u64, ra: math.Vec3, rb: math.Vec3, n: math.Vec3, push: f32, speed: f32 }
+
+priv fn quat_of(m: math.Transform) -> math.Quat {
+    let x = m.x_axis.normalize_or_zero()
+    let y = m.y_axis.normalize_or_zero()
+    let z = m.z_axis.normalize_or_zero()
+    let t = x.x + y.y + z.z
+    let q = if t > 0.0 { math.Quat.from_xyzw(y.z - z.y, z.x - x.z, x.y - y.x, 1.0 + t) }
+        else if x.x > y.y && x.x > z.z { math.Quat.from_xyzw(1.0 + x.x - y.y - z.z, x.y + y.x, z.x + x.z, y.z - z.y) }
+        else if y.y > z.z { math.Quat.from_xyzw(x.y + y.x, 1.0 + y.y - x.x - z.z, y.z + z.y, z.x - x.z) }
+        else { math.Quat.from_xyzw(z.x + x.z, y.z + z.y, 1.0 + z.z - x.x - y.y, x.y - y.x) }
+    q.normalize_or_identity()
+}
+
+priv fn rigid(b: Body) -> Rigid {
+    let (volume, i, reach) = match b.solid {
+        .Box { w, h, d } => (w * h * d, ((h * h + d * d) / 12.0, (w * w + d * d) / 12.0, (w * w + h * h) / 12.0), 0.5 * std.f64.sqrt(w * w + h * h + d * d))
+        .Ball { r } => (4.18879 * r * r * r, (0.4 * r * r, 0.4 * r * r, 0.4 * r * r), r)
+        .Disc { r, h } => (std.f64.PI * r * r * h, ((3.0 * r * r + h * h) / 12.0, (3.0 * r * r + h * h) / 12.0, r * r * 0.5), std.f64.hypot(r, h * 0.5))
+    }
+    let mass = std.f64.max(volume * b.density, 1e-12)
+    let q = quat_of(b.from.m)
+    let k = std.f64.PI / 180.0
+    Rigid {
+        solid: b.solid, x: b.from.m.translation, q, x0: b.from.m.translation, q0: q
+        v: v3(b.speed.0, b.speed.1, b.speed.2), w: v3(b.spin.0 * k, b.spin.1 * k, b.spin.2 * k)
+        light: (1.0 / mass).to_f32(), turn: v3(1.0 / (i.0 * mass), 1.0 / (i.1 * mass), 1.0 / (i.2 * mass))
+        reach: reach.to_f32(), bounce: b.bounce.to_f32(), grip: b.grip.to_f32(), calm: 0.0
+    }
+}
+
+/// How easily a push along `n` at `r` moves a body.
+priv fn Rigid.ease(b: Rigid, r: math.Vec3, n: math.Vec3) -> f32 {
+    if b.light == 0.0 { return 0.0 }
+    let c = r.cross(n)
+    b.light + c.dot(b.spin_of(c))
+}
+/// The turn an angular push causes.
+priv fn Rigid.spin_of(b: Rigid, c: math.Vec3) -> math.Vec3 { b.q.mul_vec3(b.q.conjugate().mul_vec3(c).mul(b.turn)) }
+priv fn turned(q: math.Quat, by: math.Vec3) -> math.Quat {
+    let d = math.Quat.from_xyzw(by.x * 0.5, by.y * 0.5, by.z * 0.5, 0.0).mul(q)
+    math.Quat.from_xyzw(q.x + d.x, q.y + d.y, q.z + d.z, q.w + d.w).normalize_or_identity()
+}
+priv fn Rigid.shove(b: Rigid, r: math.Vec3, p: math.Vec3) -> Rigid {
+    if b.light == 0.0 { return b }
+    Rigid { x: b.x.add(p.scale(b.light)), q: turned(b.q, b.spin_of(r.cross(p))), ..b }
+}
+priv fn Rigid.kick(b: Rigid, r: math.Vec3, p: math.Vec3) -> Rigid {
+    if b.light == 0.0 { return b }
+    Rigid { v: b.v.add(p.scale(b.light)), w: b.w.add(b.spin_of(r.cross(p))), ..b }
+}
+priv fn Rigid.speed_at(b: Rigid, r: math.Vec3) -> math.Vec3 { b.v.add(b.w.cross(r)) }
+
+/// How far a point is outside a solid (negative inside), and which way out is. In its own axes.
+priv fn outside(s: Solid, p: math.Vec3) -> (f32, math.Vec3) {
+    match s {
+        .Ball { r } => { let d = p.length(); (d - r.to_f32(), if d > 0.0 { p.scale(1.0 / d) } else { math.Vec3.Y }) }
+        .Box { w, h, d } => {
+            let e = v3(w * 0.5, h * 0.5, d * 0.5)
+            let near_ = p.clamp(e.scale(-1.0), e)
+            let away = p.sub(near_)
+            if away.length_sq() > 0.0 { let k = away.length(); return (k, away.scale(1.0 / k)) }
+            let q = p.abs().sub(e)
+            if q.x > q.y && q.x > q.z { (q.x, v3(if p.x < 0.0 { -1.0 } else { 1.0 }, 0.0, 0.0)) }
+            else if q.y > q.z { (q.y, v3(0.0, if p.y < 0.0 { -1.0 } else { 1.0 }, 0.0)) }
+            else { (q.z, v3(0.0, 0.0, if p.z < 0.0 { -1.0 } else { 1.0 })) }
+        }
+        .Disc { r, h } => {
+            let long = std.f32.sqrt(p.x * p.x + p.y * p.y)
+            let out = if long > 0.0 { math.Vec3.new(p.x / long, p.y / long, 0.0) } else { math.Vec3.X }
+            let up = v3(0.0, 0.0, if p.z < 0.0 { -1.0 } else { 1.0 })
+            let a = long - r.to_f32()
+            let b = std.f32.abs(p.z) - (h * 0.5).to_f32()
+            if a > 0.0 && b > 0.0 { let k = std.f32.sqrt(a * a + b * b); return (k, out.scale(a / k).add(up.scale(b / k))) }
+            if a > b { (a, out) } else { (b, up) }
+        }
+    }
+}
+
+/// Points of a solid that may touch something, in its own axes, and how far its skin is beyond them.
+/// `down` is where the floor is, so a coin rolls on its true lowest point instead of on corners.
+priv fn feelers(s: Solid, down: math.Vec3, floor_: bool, mut out: Vec<math.Vec3>) -> f32 {
+    out.clear()
+    match s {
+        .Ball { r } => { out.push(math.Vec3.ZERO); return r.to_f32() }
+        .Box { w, h, d } => {
+            for x in [-0.5f64, 0.5] { for y in [-0.5f64, 0.5] { for z in [-0.5f64, 0.5] { out.push(v3(x * w, y * h, z * d)) } } }
+            if !floor_ { for a in [-0.5f64, 0.5] { for b in [-0.5f64, 0.5] { out.push(v3(a * w, b * h, 0.0)); out.push(v3(a * w, 0.0, b * d)); out.push(v3(0.0, a * h, b * d)) } } }
+        }
+        .Disc { r, h } => {
+            let first = if std.f32.abs(down.x) + std.f32.abs(down.y) > 1e-6 { std.f64.atan2(down.y.to_f64(), down.x.to_f64()) } else { 0.0 }
+            let n: u64 = if floor_ { 6 } else { 12 }
+            for k in 0..n {
+                let a = first + std.f64.TAU * k.to_f64() / n.to_f64()
+                for z in [-0.5f64, 0.5] { out.push(v3(r * std.f64.cos(a), r * std.f64.sin(a), z * h)) }
+            }
+        }
+    }
+    0.0
+}
+
+/// Pushes `a` out of `b` along `n` at one point, and holds it there if the grip is strong enough.
+priv fn resolve(mut all: Vec<Rigid>, a: u64, b: u64, ra: math.Vec3, rb: math.Vec3, n: math.Vec3, deep: f32, mut touches: Vec<Touch>) {
+    let p = all[a]
+    let q = all[b]
+    let ease = p.ease(ra, n) + q.ease(rb, n)
+    if ease <= 0.0 { return }
+    let speed = p.speed_at(ra).sub(q.speed_at(rb)).dot(n)
+    let push = deep / ease
+    // Where these two points of skin were a step ago, compared with now.
+    let la = p.q.conjugate().mul_vec3(ra)
+    let lb = q.q.conjugate().mul_vec3(rb)
+    p = p.shove(ra, n.scale(push))
+    q = q.shove(rb, n.scale(-push))
+    let slid = p.x.add(p.q.mul_vec3(la)).sub(p.x0.add(p.q0.mul_vec3(la))).sub(q.x.add(q.q.mul_vec3(lb)).sub(q.x0.add(q.q0.mul_vec3(lb))))
+    let side = slid.sub(n.scale(slid.dot(n)))
+    let far = side.length()
+    if far > 0.0 {
+        let t = side.scale(1.0 / far)
+        let hold = far / (p.ease(ra, t) + q.ease(rb, t))
+        if hold < push * std.f32.sqrt(p.grip * q.grip) { p = p.shove(ra, t.scale(-hold)); q = q.shove(rb, t.scale(hold)) }
+    }
+    all[a] = p
+    all[b] = q
+    touches.push(Touch { a, b, ra, rb, n, push, speed })
+}
+
+priv fn feel(mut all: Vec<Rigid>, a: u64, b: u64, floor_: bool, mut points: Vec<math.Vec3>, mut touches: Vec<Touch>) {
+    let skin = feelers(all[a].solid, all[a].q.conjugate().mul_vec3(v3(0.0, -1.0, 0.0)), floor_, mut points)
+    for local in points {
+        let p = all[a]
+        let q = all[b]
+        let ra = p.q.mul_vec3(local)
+        let at_ = p.x.add(ra)
+        if floor_ {
+            if at_.y - skin < 0.0 { resolve(mut all, a, b, ra.add(v3(0.0, -skin.to_f64(), 0.0)), math.Vec3.new(at_.x, 0.0, at_.z), math.Vec3.Y, skin - at_.y, mut touches) }
+            continue
+        }
+        let o = outside(q.solid, q.q.conjugate().mul_vec3(at_.sub(q.x)))
+        if o.0 >= skin { continue }
+        let n = q.q.mul_vec3(o.1)
+        resolve(mut all, a, b, ra.add(n.scale(-skin)), at_.add(n.scale(-o.0)).sub(q.x), n, skin - o.0, mut touches)
+    }
+}
+
+/// Works out `seconds` of falling (extended position-based dynamics, after Müller et al. 2020). The
+/// same bodies always fall the same way.
+pub fn fall(bodies: [Body], seconds: f64) -> Fall {
+    let n = bodies.len()
+    let all: Vec<Rigid> = []
+    for b in bodies { all.push(rigid(b)) }
+    // The floor is one more body, one that can't move.
+    all.push(Rigid { light: 0.0, turn: math.Vec3.ZERO, x: math.Vec3.ZERO, x0: math.Vec3.ZERO, q: math.Quat.IDENTITY, q0: math.Quat.IDENTITY, v: math.Vec3.ZERO, w: math.Vec3.ZERO, solid: .Ball { r: 0.0 }, reach: 0.0, bounce: 1.0, grip: 0.45, calm: 0.0 })
+    let poses: Vec<Pose> = []
+    let points: Vec<math.Vec3> = []
+    let touches: Vec<Touch> = []
+    let h = (1.0 / RATE / STEPS.to_f64()).to_f32()
+    let g: f32 = 9.81
+    for k in 0..(std.f64.ceil(seconds * RATE).to_u64() + 1) {
+        for i in 0..n { poses.push(Pose { x: all[i].x, q: all[i].q }) }
+        let now = k.to_f64() / RATE
+        for _ in 0..STEPS {
+            touches.clear()
+            for i in 0..n {
+                let b = all[i]
+                b.x0 = b.x
+                b.q0 = b.q
+                if now >= bodies[i].after {
+                    b.v = b.v.sub(math.Vec3.new(0.0, g * h, 0.0))
+                    b.x = b.x.add(b.v.scale(h))
+                    b.q = turned(b.q, b.w.scale(h))
+                }
+                all[i] = b
+            }
+            for i in 0..n {
+                if now < bodies[i].after { continue }
+                for j in 0..n {
+                    if i == j || now < bodies[j].after { continue }
+                    let gap = all[i].x.sub(all[j].x).length() - all[i].reach - all[j].reach
+                    if gap < 0.0 { feel(mut all, i, j, false, mut points, mut touches) }
+                }
+                if all[i].x.y < all[i].reach { feel(mut all, i, n, true, mut points, mut touches) }
+            }
+            for i in 0..n {
+                if now < bodies[i].after { continue }
+                let b = all[i]
+                b.v = b.x.sub(b.x0).scale(1.0 / h)
+                let d = b.q.mul(b.q0.conjugate())
+                b.w = math.Vec3.new(d.x, d.y, d.z).scale((if d.w < 0.0 { -2.0 } else { 2.0 }) / h)
+                all[i] = b
+            }
+            for t in touches {
+                let a = all[t.a]
+                let b = all[t.b]
+                let v = a.speed_at(t.ra).sub(b.speed_at(t.rb))
+                let vn = v.dot(t.n)
+                let side = v.sub(t.n.scale(vn))
+                let slip = side.length()
+                // Slow touches don't bounce, or a resting thing would hum.
+                let back = if t.speed < -0.08 { -t.speed * std.f32.min(a.bounce, b.bounce) } else { 0.0 }
+                let p = t.n.scale((std.f32.max(back, 0.0) - vn) / (a.ease(t.ra, t.n) + b.ease(t.rb, t.n)))
+                if slip > 1e-6 {
+                    let s = side.scale(1.0 / slip)
+                    let most = t.push / h * std.f32.sqrt(a.grip * b.grip)
+                    p = p.sub(s.scale(std.f32.min(most, slip / (a.ease(t.ra, s) + b.ease(t.rb, s)))))
+                }
+                all[t.a] = a.kick(t.ra, p)
+                all[t.b] = b.kick(t.rb, p.scale(-1.0))
+            }
+            for i in 0..n {
+                let b = all[i]
+                // What has all but stopped, stops.
+                let slow = b.v.length() < 0.012 && b.w.length() * b.reach < 0.012
+                b.calm = if slow { b.calm + h } else { 0.0 }
+                if b.calm > 0.08 { b.x = b.x0; b.q = b.q0; b.v = math.Vec3.ZERO; b.w = math.Vec3.ZERO } else if slow { b.v = b.v.scale(0.995); b.w = b.w.scale(0.99) }
+                all[i] = b
+            }
+        }
+    }
+    Fall { n: std.num.max(n, 1), poses: move poses }
+}

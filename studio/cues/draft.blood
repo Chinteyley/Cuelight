@@ -1,0 +1,115 @@
+/// The score as written, defaults filled in, before its times become frames. The arranger adds to it.
+namespace cues
+
+pub struct Draft {
+    priv dynamics: Vec<DraftDynamic>
+    priv sections: Vec<DraftSection>
+    priv chords: Vec<DraftChord>
+    priv bassline: Vec<DraftNote>
+    priv melody: Vec<DraftNote>
+}
+
+@derive(Copy)
+pub struct DraftDynamic {
+    priv from: Spec
+    priv to: Spec
+    priv gain_db: f64
+    priv lowpass_hz: Option<f64>
+}
+
+pub struct DraftSection {
+    priv from: Spec
+    priv to: Spec
+    priv drums: str
+    priv fill: bool
+    priv bass: str
+    priv pad: str
+    priv gain: f64
+}
+
+pub struct DraftChord {
+    priv from: Spec
+    priv to: Spec
+    priv midi: Vec<f64>
+    priv root: Option<f64>
+    /// The root before inversion, on chords the arranger wrote.
+    priv written_root: Option<i64>
+    priv instrument: Option<str>
+    priv gain: f64
+}
+
+pub struct DraftNote {
+    priv at: Spec
+    priv midi: f64
+    priv dur_beats: f64
+    priv gain: f64
+    priv instrument: Option<str>
+    priv pan: f64
+}
+
+pub fn Draft.read(g: Grid, score: std.json.Value) -> Draft fails { Error } {
+    let d = Draft { dynamics: [], sections: [], chords: [], bassline: [], melody: [] }
+    let items = list(score, "dynamics", "score")?
+    for i in 0..items.len() {
+        let x = items[i]
+        let at = "score.dynamics[$i]"
+        d.dynamics.push(DraftDynamic {
+            from: g.spec(x, "from", at)?
+            to: g.spec(x, "to", at)?
+            gain_db: num(x, "gainDb", at)? ?? 0.0
+            lowpass_hz: num(x, "lowpassHz", at)?
+        })
+    }
+    items = list(score, "sections", "score")?
+    for i in 0..items.len() {
+        let x = items[i]
+        let at = "score.sections[$i]"
+        d.sections.push(DraftSection {
+            from: g.spec(x, "from", at)?
+            to: g.spec(x, "to", at)?
+            drums: text(x, "drums", at)? ?? "none"
+            fill: flag(x, "fill", at)? ?? false
+            bass: text(x, "bass", at)? ?? "none"
+            pad: text(x, "pad", at)? ?? "none"
+            gain: num(x, "gain", at)? ?? 1.0
+        })
+    }
+    items = list(score, "chords", "score")?
+    for i in 0..items.len() {
+        let x = items[i]
+        let at = "score.chords[$i]"
+        let midi = numbers(x, "midi", at)?
+        if midi.len() == 0 { fail Error { at: "$at.midi", message: "write the chord's MIDI notes, like [57, 60, 64]" } }
+        d.chords.push(DraftChord {
+            from: g.spec(x, "from", at)?
+            to: g.spec(x, "to", at)?
+            midi: move midi
+            root: num(x, "root", at)?
+            written_root: .None
+            instrument: text(x, "instrument", at)?
+            gain: num(x, "gain", at)? ?? 0.16
+        })
+    }
+    d.bassline = read_notes(g, score, "bassline", 0.42)?
+    d.melody = read_notes(g, score, "melody", 0.24)?
+    d
+}
+
+priv fn read_notes(g: Grid, score: std.json.Value, part: str, gain: f64) -> Vec<DraftNote> fails { Error } {
+    let out: Vec<DraftNote> = []
+    let items = list(score, part, "score")?
+    for i in 0..items.len() {
+        let x = items[i]
+        let at = "score.$part[$i]"
+        let .Some(midi) = num(x, "midi", at)? else { fail Error { at: "$at.midi", message: "write the note's MIDI number, like 60 for middle C" } }
+        out.push(DraftNote {
+            at: g.spec(x, "at", at)?
+            midi
+            dur_beats: num(x, "durBeats", at)? ?? 1.0
+            gain: num(x, "gain", at)? ?? gain
+            instrument: text(x, "instrument", at)?
+            pan: num(x, "pan", at)? ?? 0.0
+        })
+    }
+    out
+}

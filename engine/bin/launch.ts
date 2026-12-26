@@ -20,7 +20,8 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { compileProjectCues, voiceSpec } from '../cues/compile.ts';
+import { compileProjectCues, voiceSpec, TIME_MODES } from '../cues/compile.ts';
+import { announcerOpener, bloomOverLimits, copyHolds, voiceEchoes } from '../cues/realism.ts';
 import { synthesizeProjectAudio, decodeAudio, attackSample, PALETTES } from '../audio/synth.ts';
 import { paletteFor } from '../audio/palettes.ts';
 import { speak, alignmentWords, compose, soundEffect, listVoices, type MusicChunk } from '../audio/eleven.ts';
@@ -156,7 +157,7 @@ Run \`launch siblings <any film dir>\` first to see what recent films already us
   copyFileSync(join(outDir, 'node_modules', 'gsap', 'dist', 'gsap.min.js'), join(outDir, 'assets', 'vendor', 'gsap.min.js'));
 
   // Copy core Launch Studio runtime components
-  for (const comp of ['cue-runtime.js', 'ui-stage.js', 'kinetic-type.js', 'soul-canvas.js']) {
+  for (const comp of ['cue-runtime.js', 'motion.js', 'ui-stage.js', 'kinetic-type.js', 'soul-canvas.js']) {
     copyFileSync(join(COMPONENTS_DIR, comp), join(outDir, 'assets', comp));
   }
 
@@ -170,7 +171,7 @@ Run \`launch siblings <any film dir>\` first to see what recent films already us
     title: slug,
     slug,
     product: slug.replace(/-(v|r)\d+$/, ''),
-    schema: 2,
+    schema: 3,
     fps: 60,
     sampleRate: 48000,
     bpm,
@@ -188,6 +189,8 @@ Run \`launch siblings <any film dir>\` first to see what recent films already us
       ground: '',
       type: '',
       layout: '',
+      shine: '',
+      texture: '',
       palette: style,
       key: '',
       musicSource: '',
@@ -197,7 +200,7 @@ Run \`launch siblings <any film dir>\` first to see what recent films already us
       signatureVisual: '',
       ending: '',
     },
-    acts: [{ id: 'film', from: '1:1', to: `${endBar}:1`, label: 'Film', energy: 0.5 }],
+    acts: [{ id: 'film', from: '1:1', to: `${endBar}:1`, label: 'Film', energy: 0.5, timeMode: '', timeCue: '' }],
     score: { style, sections: [], chords: [], bassline: [], melody: [] },
     events: [{ id: 'open', at: '1:1', visual: { kind: 'placeholder' } }],
   };
@@ -247,6 +250,7 @@ Run \`launch siblings <any film dir>\` first to see what recent films already us
   <script src="assets/cues.js"></script>
   <script src="assets/telemetry.js"></script>
   <script src="assets/cue-runtime.js"></script>
+  <script src="assets/motion.js"></script>
   <script src="assets/ui-stage.js"></script>
   <script src="assets/kinetic-type.js"></script>
   <script src="assets/soul-canvas.js"></script>
@@ -357,27 +361,25 @@ function cmdLint(args: string[]) {
   // Reading time for declared copy (`visual.text`): warn, never fail — the fix is fewer words.
   // Floor from references/type.md: max(0.83 s, 0.33 s/word, 1 s per 20 chars).
   const { resolved } = compileProjectCues(dir);
-  const texts = resolved.events.filter((e: any) => typeof e.visual?.text === 'string' && e.visual.text.trim());
-  texts.forEach((e: any, i: number) => {
-    const line = e.visual.text.trim();
+  for (const { event, line, hold } of copyHolds(resolved)) {
     const words = line.split(/\s+/).length;
     const floor = Math.max(0.83, words * 0.33, line.length / 20);
-    const nextT = i + 1 < texts.length ? texts[i + 1].t : resolved.durationSec;
-    // A line holds until the next line (or `visual.holdBeats`); `durBeats` is usually its entrance
-    const hold = typeof e.visual.holdBeats === 'number' ? (e.visual.holdBeats * 60) / resolved.bpm : nextT - e.t;
     if (hold + 1e-6 < floor) {
-      console.warn(`LINT WARN reading "${e.id}": "${line}" holds ${hold.toFixed(2)}s, needs ${floor.toFixed(2)}s — cut words or give it more beats`);
+      console.warn(`LINT WARN reading "${event.id}": "${line}" holds ${hold.toFixed(2)}s, needs ${floor.toFixed(2)}s — cut words or give it more beats`);
     }
-  });
+  }
 
   // Treatment: every creative choice is declared, and agrees with what the cue sheet actually does.
   const rawSheet = JSON.parse(readFileSync(join(dir, 'cues.json'), 'utf8'));
+  // Schema 3 films must declare shine, texture and how each act treats time; older films only get a warning
+  const declaresRealism = (rawSheet.schema ?? 1) >= 3;
   const tr = rawSheet.treatment;
   if (!tr) {
     if ((rawSheet.schema ?? 1) >= 2) { console.error('LINT FAIL treatment: this film was scaffolded with a treatment block and it is gone — restore it'); fails++; }
     else console.warn('LINT WARN treatment: cues.json has no `treatment` block (films made before Dec 2026) — new films must declare one');
   } else {
     const required = ['product', 'audience', 'structure', 'hook', 'payoff', 'ground', 'type', 'layout', 'palette', 'key', 'musicSource', 'voice', 'signatureSound', 'signatureVisual', 'ending'];
+    if (declaresRealism) required.push('shine', 'texture');
     for (const k of required) {
       if (typeof tr[k] !== 'string' || !tr[k].trim() || /^(todo|tbd|\?)$/i.test(tr[k].trim())) {
         console.error(`LINT FAIL treatment.${k} is empty — decide it for this product (treatment.md)`);
@@ -401,6 +403,32 @@ function cmdLint(args: string[]) {
     const ARCH = ['arc', 'cold-open', 'countdown', 'one-take', 'before-after', 'loop', 'call-response', 'real-time'];
     const st = String(tr.structure ?? '').trim().toLowerCase().split(/[\s:,(—]/)[0];
     if (tr.structure && !ARCH.includes(st)) { console.error(`LINT FAIL treatment.structure must start with one of ${ARCH.join(', ')} (got "${tr.structure}")`); fails++; }
+  }
+
+  // Time: each act says how it treats time, and anything but real time names what tells the viewer.
+  const timeIssue = (msg: string) => {
+    if (declaresRealism) { console.error(`LINT FAIL ${msg}`); fails++; }
+    else console.warn(`LINT WARN ${msg}`);
+  };
+  for (const a of resolved.acts) {
+    if (!a.timeMode) {
+      if (declaresRealism) timeIssue(`act "${a.id}" has no timeMode — set ${TIME_MODES.join(', ')} (motion.md, "Tell the viewer how time runs")`);
+    } else if (!TIME_MODES.includes(a.timeMode)) {
+      timeIssue(`act "${a.id}" timeMode "${a.timeMode}" must be ${TIME_MODES.join(', ')}`);
+    } else if (a.timeMode !== 'real' && !a.timeCue?.trim()) {
+      timeIssue(`act "${a.id}" runs ${a.timeMode} with no timeCue — name what the viewer sees that says so (a "3x" label, a clock that jumps, a progress bar that runs)`);
+    }
+  }
+  if (!declaresRealism) {
+    const missing = [
+      ...['shine', 'texture'].filter((k) => !tr?.[k]).map((k) => `treatment.${k}`),
+      ...(resolved.acts.some((a) => !a.timeMode) ? ['acts[].timeMode'] : []),
+    ];
+    if (missing.length) console.warn(`LINT WARN undeclared: ${missing.join(', ')} — new films must declare these (treatment.md, motion.md)`);
+  }
+
+  for (const b of bloomOverLimits(dir)) {
+    console.warn(`LINT WARN bloom ${b.file}:${b.line}: ${b.issues.join(', ')} — this much haze reads as plastic (baku-3d.md)`);
   }
 
   if (resolved.acts.length > 1 && resolved.acts.every((a: any) => a.energySource === 'shaped')) {
@@ -443,7 +471,12 @@ function cmdLint(args: string[]) {
     if (!e.voiceStale && !(e.words ?? []).length) {
       console.warn(`LINT WARN voice "${e.id}" has no word timings (no alignment came back) — captions for it will be empty`);
     }
+    const opener = announcerOpener(e.audio.voice);
+    if (opener) console.warn(`LINT WARN voice announcer "${e.id}" opens with "${opener}": "${e.audio.voice}" — let someone with a stake speak instead (sound.md, "What a line says")`);
   });
+  for (const v of voiceEchoes(resolved)) {
+    console.warn(`LINT WARN voice echo "${v.id}": "${v.line}" is already on screen (${v.shownBy.join(', ')}) — say what the picture can't, or go text-only (sound.md, "What a line says")`);
+  }
 
   const hc = run('bunx', ['--bun', 'hyperframes', 'check'], dir);
   if (hc.status !== 0) fails++;

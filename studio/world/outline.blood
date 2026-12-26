@@ -1,0 +1,288 @@
+/// Flat outlines in metres, y up: what gets cut out of sheet, moulded or extruded. The first loop
+/// is the edge; loops inside it are holes.
+namespace world
+
+pub struct Outline { pub loops: Vec<Vec<(f64, f64)>> }
+
+/// Points on a quarter turn of radius `r`, enough that the flats don't show in a close-up.
+priv fn quarter(r: f64) -> u64 { std.num.clamp((std.f64.sqrt(r / 0.00002)).to_u64(), 6, 28) }
+
+/// A rounded rectangle about the origin. `smooth` corners start turning earlier than a circle does,
+/// like the corners of a phone.
+pub fn plate(w: f64, h: f64, r: f64 = 0.0, smooth: bool = false) -> Outline {
+    let pts: Vec<(f64, f64)> = []
+    let hw = w * 0.5
+    let hh = h * 0.5
+    let k = std.f64.min(if smooth { r * 1.28 } else { r }, std.f64.min(hw, hh))
+    if k <= 0.0 { return Outline { loops: [[(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)]] } }
+    let n = quarter(k)
+    let power = if smooth { 2.0 / 2.8 } else { 1.0 }
+    let corners: Vec<(f64, f64, f64)> = [(hw - k, hh - k, 0.0), (k - hw, hh - k, 1.0), (k - hw, k - hh, 2.0), (hw - k, k - hh, 3.0)]
+    for c in corners {
+        for i in 0..=n {
+            let a = (i.to_f64() / n.to_f64()) * std.f64.PI * 0.5
+            // On a superellipse, evenly spaced angles bunch up at the ends; that is where it needs them.
+            let x = std.f64.pow(std.f64.max(std.f64.cos(a), 0.0), power) * k
+            let y = std.f64.pow(std.f64.max(std.f64.sin(a), 0.0), power) * k
+            let p = if c.2 == 0.0 { (x, y) } else if c.2 == 1.0 { (-y, x) } else if c.2 == 2.0 { (-x, -y) } else { (y, -x) }
+            pts.push((c.0 + p.0, c.1 + p.1))
+        }
+    }
+    Outline { loops: [tidy(pts)] }
+}
+
+pub fn disc(r: f64) -> Outline {
+    let n = quarter(r) * 4
+    let pts: Vec<(f64, f64)> = []
+    for i in 0..n {
+        let a = i.to_f64() / n.to_f64() * std.f64.TAU
+        pts.push((std.f64.cos(a) * r, std.f64.sin(a) * r))
+    }
+    Outline { loops: [move pts] }
+}
+
+/// Any polygon, its corners rounded to `round` where there is room.
+pub fn polygon(points: [(f64, f64)], round: f64 = 0.0) -> Outline { Outline { loops: [fillet(points, round, true)] } }
+
+/// Drops points that sit on top of each other.
+priv fn tidy(pts: [(f64, f64)]) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    for p in pts {
+        if out.len() > 0 && near(out[out.len() - 1], p) { continue }
+        out.push(p)
+    }
+    while out.len() > 3 && near(out[0], out[out.len() - 1]) { out.truncate(out.len() - 1) }
+    out
+}
+priv fn near(a: (f64, f64), b: (f64, f64)) -> bool { std.f64.hypot(a.0 - b.0, a.1 - b.1) < 1e-7 }
+
+/// Rounds the corners of a line or a loop.
+fn fillet(points: [(f64, f64)], r: f64, closed: bool) -> Vec<(f64, f64)> {
+    let n = points.len()
+    if r <= 0.0 || n < 3 { return points.to_vec() }
+    let out: Vec<(f64, f64)> = []
+    for i in 0..n {
+        let b = points[i]
+        if !closed && (i == 0 || i + 1 == n) { out.push(b); continue }
+        let a = points[(i + n - 1) % n]
+        let c = points[(i + 1) % n]
+        let la = std.f64.hypot(a.0 - b.0, a.1 - b.1)
+        let lc = std.f64.hypot(c.0 - b.0, c.1 - b.1)
+        if la < 1e-9 || lc < 1e-9 { continue }
+        let ua = ((a.0 - b.0) / la, (a.1 - b.1) / la)
+        let uc = ((c.0 - b.0) / lc, (c.1 - b.1) / lc)
+        let dot = std.f64.clamp(ua.0 * uc.0 + ua.1 * uc.1, -1.0, 1.0)
+        let half = std.f64.acos(dot) * 0.5
+        if half > 1.5 { out.push(b); continue }
+        let cut = std.f64.min(r / std.f64.tan(half), 0.49 * std.f64.min(la, lc))
+        let rr = cut * std.f64.tan(half)
+        let mid = ((ua.0 + uc.0) * 0.5, (ua.1 + uc.1) * 0.5)
+        let ml = std.f64.hypot(mid.0, mid.1)
+        let reach = rr / std.f64.sin(half)
+        let o = (b.0 + mid.0 / ml * reach, b.1 + mid.1 / ml * reach)
+        let p = (b.0 + ua.0 * cut, b.1 + ua.1 * cut)
+        let q = (b.0 + uc.0 * cut, b.1 + uc.1 * cut)
+        let a0 = std.f64.atan2(p.1 - o.1, p.0 - o.0)
+        let sweep = std.f64.atan2(q.1 - o.1, q.0 - o.0) - a0
+        let turn = if sweep > std.f64.PI { sweep - std.f64.TAU } else if sweep < -std.f64.PI { sweep + std.f64.TAU } else { sweep }
+        let steps = std.num.max((quarter(rr).to_f64() * std.f64.abs(turn) / (std.f64.PI * 0.5)).to_u64(), 3)
+        for k in 0..=steps {
+            let t = a0 + turn * k.to_f64() / steps.to_f64()
+            out.push((o.0 + std.f64.cos(t) * rr, o.1 + std.f64.sin(t) * rr))
+        }
+    }
+    if closed { tidy(out) } else { out }
+}
+
+pub fn Outline.shift(o: Outline, dx: f64, dy: f64) -> Outline { o.each { p => (p.0 + dx, p.1 + dy) } }
+pub fn Outline.scale(o: Outline, by: f64) -> Outline { o.each { p => (p.0 * by, p.1 * by) } }
+
+/// Moves every point.
+pub fn Outline.each(o: Outline, f: ((f64, f64)) -> (f64, f64)) -> Outline {
+    let loops: Vec<Vec<(f64, f64)>> = []
+    for l in o.loops {
+        let out = Vec.with_capacity<(f64, f64)>(l.len())
+        for p in l { out.push(f(p)) }
+        loops.push(move out)
+    }
+    Outline { loops: move loops }
+}
+
+/// Cuts `hole` out of the sheet. It must lie inside.
+pub fn Outline.cut(move o: Outline, move hole: Outline) -> Outline {
+    for l in move hole.loops { o.loops.push(move l) }
+    o
+}
+
+/// Left, bottom, right, top.
+pub fn Outline.bounds(o: Outline) -> (f64, f64, f64, f64) {
+    let b = (1e9, 1e9, -1e9, -1e9)
+    for l in o.loops { for p in l { b = (std.f64.min(b.0, p.0), std.f64.min(b.1, p.1), std.f64.max(b.2, p.0), std.f64.max(b.3, p.1)) } }
+    b
+}
+
+/// Moves the middle of the outline to the origin: do this to letters before turning them.
+pub fn Outline.centered(o: Outline) -> Outline {
+    let b = o.bounds()
+    o.shift(-(b.0 + b.2) * 0.5, -(b.1 + b.3) * 0.5)
+}
+
+/// The same outline at a height in metres, centred: a logo drawn in any units.
+pub fn Outline.tall(o: Outline, height: f64) -> Outline {
+    let b = o.bounds()
+    o.centered().scale(height / std.f64.max(b.3 - b.1, 1e-9))
+}
+
+fn area(l: [(f64, f64)]) -> f64 {
+    let s = 0.0
+    for i in 0..l.len() {
+        let a = l[i]
+        let b = l[(i + 1) % l.len()]
+        s += a.0 * b.1 - b.0 * a.1
+    }
+    s * 0.5
+}
+
+priv fn inside(l: [(f64, f64)], p: (f64, f64)) -> bool {
+    let odd = false
+    for i in 0..l.len() {
+        let a = l[i]
+        let b = l[(i + 1) % l.len()]
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 { odd = !odd }
+    }
+    odd
+}
+
+/// Turns edges counter-clockwise and holes clockwise, whatever order they came in. Returns, for each
+/// loop, the edge it belongs to (itself, unless it's a hole).
+fn sort_loops(mut o: Outline) -> Vec<u64> {
+    let owner: Vec<u64> = []
+    for i in 0..o.loops.len() {
+        let depth: u64 = 0
+        let best = i
+        let size = 1e300
+        for k in 0..o.loops.len() {
+            if k == i || !inside(o.loops[k], o.loops[i][0]) { continue }
+            depth += 1
+            let a = std.f64.abs(area(o.loops[k]))
+            if a < size { size = a; best = k }
+        }
+        let hole = depth % 2 == 1
+        owner.push(if hole { best } else { i })
+    }
+    for i in 0..o.loops.len() {
+        let positive = area(o.loops[i]) > 0.0
+        if positive != (owner[i] == i) { o.loops[i].reverse() }
+    }
+    owner
+}
+
+/// Fills flat loops with triangles by clipping ears. `points` are the loops end to end, `ends` where
+/// each one stops; edges run counter-clockwise, holes clockwise.
+fn fill_loops(points: [(f64, f64)], ends: [u64], owner: [u64]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for e in 0..ends.len() {
+        if owner[e] != e { continue }
+        let ring: Vec<u64> = []
+        let from = if e == 0 { 0 } else { ends[e - 1] }
+        for i in from..ends[e] { ring.push(i) }
+        // Rightmost hole first, so each bridge only has to miss what is already joined.
+        let holes: Vec<(f64, u64)> = []
+        for h in 0..ends.len() {
+            if h == e || owner[h] != e { continue }
+            let start = if h == 0 { 0 } else { ends[h - 1] }
+            let far = start
+            for i in start..ends[h] { if points[i].0 > points[far].0 { far = i } }
+            holes.push((points[far].0, h))
+        }
+        holes.sort_by { (a: (f64, u64), b: (f64, u64)) -> Ordering => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
+        for h in holes { ring = join_hole(points, ring, if h.1 == 0 { 0 } else { ends[h.1 - 1] }, ends[h.1]) }
+        clip_ears(points, move ring, mut out)
+    }
+    out
+}
+
+priv fn cross(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 { (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) }
+priv fn covers(a: (f64, f64), b: (f64, f64), c: (f64, f64), p: (f64, f64)) -> bool { cross(a, b, p) >= 0.0 && cross(b, c, p) >= 0.0 && cross(c, a, p) >= 0.0 }
+
+/// Joins a hole to the ring around it with a two-way cut, giving one loop (Eberly).
+priv fn join_hole(points: [(f64, f64)], ring: [u64], from: u64, to: u64) -> Vec<u64> {
+    let far = from
+    for i in from..to { if points[i].0 > points[far].0 { far = i } }
+    let m = points[far]
+    // The nearest ring edge straight to the right.
+    let hit = 1e300
+    let at = 0
+    for i in 0..ring.len() {
+        let a = points[ring[i]]
+        let b = points[ring[(i + 1) % ring.len()]]
+        if (a.1 > m.1) == (b.1 > m.1) { continue }
+        let x = a.0 + (m.1 - a.1) / (b.1 - a.1) * (b.0 - a.0)
+        if x >= m.0 && x < hit { hit = x; at = if a.0 > b.0 { i } else { (i + 1) % ring.len() } }
+    }
+    // Any corner poking into that triangle is closer; take the one with the flattest view.
+    let p = points[ring[at]]
+    let q = (hit, m.1)
+    let best = 1e300
+    let pick = at
+    for i in 0..ring.len() {
+        let r = points[ring[i]]
+        if r.0 < m.0 || (r.0 == p.0 && r.1 == p.1) { continue }
+        let within = if p.1 < m.1 { covers(m, p, q, r) } else { covers(m, q, p, r) }
+        if !within { continue }
+        let slope = std.f64.abs(r.1 - m.1) / std.f64.max(r.0 - m.0, 1e-12)
+        if slope < best { best = slope; pick = i }
+    }
+    let out = Vec.with_capacity<u64>(ring.len() + to - from + 2)
+    for i in 0..=pick { out.push(ring[i]) }
+    for i in 0..=(to - from) { out.push(from + (far - from + i) % (to - from)) }
+    for i in pick..ring.len() { out.push(ring[i]) }
+    out
+}
+
+priv fn clip_ears(points: [(f64, f64)], move ring: Vec<u64>, mut out: Vec<u32>) {
+    let n = ring.len()
+    if n < 3 { return }
+    let prev: Vec<u64> = []
+    let next: Vec<u64> = []
+    for i in 0..n { prev.push((i + n - 1) % n); next.push((i + 1) % n) }
+    let left = n
+    let i = 0
+    let misses = 0
+    while left > 3 {
+        let a = prev[i]
+        let c = next[i]
+        let pa = points[ring[a]]
+        let pb = points[ring[i]]
+        let pc = points[ring[c]]
+        let turn = cross(pa, pb, pc)
+        // After a full lap with no clean ear, take any that isn't inside out: rounding has made a sliver.
+        let ear = turn > 0.0 || (misses > left && turn >= -1e-14) || misses > 2 * left
+        if ear && misses <= left && turn > 0.0 {
+            let k = next[c]
+            while k != a {
+                let p = points[ring[k]]
+                let same = (p.0 == pa.0 && p.1 == pa.1) || (p.0 == pb.0 && p.1 == pb.1) || (p.0 == pc.0 && p.1 == pc.1)
+                // Only inward corners can block an ear.
+                if !same && cross(points[ring[prev[k]]], p, points[ring[next[k]]]) <= 0.0 && covers(pa, pb, pc, p) { ear = false; break }
+                k = next[k]
+            }
+        }
+        if ear {
+            out.push(ring[a].to_u32())
+            out.push(ring[i].to_u32())
+            out.push(ring[c].to_u32())
+            next[a] = c
+            prev[c] = a
+            left -= 1
+            misses = 0
+            i = next[c]
+        } else {
+            misses += 1
+            i = c
+        }
+    }
+    out.push(ring[prev[i]].to_u32())
+    out.push(ring[i].to_u32())
+    out.push(ring[next[i]].to_u32())
+}

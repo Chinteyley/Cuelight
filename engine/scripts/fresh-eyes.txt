@@ -29,9 +29,16 @@ STEP 5. The film's copy lines, in order:
 Read them with {rival} in place of the product's name.
 Generic: which lines are slogans that would sell {rival} just as well (category hype, "faster AI"), and the weakest one. A line that states this product's own mechanism or result is not generic.
 
+STEP 6. Look at {take_dir}/strip.png once more. The film's voice lines, in order ("none" for a text-only film):
+{voice_lines}
+Time: how much time passed in the film, and how do you know? Name what you saw that told you (a clock, a "3x" label, daylight), or "can't tell".
+Light: does anything look plastic or over-lit? "no", or what and when.
+Voice: did the voice tell you something you couldn't see? Quote the line that did, or "no", or "text-only".
+Texture: does any surface look computer-perfect, or dirtied on purpose? "no", or which surface, which of the two, and when.
+
 Verdict: "pass" only if you named the category, benefit and promise from the opening, read the proof off the product's own screen on the covered peak frame with its scope, the other side of any comparison is on that frame, the frame would not be just as true of a plain script or a rival, you can say in one sentence how that frame pays off the promise, and the film is no deck; otherwise "fail" and what you could not read.
 
-Reply with exactly these lines, one per line, each starting with its name and a colon: Category, Benefit, Promise, Payoff, Proof, Surface, Slides, Deck, Framing, Changes, Re-show, Generic, Verdict.
+Reply with exactly these lines, one per line, each starting with its name and a colon: Category, Benefit, Promise, Payoff, Proof, Surface, Slides, Deck, Framing, Changes, Re-show, Generic, Time, Light, Voice, Texture, Verdict.
 
 ---
 

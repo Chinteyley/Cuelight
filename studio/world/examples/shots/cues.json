@@ -1,0 +1,24 @@
+{
+  "title": "shots",
+  "slug": "shots",
+  "product": "cuelight",
+  "width": 1080,
+  "height": 1350,
+  "fps": 30,
+  "sampleRate": 48000,
+  "bpm": 120,
+  "beatsPerBar": 4,
+  "durationSec": 16,
+  "seed": 7,
+  "acts": [{ "id": "film", "from": "0s", "to": "16s", "label": "Seven shots to copy from", "energy": 0.5 }],
+  "score": { "sections": [], "chords": [], "bassline": [], "melody": [] },
+  "events": [
+    { "id": "desk", "at": "0s" },
+    { "id": "phone", "at": "2s", "visual": { "text": "Paid in one tap" } },
+    { "id": "word", "at": "4s", "visual": { "text": "studio" } },
+    { "id": "coins", "at": "6s" },
+    { "id": "box", "at": "8s", "visual": { "text": "northwind" } },
+    { "id": "glass", "at": "10s" },
+    { "id": "inside", "at": "12s", "visual": { "text": "Good morning", "after": "Good evening" } }
+  ]
+}

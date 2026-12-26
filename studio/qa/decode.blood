@@ -1,0 +1,149 @@
+/// The processes QA starts: ffprobe for the file's facts, ffmpeg for its pictures and sound.
+namespace studio.qa.report
+
+/// Why QA itself could not run.
+pub struct Problem { pub message: str }
+
+impl std.Show for Problem { fn show(p: Self, mut out: str) { out.push(p.message) } }
+
+priv fn command(program: str, args: Vec<str>) -> std.sys.Command {
+    let c = std.sys.command(program)
+    for a in args { std.sys.arg(mut c, a) }
+    c
+}
+
+/// What a program printed.
+priv fn output(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Problem } {
+    match try std.sys.run_bytes(command(program, args), 1 << 30) {
+        .Ok(out) => {
+            if out.status == .Code(0) { return utf8(out.stdout, program)? }
+            fail Problem { message: "$program failed: ${(out.stderr.to_str() ?? "").trim()}" }
+        }
+        .Err(e) => fail Problem { message: "could not run $program: $e" },
+    }
+}
+
+priv fn utf8(bytes: [u8], name: str) -> str fails { Problem } {
+    match try bytes.to_str() { .Ok(s) => s, .Err(_) => fail Problem { message: "$name is not text" } }
+}
+
+priv fn started(args: Vec<str>) -> std.sys.IoChild needs { std.sys.Process } fails { Problem } {
+    match try std.sys.spawn_io(command("ffmpeg", args), std.sys.SpawnOptions { stdin: .Null, ..std.sys.SpawnOptions.piped() }) {
+        .Ok(c) => c,
+        .Err(e) => fail Problem { message: "could not start ffmpeg: $e" },
+    }
+}
+
+/// Reads until the pipe is empty for now; false at its end.
+priv fn more(mut c: std.sys.IoChild, mut into: std.bytes.Bytes) -> bool fails { Problem } {
+    match try c.read_stdout_some(mut into) {
+        .Ok(n) => n > 0,
+        .Err(e) => fail Problem { message: "could not read from ffmpeg: $e" },
+    }
+}
+
+/// Ends a finished ffmpeg: what it complained about, or `""`.
+priv fn ended(move c: std.sys.IoChild) -> str needs { std.sys.Process } fails { Problem } {
+    match try (move c).close() {
+        .Ok(out) => {
+            let said = out.stderr.trim()
+            if said != "" { return said }
+            match out.status { .Code { code } => if code == 0 { "" } else { "ffmpeg exited $code" }, s => "ffmpeg ended by $s" }
+        }
+        .Err(e) => fail Problem { message: "could not finish ffmpeg: $e" },
+    }
+}
+
+/// Decodes a sound file to interleaved samples.
+priv fn sound(path: str, rate: u64, channels: u64) -> Vec<f32> needs { std.sys.Process } fails { Problem } {
+    let c = started(["-v", "error", "-i", path.clone(), "-vn", "-ac", "$channels", "-ar", "$rate", "-f", "f32le", "-"])?
+    let out: Vec<f32> = []
+    let said = finished(try samples(mut c, mut out), move c)?
+    if out.len() == 0 { fail Problem { message: "no sound in $path: $said" } }
+    out
+}
+
+priv fn samples(mut c: std.sys.IoChild, mut out: Vec<f32>) fails { Problem } {
+    let bytes = std.bytes.Bytes.new()
+    while more(mut c, mut bytes)? {
+        let whole = bytes.len() / 4 * 4
+        studio.qa.push_pcm(mut out, bytes.view_of()[0..whole])
+        keep_from(mut bytes, whole)
+    }
+}
+
+/// Ends ffmpeg after its output was read, or stops it when reading failed.
+priv fn finished(read: Result<(), Problem>, move c: std.sys.IoChild) -> str needs { std.sys.Process } fails { Problem } {
+    match read {
+        .Ok(_) => ended(move c)?,
+        .Err(e) => { (move c).abort(); fail Problem { message: e.message.clone() } }
+    }
+}
+
+/// Drops the first `n` bytes.
+priv fn keep_from(mut b: std.bytes.Bytes, n: u64) {
+    let rest = b.view_of()[n..b.len()].to_vec()
+    b.clear()
+    b.push_bytes(rest)
+}
+
+priv struct Mix { samples: Vec<f32>, loudness: Option<studio.qa.Loudness>, errors: str }
+
+/// The film's own soundtrack in stereo, with ffmpeg's EBU R128 reading of it from the same pass.
+priv fn soundtrack(path: str, rate: u64) -> Mix needs { std.sys.Process } fails { Problem } {
+    let c = started(["-hide_banner", "-nostats", "-loglevel", "level+info", "-i", path.clone(), "-vn", "-af", "ebur128=peak=true:framelog=quiet",
+        "-ac", "2", "-ar", "$rate", "-f", "f32le", "-"])?
+    let out: Vec<f32> = []
+    let said = finished(try samples(mut c, mut out), move c)?
+    let errors: Vec<str> = []
+    for l in said.lines() { if l.contains("[error]") || l.contains("[fatal]") { errors.push(l.trim().clone()) } }
+    Mix { samples: move out, loudness: studio.qa.Loudness.parse(said), errors: std.text.join(errors, "\n") }
+}
+
+/// Frames `want` of a video, in order, `w` pixels wide.
+priv fn stills(path: str, want: Vec<u64>, w: u64, h: u64) -> Vec<image.Image> needs { std.sys.Process } fails { Problem } {
+    let pick = std.text.join([("eq(n\\,$f)") for f in want], "+")
+    let c = started(["-v", "error", "-i", path.clone(), "-an", "-vf", "select='$pick',scale=$w:$h", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])?
+    let bytes = std.bytes.Bytes.new()
+    let said = finished(try all(mut c, mut bytes), move c)?
+    let size = w * h * 4
+    if bytes.len() != size * want.len() { fail Problem { message: "could not read stills of $path: $said" } }
+    [image.Image { w: w.to_u32(), h: h.to_u32(), pixels: bytes.view_of()[i * size..(i + 1) * size].to_vec() } for i in 0..want.len()]
+}
+
+/// Frames `want` at 96 by 120, as RGB bytes.
+priv fn small_frames(path: str, want: Vec<u64>) -> Vec<Vec<u8>> needs { std.sys.Process } fails { Problem } {
+    let pick = std.text.join([("eq(n\\,$f)") for f in want], "+")
+    let c = started(["-v", "error", "-i", path.clone(), "-an", "-vf", "select='$pick',scale=${studio.qa.LOOK_W}:${studio.qa.LOOK_H}", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])?
+    let bytes = std.bytes.Bytes.new()
+    let _ = finished(try all(mut c, mut bytes), move c)?
+    let size = studio.qa.LOOK_W * studio.qa.LOOK_H * 3
+    [bytes.view_of()[i * size..(i + 1) * size].to_vec() for i in 0..bytes.len() / size]
+}
+
+priv fn all(mut c: std.sys.IoChild, mut into: std.bytes.Bytes) fails { Problem } { while more(mut c, mut into)? {} }
+
+priv struct Decoded { picture: studio.qa.Picture, errors: str }
+
+/// The single decode of the film. The same ffmpeg writes the low-bitrate copy to `feed`.
+priv fn pictures(mp4: str, move p: studio.qa.Picture, pts: Vec<f64>, feed: str, feed_w: u64, feed_h: u64, kbps: u64) -> Decoded needs { std.sys.Process } fails { Problem } {
+    let args: Vec<str> = ["-y", "-v", "error", "-i", mp4.clone(), "-filter_complex", p.layout.graph("scale=$feed_w:$feed_h[feed]"),
+        "-map", "[packed]", "-f", "rawvideo", "-pix_fmt", "gray", "-fps_mode", "passthrough", "-",
+        "-map", "[feed]", "-an", "-c:v", "libx264", "-preset", "veryfast", "-b:v", "${kbps}k", "-maxrate", "${kbps}k", "-bufsize", "${kbps * 2}k", feed.clone()]
+    let c = started(args)?
+    let read = try frames(mut c, mut p, pts)
+    Decoded { errors: finished(read, move c)?, picture: move p }
+}
+
+priv fn frames(mut c: std.sys.IoChild, mut p: studio.qa.Picture, pts: Vec<f64>) fails { Problem } {
+    let size = p.layout.size()
+    let bytes = std.bytes.Bytes.with_capacity(size + 1048576)
+    while more(mut c, mut bytes)? {
+        while bytes.len() >= size {
+            let at = if p.seen < pts.len() { pts[p.seen] - pts[0] } else { p.seen.to_f64() / p.fps }
+            match try p.see(bytes.view_of()[0..size], at) { .Ok(_) => {}, .Err(e) => fail Problem { message: "could not scale a frame: $e" } }
+            keep_from(mut bytes, size)
+        }
+    }
+    p.finish()
+}

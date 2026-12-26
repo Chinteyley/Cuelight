@@ -1,0 +1,85 @@
+/// Telling the viewer where to look.
+///
+/// ```blood
+/// spotlight(mut c, stage, total, t)                                // everything else steps back
+/// callout(mut c, total, "Paid in 4 seconds", t - 0.4, side: .Above)
+/// ```
+namespace kit
+
+@derive(Copy, Eq)
+pub enum Side { Above, Below, Left, Right }
+
+@derive(Copy)
+pub struct Spotlight {
+    pub radius: f64 = 24.0
+    /// Air between the target and the edge of the light.
+    pub air: f64 = 14.0
+    pub dim: f64 = 0.55
+    /// Seconds since it was told to go.
+    pub out: f64 = -1.0
+}
+
+/// Dims `area` except for `on`.
+pub fn spotlight(mut c: draw.Canvas, area: draw.Rect, on: draw.Rect, t: f64, how: Spotlight = Spotlight {}) {
+    let p = ease(t / 0.4) * (1.0 - ease(how.out / 0.3))
+    if p <= 0.0 { return }
+    let gap = how.air + 70.0 * (1.0 - ease(t / 0.5))
+    let hole = on.inset(-gap)
+    c.layer(draw.Layer { opacity: p }) { c =>
+        c.rect(area, ink(hex(0x07080C, how.dim)))
+        c.blend(.Erase)
+        c.smooth_corners()
+        c.round(hole, how.radius + gap, ink(BLACK))
+    }
+}
+
+pub struct Callout {
+    pub side: Side = .Above
+    /// Text size. Keep it at or above `smallest(c.w)`.
+    pub size: f64 = 42.0
+    /// Length of the line.
+    pub reach: f64 = 70.0
+    pub ground: draw.Color = draw.Color { r: 0.07, g: 0.07, b: 0.08, a: 1.0 }
+    pub text: draw.Color = draw.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    pub out: f64 = -1.0
+}
+
+/// A label on a line that grows out of the edge of `on`. Returns the label's box.
+pub fn callout(mut c: draw.Canvas, on: draw.Rect, text: str, t: f64, how: Callout = Callout {}) -> draw.Rect needs { draw.Stage } {
+    let face = font("system", how.size, weight: 600.0)
+    let w = draw.Stage.layout(text, face, 0.0, .Left).width() + how.size * 1.3
+    let h = how.size * 1.85
+    let dx: f64 = match how.side { .Left => -1.0, .Right => 1.0, _ => 0.0 }
+    let dy: f64 = match how.side { .Above => -1.0, .Below => 1.0, _ => 0.0 }
+    let x = on.cx() + dx * on.w * 0.5
+    let y = on.cy() + dy * on.h * 0.5
+    let far = how.reach
+    let lx = x + dx * (far + w * 0.5)
+    let ly = y + dy * (far + h * 0.5)
+    // Kept on the film: the label slides along, the line stays on its target.
+    let half = w * 0.5 + c.w * 0.04
+    if dx == 0.0 { lx = std.f64.max(half, std.f64.min(c.w - half, lx)) }
+    let box = around(lx, ly, w, h)
+    let gone = 1.0 - ease(how.out / 0.22)
+    if t <= 0.0 || gone <= 0.0 { return box }
+    c.save()
+    c.fade(gone)
+    let run = ease(t / 0.26)
+    let thick = std.f64.max(3.0, how.size * 0.075)
+    // A pale edge keeps the line visible on a dark picture.
+    c.line(x, y, x + dx * far * run, y + dy * far * run, thick * 1.9, ink(how.text.fade(0.85)))
+    c.circle(x, y, thick * 2.6 * spring(t, 60.0), ink(how.text.fade(0.85)))
+    c.line(x, y, x + dx * far * run, y + dy * far * run, thick, ink(how.ground))
+    c.circle(x, y, thick * 2.1 * spring(t, 60.0), ink(how.ground))
+    c.circle(x, y, thick * 0.95 * spring(t, 60.0), ink(how.text))
+    let k = spring(t - 0.16, 90.0, bounce: 0.08)
+    if t > 0.16 {
+        c.fade((t - 0.16) / 0.1)
+        c.zoom(lerp(0.86, 1.0, k), x + dx * far, y + dy * far)
+        lift(mut c, box, h * 0.5, 14.0, 0.8)
+        c.round(box, h * 0.5, ink(how.ground))
+        let _ = c.text(text, box.cx(), box.cy() + how.size * 0.352, face, ink(how.text), .Center)
+    }
+    c.restore()
+    box
+}

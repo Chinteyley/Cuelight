@@ -1,0 +1,213 @@
+/// Written inside the 3D package's namespace so its parts go by their bare names. Each shot is one
+/// function from seconds to a [[Scene]]; `shots` picks one and draws its picture.
+namespace world
+
+pub struct Shots {
+    cue: cues.Cue
+    desk: cues.Event, phone: cues.Event, word: cues.Event, coins: cues.Event, box: cues.Event, glass: cues.Event, inside: cues.Event
+    phone_text: str, word_text: str, box_text: str, day_text: str, night_text: str
+    /// Worked out once: how the coins land.
+    pile: Fall
+}
+
+pub fn shots_setup(move f: film.Film) -> Shots fails { cues.Error } {
+    Shots {
+        desk: f.cue.event("desk")?, phone: f.cue.event("phone")?, word: f.cue.event("word")?, coins: f.cue.event("coins")?, box: f.cue.event("box")?, glass: f.cue.event("glass")?, inside: f.cue.event("inside")?
+        phone_text: f.words("phone")?, word_text: f.words("word")?, box_text: f.words("box")?, day_text: f.words("inside")?, night_text: f.words("inside", "after")?
+        pile: dropped_coins(), cue: f.cue
+    }
+}
+
+const RED: draw.Color = draw.Color { r: 0.898, g: 0.282, b: 0.176, a: 1.0 }
+const INK: draw.Color = draw.Color { r: 0.11, g: 0.106, b: 0.098, a: 1.0 }
+const COINS: u64 = 9
+
+pub fn shots(s: Shots, at_: cues.Time, mut c: draw.Canvas) needs { draw.Stage, World } {
+    // `shot` calls the scene at the frame's start and again at shutter close, so time comes from `t`.
+    if !s.cue.reached(at_, s.phone) { full(mut c, shot("desk", at_, c.w, c.h) { t => desk_shot(s.cue.since(t, s.desk)) }) }
+    else if !s.cue.reached(at_, s.word) { labelled_phone(s, at_, mut c) }
+    else if !s.cue.reached(at_, s.coins) { full(mut c, shot("word", at_, c.w, c.h) { t => word_shot(s.word_text, s.cue.since(t, s.word)) }) }
+    else if !s.cue.reached(at_, s.box) { full(mut c, shot("coins", at_, c.w, c.h) { t => coin_shot(s.pile, s.cue.since(t, s.coins)) }) }
+    else if !s.cue.reached(at_, s.glass) { full(mut c, shot("box", at_, c.w, c.h) { t => box_shot(s.box_text, s.cue.since(t, s.box)) }) }
+    else if !s.cue.reached(at_, s.inside) { full(mut c, shot("glass", at_, c.w, c.h) { t => glass_shot(s.cue.since(t, s.glass)) }) }
+    else { through_the_screen(s, at_, mut c) }
+}
+
+fn full(mut c: draw.Canvas, p: draw.Image) needs { draw.Stage } { c.image(p, draw.rect(0.0, 0.0, c.w, c.h)) }
+
+/// 0 to 1 over `long` seconds, starting and stopping gently.
+fn ease(t: f64, long: f64) -> f64 { std.f64.smoothstep(0.0, long, t) }
+
+// --- 1: a laptop opens on a desk ------------------------------------------------------------
+
+fn desk_shot(t: f64) -> Scene needs { World, draw.Stage } {
+    let s = Scene.new(Camera { at: (0.16 - 0.04 * t, 0.40, 1.02), to: (0.0, 0.115, -0.05), lens: 58.0, fstop: 4.0 })
+    s.studio_lights((0.0, 0.08, 0.0), 0.5)
+    s.desk()
+    s.laptop(Laptop { screen: .Some(dashboard()), lid: 25.0 + 85.0 * ease(t, 1.4) }, at(0.0, 0.0, -0.05).yaw(-14.0))
+    s
+}
+
+fn dashboard() -> draw.Image needs { World, draw.Stage } {
+    screen("dashboard", 1512.0, 982.0) { c =>
+        let body = draw.font("system", 24.0, weight: 500.0)
+        c.fill(draw.ink(draw.hex(0xF6F5F2)))
+        let _ = c.text("Overview", 80.0, 120.0, body.at(60.0), draw.ink(INK))
+        for k in 0..3u64 {
+            let x = 80.0 + k.to_f64() * 460.0
+            c.round(draw.rect(x, 170.0, 432.0, 170.0), 20.0, draw.ink(draw.WHITE))
+            let label = ["Orders today", "New customers", "Refunds"]
+            let value = ["1,284", "96", "0.7%"]
+            let _ = c.text(label[k], x + 32.0, 220.0, body, draw.ink(draw.hex(0x77736A)))
+            let _ = c.text(value[k], x + 32.0, 300.0, body.at(64.0), draw.ink(INK))
+        }
+        c.round(draw.rect(80.0, 368.0, 1352.0, 540.0), 20.0, draw.ink(draw.WHITE))
+        for k in 0..18u64 {
+            let q = k.to_f64()
+            let tall = 160.0 + 130.0 * std.f64.sin(q * 0.7) + q * 9.0
+            c.round(draw.rect(124.0 + q * 71.0, 864.0 - tall, 46.0, tall), 8.0, draw.ink(if k == 14 { RED } else { draw.hex(0xCFC9BC) }))
+        }
+    }
+}
+
+// --- 2: a phone over 2D, with a 2D label that sticks to it ----------------------------------
+
+fn phone_place(t: f64) -> Place { at(0.0, PHONE_H * 0.5 + 0.001, 0.0).yaw(34.0 - 26.0 * ease(t, 1.6)).pitch(-7.0) }
+
+fn phone_shot(t: f64) -> Scene needs { World, draw.Stage } {
+    // No backdrop: the picture is transparent, and the floor only catches the phone's shadow.
+    let s = Scene.new(Camera { at: (0.0, 0.11, 0.62), to: (0.012, 0.070, 0.0), lens: 85.0, fstop: 8.0 })
+    s.studio_lights((0.0, 0.07, 0.0), 0.2)
+    s.shadow_floor()
+    s.phone(Phone { screen: .Some(payment()) }, phone_place(t))
+    s
+}
+
+fn payment() -> draw.Image needs { World, draw.Stage } {
+    screen("payment", 1206.0, 2622.0) { c =>
+        c.scale(3.0)
+        let body = draw.font("system", 17.0, weight: 500.0)
+        c.fill(draw.ink(draw.hex(0xF4F1EA)))
+        let _ = c.text("9:41", 52.0, 36.0, body, draw.ink(INK))
+        let _ = c.text("Total", 201.0, 250.0, body.at(22.0), draw.ink(draw.hex(0x77736A)), .Center)
+        let _ = c.text("$$24.60", 201.0, 330.0, body.at(76.0), draw.ink(INK), .Center)
+        c.round(draw.rect(24.0, 740.0, 354.0, 64.0), 32.0, draw.ink(RED))
+        let _ = c.text("Pay", 201.0, 780.0, body.at(22.0), draw.ink(draw.WHITE), .Center)
+    }
+}
+
+fn labelled_phone(s: Shots, at_: cues.Time, mut c: draw.Canvas) needs { draw.Stage, World } {
+    let t = s.cue.since(at_, s.phone)
+    c.fill(draw.ink(draw.hex(0xF2B632)))
+    full(mut c, shot("phone", at_, c.w, c.h) { q => phone_shot(s.cue.since(q, s.phone)) })
+    // The same camera and place say where the Pay button is on the canvas.
+    let button = Phone {}.on_screen(378.0, 772.0)
+    let p = phone_shot(t).camera.project(phone_place(t).point(button.0, button.1, button.2), c.w, c.h)
+    let show = ease(t - 0.9, 0.35)
+    if show <= 0.0 { return }
+    let x = 1000.0
+    c.group { c =>
+        c.fade(show)
+        c.rect(draw.rect(p.0 + 14.0, p.1 - 2.0, (x - p.0 - 14.0) * show, 4.0), draw.ink(INK))
+        c.circle(p.0 + 8.0, p.1, 9.0, draw.ink(INK))
+        let _ = c.text(s.phone_text, x, p.1 - 28.0, draw.font("system", 46.0, weight: 700.0), draw.ink(INK), .Right)
+    }
+}
+
+// --- 3: a word in solid letters -------------------------------------------------------------
+
+fn word_shot(word: str, t: f64) -> Scene needs { World } {
+    let a = -0.10 + 0.10 * t
+    let s = Scene.new(Camera { at: (0.80 * std.f64.sin(a), 0.11, 0.80 * std.f64.cos(a)), to: (0.0, 0.036, 0.0), lens: 62.0, fstop: 5.6 })
+    s.studio_lights((0.0, 0.03, 0.0), 0.3)
+    s.cyclorama()
+    let flat = letters(word, draw.font("system", 100.0, weight: 800.0, tracking: -0.02)).centered().scale(0.0011)
+    let floor_ = flat.bounds().1
+    s.add(slab(flat.shift(0.0, -floor_), 0.03, 0.0016), plastic(RED), HERE)
+    s
+}
+
+// --- 4: coins land and settle ---------------------------------------------------------------
+
+fn dropped_coins() -> Fall {
+    let bodies: Vec<Body> = []
+    for i in 0..COINS {
+        let k = i.to_f64()
+        bodies.push(Body { solid: .Disc { r: 0.0121, h: 0.0021 }, from: at(0.020 * std.f64.sin(k * 2.1), 0.07 + 0.035 * k, 0.016 * std.f64.cos(k * 1.7)).yaw(k * 40.0).pitch(25.0 + 31.0 * k), spin: (200.0, 0.0, 90.0 * k), bounce: 0.35, density: 8000.0 })
+    }
+    fall(bodies, 2.0)
+}
+
+fn coin_shot(pile: Fall, t: f64) -> Scene needs { World } {
+    let s = Scene.new(Camera { at: (0.02, 0.115, 0.29), to: (0.006, 0.010, 0.0), lens: 54.0, fstop: 8.0 })
+    s.studio_lights((0.0, 0.02, 0.0), 0.14)
+    s.cyclorama()
+    let mark = letters("S", draw.font("Georgia", 100.0, weight: 700.0))
+    for i in 0..COINS { s.coin(Coin { face: .Some(mark.clone()) }, pile.at(i, t)) }
+    s
+}
+
+// --- 5: a parcel opens ----------------------------------------------------------------------
+
+fn box_shot(name: str, t: f64) -> Scene needs { World } {
+    let s = Scene.new(Camera { at: (0.42, 0.52, 0.92), to: (0.0, 0.08, 0.0), lens: 58.0, fstop: 8.0 })
+    s.studio_lights((0.0, 0.1, 0.0), 0.5)
+    s.cyclorama()
+    let mark = letters(name, draw.font("system", 100.0, weight: 700.0)).centered().scale(0.0003)
+    s.box(Box { mark: .Some(mark), open: ease(t - 0.2, 1.5) }, at(0.0, 0.0, 0.0).yaw(-12.0))
+    s
+}
+
+// --- 6: glass, walnut and rubber in the sun -------------------------------------------------
+
+fn glass_shot(t: f64) -> Scene needs { World } {
+    let s = Scene.new(Camera { at: (0.10 + 0.03 * t, 0.17, 0.62), to: (0.0, 0.045, 0.0), lens: 68.0, fstop: 5.6 }, Sky { level: 0.45 })
+    s.cyclorama(draw.hex(0xE9DCC9))
+    s.sun(-48.0, 34.0, Light { level: 1.3, color: draw.hex(0xFFF1DC) })
+    let tumbler = lathe([(0.0, 0.0), (0.030, 0.0), (0.035, 0.092), (0.0325, 0.092), (0.028, 0.007), (0.0, 0.007)], 0.0008)
+    s.add(tumbler, glass(), at(-0.055, 0.0002, 0.0))
+    s.add(ball(0.028), real("walnut_dark"), at(0.030, 0.028, 0.045))
+    s.add(block(0.055, 0.055, 0.055, 0.004), rubber(draw.hex(0x2E6B57)), at(0.075, 0.0275, -0.04).yaw(25.0))
+    s
+}
+
+// --- 7: into the laptop, a moment in 2D, and back out into the evening ----------------------
+
+const IN: f64 = 1.7
+const OUT: f64 = 2.7
+
+fn through_the_screen(s: Shots, at_: cues.Time, mut c: draw.Canvas) needs { draw.Stage, World } {
+    let t = s.cue.since(at_, s.inside)
+    if t < IN || t > OUT { full(mut c, shot("inside", at_, c.w, c.h) { q => inside_shot(s, s.cue.since(q, s.inside), c.w, c.h) }) }
+    // The same drawing in 2D, faded over the display just before the camera lands and as it leaves.
+    let flat_ = std.f64.min(ease(t - IN + 0.1, 0.1), 1.0 - ease(t - OUT, 0.1))
+    if flat_ > 0.0 { c.layer(draw.Layer { opacity: flat_ }) { mut c => greeting(s, t, mut c) } }
+}
+
+/// The 2D stage, in the film's own units. The laptop's display shows it too.
+fn greeting(s: Shots, t: f64, mut c: draw.Canvas) needs { draw.Stage } {
+    let dark = ease(t - 2.0, 0.3)
+    c.fill(draw.ink(draw.hex(0xF2C879).mix(draw.hex(0x26324A), dark)))
+    let words = if dark < 0.5 { s.day_text.clone() } else { s.night_text.clone() }
+    let _ = c.text(words, 540.0, 640.0, draw.font("system", 116.0, weight: 700.0, tracking: -0.02), draw.ink(if dark < 0.5 { INK } else { draw.hex(0xF4EFE6) }), .Center)
+    c.round(draw.rect(440.0, 760.0, 200.0, 104.0), 52.0, draw.ink(if dark < 0.5 { INK } else { draw.hex(0xF4EFE6) }))
+    c.circle(492.0 + 96.0 * dark, 812.0, 40.0, draw.ink(draw.hex(0xF2C879).mix(draw.hex(0x26324A), dark)))
+}
+
+fn inside_shot(shots_: Shots, t: f64, w: f64, h: f64) -> Scene needs { World, draw.Stage } {
+    let evening = t > 0.5 * (IN + OUT)
+    let ui = screen("greeting", 1512.0, 982.0) { mut c => as_stage(mut c, w, h); greeting(shots_, t, mut c) }
+    let laptop = Laptop { screen: .Some(ui), lid: 112.0, level: if evening { 0.9 } else { 1.0 } }
+    let place = at(0.0, 0.0, -0.06)
+    let wide = Camera { at: (0.03, 0.31, 0.96), to: (0.008, 0.135, -0.10), lens: 50.0, fstop: 8.0 }
+    let k = ease(t - 0.4, IN - 0.4) - ease(t - OUT, 1.2)
+    let sky = if evening { Sky { level: 0.16, top: draw.hex(0x5F7FB8), horizon: draw.hex(0x54648C), ground: draw.hex(0x3A3632) } } else { Sky { level: 0.62, top: draw.hex(0xF0F5FF) } }
+    let s = Scene.new(wide.toward(laptop.close_up(place, w, h), k), sky)
+    s.desk(Desk { top: oak(draw.hex(0xB98F62)), wall: painted_wall(draw.hex(0xAAC4BC)) })
+    s.laptop(laptop, place)
+    s.mug(Mug {}, at(-0.215, 0.0, -0.10).yaw(20.0))
+    s.desk_lamp(DeskLamp { level: if evening { 1.0 } else { 0.0 } }, at(0.222, 0.0, -0.20))
+    if evening { s.softbox(0.9, 1.2, (-1.5, 0.8, 0.6), (0.0, 0.1, -0.2), Light { level: 0.2, color: draw.hex(0x7FA0DC) }) }
+    else { s.window_light(WindowLight { aim: (0.05, 0.12, -0.10) }) }
+    s
+}

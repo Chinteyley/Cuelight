@@ -1,0 +1,287 @@
+/// A scene is data: things, lights and a camera, in metres and degrees, y up, seen from +z. It is a
+/// pure function of time, like a 2D frame.
+///
+/// ```blood
+/// let s = Scene.new(Camera { at: (0.35, 0.32, 0.75), to: (0.0, 0.1, 0.0), lens: 60.0, fstop: 5.6 })
+/// s.softbox(1.2, 0.8, (-0.9, 1.1, 0.5), (0.0, 0.0, 0.0))
+/// s.add(sweep(4.0, 2.0, 2.0, 0.5), backdrop(), at(0.0, 0.0, -0.6))
+/// s.add(block(0.1, 0.06, 0.08, 0.002), plastic(hex(0xE5482D)), at(0.0, 0.03, 0.0).yaw(20.0))
+/// ```
+namespace world
+
+/// A place in the world: where something is, which way it is turned, how big. Turns happen about the
+/// thing's own origin, in the order written.
+@derive(Copy)
+pub struct Place { m: math.Transform }
+
+pub const HERE: Place = Place { m: math.Transform {} }
+
+pub fn at(x: f64, y: f64, z: f64) -> Place { Place { m: math.Transform.from_translation(v3(x, y, z)) } }
+pub fn Place.then(p: Place, q: Place) -> Place { Place { m: p.m.mul(q.m) } }
+pub fn Place.shift(p: Place, x: f64, y: f64, z: f64) -> Place { p.then(at(x, y, z)) }
+/// About the vertical: positive turns the front toward the right.
+pub fn Place.yaw(p: Place, degrees: f64) -> Place { Place { m: p.m.mul(math.Transform.from_rotation_y(rad(degrees))) } }
+/// About the left-right axis: positive tips the top toward you.
+pub fn Place.pitch(p: Place, degrees: f64) -> Place { Place { m: p.m.mul(math.Transform.from_rotation_x(rad(degrees))) } }
+/// About the front-back axis: positive leans it to the left.
+pub fn Place.roll(p: Place, degrees: f64) -> Place { Place { m: p.m.mul(math.Transform.from_rotation_z(rad(degrees))) } }
+pub fn Place.size(p: Place, by: f64) -> Place { p.stretch(by, by, by) }
+pub fn Place.stretch(p: Place, x: f64, y: f64, z: f64) -> Place { Place { m: p.m.mul(math.Transform.from_scale(v3(x, y, z))) } }
+/// Where a point of the thing ends up in the world.
+pub fn Place.point(p: Place, x: f64, y: f64, z: f64) -> (f64, f64, f64) {
+    let q = p.m.transform_point3(v3(x, y, z))
+    (q.x.to_f64(), q.y.to_f64(), q.z.to_f64())
+}
+priv fn rad(d: f64) -> f32 { (d * std.f64.PI / 180.0).to_f32() }
+
+/// A camera with a real lens on a full-frame sensor, whose long side always follows the picture's.
+@derive(Copy)
+pub struct Camera {
+    pub at: (f64, f64, f64)
+    pub to: (f64, f64, f64)
+    /// Focal length in millimetres. 35 is wide, 50 natural, 85 and up flatters products.
+    pub lens: f64 = 50.0
+    /// Smaller blurs more. 0 keeps everything sharp.
+    pub fstop: f64 = 0.0
+    /// Distance in metres that is sharp; 0 focuses on `to`.
+    pub focus: f64 = 0.0
+    pub roll: f64 = 0.0
+    /// Stops brighter or darker.
+    pub exposure: f64 = 0.0
+}
+
+/// The light that comes from everywhere else: a soft gradient, brightest overhead.
+@derive(Copy)
+pub struct Sky {
+    pub level: f64 = 0.32
+    pub top: draw.Color = draw.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    pub horizon: draw.Color = draw.Color { r: 0.80, g: 0.80, b: 0.81, a: 1.0 }
+    pub ground: draw.Color = draw.Color { r: 0.52, g: 0.51, b: 0.50, a: 1.0 }
+    /// How high the horizon's colour reaches, 0 to 1.
+    pub band: f64 = 0.7
+    /// A picture of the surroundings instead of the gradient: [[STUDIO]], [[WINDOW]], [[DUSK]] or
+    /// [[environment]]. It lights the scene and shows in reflections; `behind: .Sky` shows it to the
+    /// camera too. `level` is how bright it is on average.
+    pub around: Option<Environment> = .None
+    /// Turns that picture, in degrees; positive moves it to the right.
+    pub turn: f64 = 0.0
+}
+
+/// A picture of everything far away, all the way round.
+@derive(Copy)
+pub struct Environment { id: u32 }
+/// A dark studio: a big soft light high on the left, a tall strip behind on the right. For products.
+pub const STUDIO: Environment = Environment { id: 1 }
+/// A pale room by day, with a tall window on the left.
+pub const WINDOW: Environment = Environment { id: 2 }
+/// Outdoors just after sunset, warmest behind on the right.
+pub const DUSK: Environment = Environment { id: 3 }
+
+/// Air that light shows up in. Quiet by default; a room a few metres deep wants 0.05 to 0.2, a desk
+/// top 0.5 to 2. A [[Scene.spot]], a small lamp or a sun through a gap draws beams in it.
+@derive(Copy)
+pub struct Fog {
+    /// How much of the light is caught per metre.
+    pub density: f64 = 0.1
+    pub color: draw.Color = draw.Color { r: 0.96, g: 0.96, b: 0.97, a: 1.0 }
+    /// Full up to this height, and thinning out above it by `thins` per metre; 0 is even everywhere.
+    pub top: f64 = 0.0
+    pub thins: f64 = 0.0
+    /// How much light keeps going the way it went: 0 is even, 0.8 glows around a lamp behind it.
+    pub forward: f64 = 0.4
+    /// Uneven like smoke, 0 to 1, in clumps of about `size` metres that `drift` moves along.
+    pub clouds: f64 = 0.0
+    pub size: f64 = 0.3
+    pub drift: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Where it ends, in metres from the camera.
+    pub reach: f64 = 10.0
+}
+
+/// What shows where there is nothing.
+@derive(Copy)
+pub enum Behind {
+    /// Transparent, so 2D can sit behind the shot.
+    Clear
+    /// Exactly this colour.
+    Flat { color: draw.Color }
+    Sky
+}
+
+@derive(Copy)
+pub struct Light {
+    /// How bright a white card at the point it is aimed at gets. 1 is a good key light.
+    pub level: f64 = 1.0
+    pub color: draw.Color = draw.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    /// Share of a softbox over which it fades toward its edges.
+    pub soft: f64 = 0.6
+    /// Whether the camera sees the lamp itself. Reflections always do.
+    pub seen: bool = false
+}
+
+@derive(Copy)
+struct Lamp { kind: u32, at: math.Vec3, ex: math.Vec3, ey: math.Vec3, extra: f64, color: math.Vec3, screen: Option<draw.Image>, level: f64, thing: u32, seen: bool, edge: f64 = 0.0 }
+
+/// One of a crowd: where it stands, and a tint over the material's colour.
+@derive(Copy)
+pub struct One { pub place: Place = HERE, pub tint: draw.Color = draw.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }
+@derive(Copy)
+struct Stand { m: math.Transform, tint: u32 }
+
+struct Thing { shape: Shape, matter: Material, m: math.Transform, crowd: Vec<Stand> = [], catcher: bool = false, lamp: u32 = 0, casts: bool = true }
+
+pub struct Scene {
+    pub camera: Camera
+    pub sky: Sky = Sky {}
+    pub behind: Behind = .Clear
+    pub fog: Option<Fog> = .None
+    things: Vec<Thing>
+    lamps: Vec<Lamp>
+    pen: Place
+}
+
+pub fn Scene.new(camera: Camera, sky: Sky = Sky {}) -> Scene { Scene { camera, sky, things: [], lamps: [], pen: HERE } }
+
+/// Puts a thing in the scene.
+pub fn Scene.add(mut s: Scene, move shape: Shape, matter: Material, where_: Place = HERE) {
+    s.things.push(Thing { shape: move shape, matter, m: s.pen.m.mul(where_.m) })
+}
+
+/// Puts the same thing in `n` places, tens of thousands if need be: `each` says where number 0, 1, ... is.
+/// They blur one by one, like any other thing. A [[shader]] sees the number as `p.id`.
+///
+/// ```blood
+/// s.crowd(ball(0.004), plastic(), 20000) { i => One { place: at(x(i), y(i, t), 0.0), tint: hex(0xE5482D) } }
+/// ```
+pub fn Scene.crowd(mut s: Scene, move shape: Shape, matter: Material, n: u64, each: u64 -> One) {
+    if n == 0 { return }
+    let crowd = Vec.with_capacity<Stand>(n)
+    for i in 0..n {
+        let one = each(i)
+        crowd.push(Stand { m: s.pen.m.mul(one.place.m), tint: byte(one.tint.r) | (byte(one.tint.g) << 8) | (byte(one.tint.b) << 16) | 0xFF000000 })
+    }
+    s.things.push(Thing { shape: move shape, matter, m: HERE.m, crowd: move crowd })
+}
+priv fn byte(x: f64) -> u32 { (std.f64.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
+
+/// Everything added inside moves together: a lid with its screen, a box with its flaps.
+pub fn Scene.group(mut s: Scene, where_: Place, build: (mut Scene) -> () fails E) fails E {
+    let pen = s.pen
+    s.pen = pen.then(where_)
+    build(mut s)?
+    s.pen = pen
+}
+
+/// Where a point under the current group is in the world: aim a camera or a label at it.
+pub fn Scene.point(s: Scene, x: f64, y: f64, z: f64) -> (f64, f64, f64) { s.pen.point(x, y, z) }
+
+/// An invisible floor at height `y` that only shows shadows, for shots over 2D.
+pub fn Scene.shadow_floor(mut s: Scene, y: f64 = 0.0) {
+    s.things.push(Thing { shape: floor(40.0, 40.0), matter: Material {}, m: s.pen.m.mul(at(0.0, y, 0.0).m), catcher: true, casts: false })
+}
+
+/// A display: a flat panel that gives off a picture's light. At level 1 the camera sees exactly the
+/// picture's own colours. It lights what is around it.
+pub fn Scene.display(mut s: Scene, w: f64, h: f64, r: f64, picture: Option<draw.Image>, level: f64 = 1.0, where_: Place = HERE) {
+    let m = s.pen.m.mul(where_.m)
+    let on = picture.is_some() && level > 0.0
+    if on {
+        s.lamps.push(Lamp {
+            kind: 0, at: m.translation, ex: m.x_axis.scale((w * 0.5).to_f32()), ey: m.y_axis.scale((h * 0.5).to_f32()), extra: 0.0
+            color: math.Vec3.ONE, screen: picture, level, thing: s.things.len().to_u32() + 1, seen: false
+        })
+    }
+    s.things.push(Thing {
+        shape: panel(plate(w, h, r, true)), m, lamp: if on { s.lamps.len().to_u32() } else { 0 }
+        // Displays are coated against reflections, unlike the glass around them.
+        matter: Material { screen: picture, screen_level: level, coat_ior: 1.3, ..black_glass() }
+    })
+}
+
+// --- lights ---------------------------------------------------------------------------------
+
+priv fn tint(c: draw.Color, k: f64) -> math.Vec3 { v3(to_linear(c.r) * k, to_linear(c.g) * k, to_linear(c.b) * k) }
+priv fn p3(p: (f64, f64, f64)) -> math.Vec3 { v3(p.0, p.1, p.2) }
+
+/// A rectangular soft light `w` by `h` metres, facing `to`. Bigger and closer is softer.
+pub fn Scene.softbox(mut s: Scene, w: f64, h: f64, from: (f64, f64, f64), to: (f64, f64, f64), how: Light = Light {}) {
+    let p = s.pen.m.transform_point3(p3(from))
+    let q = s.pen.m.transform_point3(p3(to))
+    let z = p.sub(q).normalize_or_zero() // backwards, like a camera
+    let x = (if std.f32.abs(z.y) > 0.999 { math.Vec3.X } else { math.Vec3.Y.cross(z) }).normalize_or_zero()
+    let y = z.cross(x)
+    let d = p.distance(q).to_f64()
+    let a = w * h
+    let fade = 1.0 - how.soft * 0.5
+    let mean = 0.18 + 0.82 * fade * fade
+    let k = how.level * std.f64.PI * (d * d + a / std.f64.PI) / a / mean
+    // The light leaves along cross(ex, ey), so x is flipped to face the target.
+    s.lamps.push(Lamp { kind: 0, at: p, ex: x.scale((-w * 0.5).to_f32()), ey: y.scale((h * 0.5).to_f32()), extra: how.soft, color: tint(how.color, k), screen: .None, level: 0.0, thing: 0, seen: how.seen })
+}
+
+/// Sunlight from a compass direction (0 is behind the camera, 90 from the right) and a height above
+/// the horizon. `size` is its apparent width in degrees: the real sun is 0.53; more softens shadows.
+pub fn Scene.sun(mut s: Scene, heading: f64, height: f64, how: Light = Light {}, size: f64 = 1.5) {
+    let e = height * std.f64.PI / 180.0
+    let a = heading * std.f64.PI / 180.0
+    let d = v3(std.f64.sin(a) * std.f64.cos(e), std.f64.sin(e), std.f64.cos(a) * std.f64.cos(e))
+    let c = std.f64.cos(size * std.f64.PI / 360.0)
+    s.lamps.push(Lamp { kind: 1, at: d, ex: math.Vec3.ZERO, ey: math.Vec3.ZERO, extra: c, color: tint(how.color, how.level / (2.0 * (1.0 - c))), screen: .None, level: 0.0, thing: 0, seen: false })
+}
+
+/// A glowing ball of radius `r`; its level is measured at `to`.
+pub fn Scene.bulb(mut s: Scene, r: f64, from: (f64, f64, f64), to: (f64, f64, f64), how: Light = Light {}) {
+    let p = s.pen.m.transform_point3(p3(from))
+    let d = p.distance(s.pen.m.transform_point3(p3(to))).to_f64()
+    s.lamps.push(Lamp { kind: 2, at: p, ex: math.Vec3.ZERO, ey: math.Vec3.ZERO, extra: r, color: tint(how.color, how.level * d * d / (r * r)), screen: .None, level: 0.0, thing: 0, seen: how.seen })
+}
+
+/// A lamp that throws a cone `degrees` wide from `from` to `to`, fading over its outer third. `r` is
+/// the radius of the lamp itself: smaller makes harder shadows. In [[Fog]] its beam shows.
+pub fn Scene.spot(mut s: Scene, degrees: f64, from: (f64, f64, f64), to: (f64, f64, f64), how: Light = Light {}, r: f64 = 0.02) {
+    let p = s.pen.m.transform_point3(p3(from))
+    let q = s.pen.m.transform_point3(p3(to))
+    let d = p.distance(q).to_f64()
+    s.lamps.push(Lamp { kind: 3, at: p, ex: math.Vec3.ZERO, ey: q.sub(p).normalize_or_zero(), extra: r, edge: std.f64.cos(degrees * std.f64.PI / 360.0), color: tint(how.color, how.level * d * d / (r * r)), screen: .None, level: 0.0, thing: 0, seen: how.seen })
+}
+
+priv fn off(p: (f64, f64, f64), k: f64, x: f64, y: f64, z: f64) -> (f64, f64, f64) { (p.0 + x * k, p.1 + y * k, p.2 + z * k) }
+
+/// A product photographer's starting point, sized to the subject: a large key from the upper left, a
+/// long strip behind on the right to draw the edge, and a weak fill. `size` is the subject's width.
+pub fn Scene.studio_lights(mut s: Scene, to: (f64, f64, f64), size: f64, level: f64 = 1.0) {
+    let k = size
+    s.softbox(3.0 * k, 2.4 * k, off(to, k, -2.4, 2.9, 1.2), to, level: 1.0 * level)
+    s.softbox(0.9 * k, 3.2 * k, off(to, k, 2.9, 1.7, -1.6), to, level: 0.55 * level)
+    s.softbox(3.6 * k, 2.4 * k, off(to, k, 2.2, 1.6, 3.4), to, level: 0.12 * level)
+}
+
+// --- camera ---------------------------------------------------------------------------------
+
+/// Position, right, up and backward axes, and the tangent of half the vertical field.
+struct Eye { p: math.Vec3, x: math.Vec3, y: math.Vec3, z: math.Vec3, tan: f64, focus: f64, aperture: f64 }
+
+fn Camera.eye(c: Camera, w: f64, h: f64) -> Eye {
+    let p = p3(c.at)
+    let q = p3(c.to)
+    let z = p.sub(q).normalize_or_zero()
+    let side = (if std.f32.abs(z.y) > 0.9999 { math.Vec3.X } else { math.Vec3.Y.cross(z) }).normalize_or_zero()
+    let r = c.roll * std.f64.PI / 180.0
+    let up = z.cross(side)
+    let x = side.scale(std.f64.cos(r).to_f32()).add(up.scale(std.f64.sin(r).to_f32()))
+    let tall = if h >= w { 36.0 } else { 36.0 * h / w }
+    Eye {
+        p, x, y: z.cross(x), z, tan: tall * 0.5 / c.lens
+        focus: if c.focus > 0.0 { c.focus } else { p.distance(q).to_f64() }
+        aperture: if c.fstop > 0.0 { c.lens * 0.0005 / c.fstop } else { 0.0 }
+    }
+}
+
+/// Where a world point lands in a `w` by `h` picture, y down, so 2D labels stick to 3D things. The
+/// third number is its distance along the view; below 0 it is behind the camera.
+pub fn Camera.project(c: Camera, p: (f64, f64, f64), w: f64, h: f64) -> (f64, f64, f64) {
+    let e = c.eye(w, h)
+    let d = p3(p).sub(e.p)
+    let z = -d.dot(e.z).to_f64()
+    let k = h * 0.5 / (e.tan * (if std.f64.abs(z) < 1e-9 { 1e-9 } else { z }))
+    (w * 0.5 + d.dot(e.x).to_f64() * k, h * 0.5 - d.dot(e.y).to_f64() * k, z)
+}

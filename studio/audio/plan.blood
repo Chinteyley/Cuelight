@@ -1,0 +1,385 @@
+/// Turns a film into a list of stamps: which patch, where, how loud, on which bus. Nothing here
+/// makes sound, so every name in the sheet is checked before any rendering starts.
+namespace studio.audio
+
+@derive(Copy, Eq)
+pub enum Bus {
+    Drums, Bass, Music, Foley, Voice
+    /// Taps: what telemetry and the sidechain listen to. Never mixed.
+    KickTap, SnareTap, MotifTap
+}
+
+/// One placement of a patch. `fold` sums a stereo patch to the middle first.
+@derive(Copy)
+pub struct Stamp {
+    pub patch: u64
+    pub at: i64
+    pub left: f64
+    pub right: f64
+    pub fold: bool = false
+    pub bus: Bus
+    /// The part of the patch that sounds, in its own samples.
+    pub from: u64 = 0
+    pub until: u64 = std.u64.MAX
+}
+
+pub struct Plan { pub palette: Palette, pub patches: Vec<Patch>, pub stamps: Vec<Stamp> }
+
+pub fn Film.plan(film: Film) -> Plan fails { Error } {
+    let p = Plan { palette: Palette.named(film.style)?, patches: [], stamps: [] }
+    if !film.is_muted("sections") { p.sections(film)? }
+    if !film.is_muted("chords") {
+        for c in film.chords {
+            let sec = (c.to - c.from).to_f64() / film.fps.to_f64()
+            p.chord(c.from * film.samples_per_frame.to_i64(), sec, c.midi, c.gain, c.instrument ?? p.palette.pad.clone())?
+        }
+    }
+    if !film.is_muted("bassline") {
+        for b in film.bassline { p.bass(b.sample, b.dur_sec, midi_hz(b.midi), b.midi, b.gain, b.instrument ?? p.palette.bass.clone())? }
+    }
+    if !film.is_muted("melody") {
+        for m in film.melody { p.lead(m.sample, m.dur_sec, m.midi, m.gain, m.pan, m.instrument ?? p.palette.lead.clone())? }
+    }
+    p.events(film)?
+    p
+}
+
+/// The index of `patch`, adding it if the film hasn't used it yet.
+priv fn Plan.patch(mut p: Plan, move patch: Patch) -> u64 {
+    for i in 0..p.patches.len() { if p.patches[i] == patch { return i } }
+    p.patches.push(move patch)
+    p.patches.len() - 1
+}
+
+/// A mono patch, equal-power panned.
+priv fn Plan.panned(mut p: Plan, bus: Bus, at: i64, patch: u64, gain: f64, pan: f64) {
+    let (l, r) = pan_gains(pan)
+    p.stamps.push(Stamp { patch, at, left: gain * l, right: gain * r, bus })
+}
+
+/// A patch at the same gain on both sides, or on a mono bus.
+priv fn Plan.centred(mut p: Plan, bus: Bus, at: i64, patch: u64, gain: f64) {
+    p.stamps.push(Stamp { patch, at, left: gain, right: gain, bus })
+}
+
+// ── Drums ──
+
+priv fn Plan.kick(mut p: Plan, at: i64, gain: f64, punch: f64, kit: str) {
+    let id = p.patch(if kit.is_empty() { Patch.Kick { punch } } else { Patch.Drum { kit: kit.clone(), piece: .Kick } })
+    p.centred(.Drums, at, id, gain)
+    p.stamps.push(Stamp { patch: id, at, left: gain, right: gain, fold: true, bus: .KickTap })
+}
+
+priv fn Plan.hat(mut p: Plan, at: i64, gain: f64, open: bool, pan: f64, kit: str) {
+    let level = gain * p.palette.hat.gain_mul
+    let patch = if !kit.is_empty() {
+        Patch.Drum { kit: kit.clone(), piece: if open { .Open } else { .Closed } }
+    } else if p.palette.hat.shaker {
+        Patch.Shaker
+    } else {
+        Patch.Hat { open }
+    }
+    let id = p.patch(move patch)
+    p.panned(.Drums, at, id, level, pan)
+}
+
+/// The hit on 2 and 4, voiced by the palette. `brush` is the pattern's own choice for a snare.
+priv fn Plan.backbeat(mut p: Plan, at: i64, gain: f64, brush: bool, kit: str) {
+    let (patch, pan): (Patch, f64) = if !kit.is_empty() {
+        (Patch.Drum { kit: kit.clone(), piece: .Back }, 0.0)
+    } else {
+        match p.palette.backbeat {
+            .Snare => (Patch.Snare { brush }, -0.08)
+            .Brush => (Patch.Snare { brush: true }, -0.08)
+            .Clap => (Patch.Clap, 0.05)
+            .Rim => (Patch.Rim, -0.12)
+            .Gated => (Patch.Gated, 0.0)
+            .Tom => (Patch.Tom, -0.2)
+        }
+    }
+    let id = p.patch(move patch)
+    p.panned(.Drums, at, id, gain, pan)
+    p.stamps.push(Stamp { patch: id, at, left: gain, right: gain, fold: true, bus: .SnareTap })
+}
+
+priv fn Plan.sections(mut p: Plan, film: Film) fails { Error } {
+    let spf = film.samples_per_frame.to_i64()
+    let beat = 60.0 / film.bpm * film.fps.to_f64()
+    let offset = film.offset_sec * film.fps.to_f64()
+    let swing = p.palette.swing
+    // The off-beat lands late by the palette's swing, and the last sixteenth moves with it
+    let off = nearest((0.5 + swing * 0.5) * beat) * spf
+    let late = nearest((0.75 + swing * 0.25) * beat) * spf
+    for s in film.sections {
+        // "groove" is the palette's own kit; "groove/808" plays the same pattern on a library kit
+        let (pattern, kit) = split_kit(s.drums)
+        if !kit.is_empty() && !is_kit(kit) {
+            fail Error { at: "score.sections", message: "unknown drum kit \"$kit\". Use one of: ${library_names(.Kit)}" }
+        }
+        let g = s.gain
+        let first = nearest((s.from.to_f64() - offset) / beat)
+        let last = nearest((s.to.to_f64() - offset) / beat)
+        for b in first..last {
+            let f = nearest(offset + b.to_f64() * beat)
+            if f < s.from || f >= s.to { continue }
+            let at = f * spf
+            let bar = ((b % film.beats_per_bar) + film.beats_per_bar) % film.beats_per_bar
+            let back = bar == 1 || bar == 3
+            match pattern {
+                "none" => { continue }
+                "heartbeat" => {
+                    let ramp = (f - s.from).to_f64() / hi(1.0, (s.to - s.from).to_f64())
+                    p.kick(at, (0.34 + 0.24 * ramp) * g, 0.72, kit)
+                }
+                "half" => {
+                    if bar == 0 || bar == 2 { p.kick(at, 0.76 * g, 0.95, kit) }
+                    p.hat(at + off, 0.13 * g, false, 0.25, kit)
+                    if bar == 2 { p.backbeat(at, 0.3 * g, true, kit) }
+                }
+                "groove" => {
+                    p.kick(at, 0.85 * g, 1.0, kit)
+                    p.hat(at + off, 0.17 * g, false, 0.3, kit)
+                    if back { p.backbeat(at, 0.36 * g, true, kit) }
+                }
+                "drive" => {
+                    p.kick(at, 0.9 * g, 1.12, kit)
+                    p.hat(at, 0.11 * g, false, -0.25, kit)
+                    p.hat(at + off, 0.19 * g, bar == 3, 0.32, kit)
+                    if back { p.backbeat(at, 0.44 * g, false, kit) }
+                    // A ghost kick on the last sixteenth turns the bar around
+                    if bar == 3 { p.kick(at + late, 0.52 * g, 0.85, kit) }
+                }
+                "four" => {
+                    p.kick(at, 0.88 * g, 1.05, kit)
+                    p.hat(at + off, 0.2 * g, true, 0.3, kit)
+                    if back { p.backbeat(at, 0.42 * g, false, kit) }
+                }
+                "broken" => {
+                    if bar == 0 { p.kick(at, 0.86 * g, 1.0, kit) }
+                    if bar == 1 { p.kick(at + off, 0.7 * g, 0.9, kit) }
+                    if bar == 2 && b % 8 >= 4 { p.kick(at + off, 0.6 * g, 0.85, kit) }
+                    if back { p.backbeat(at, 0.4 * g, false, kit) }
+                    p.hat(at, 0.14 * g, false, -0.2, kit)
+                    p.hat(at + nearest(0.25 * beat) * spf, 0.09 * g, false, 0.35, kit)
+                    p.hat(at + off, 0.14 * g, false, -0.2, kit)
+                    p.hat(at + late, 0.09 * g, false, 0.35, kit)
+                }
+                _ => fail Error {
+                    at: "score.sections"
+                    message: "unknown drums pattern \"$pattern\". Use one of: none, heartbeat, half, groove, drive, four, broken"
+                }
+            }
+            // A fill into the next act: four rising hits across the section's last beat
+            if s.fill && b == last - 1 {
+                for q in 0..4i64 { p.backbeat(at + nearest(q.to_f64() * 0.25 * beat) * spf, (0.18 + 0.1 * q.to_f64()) * g, false, kit) }
+            }
+        }
+    }
+}
+
+priv fn split_kit(drums: str) -> (str, str) {
+    let parts = drums.split("/")
+    if parts.len() == 2 { (parts[0].clone(), parts[1].clone()) } else { (drums.clone(), "") }
+}
+
+// ── Tonal parts ──
+
+priv fn Plan.bass(mut p: Plan, at: i64, sec: f64, hz: f64, midi: f64, gain: f64, name: str) fails { Error } {
+    let patch = match name {
+        "saw" => Patch.SawBass { hz, sec }
+        "sub" => Patch.SubBass { hz, sec }
+        "808" => Patch.Bass808 { hz, sec }
+        "pluck" => Patch.PluckBass { hz, sec, seed: at }
+        _ if in_library(.Bass, name) => Patch.Voiced { name: name.clone(), midi: [midi], sec }
+        _ => fail Error { at: "score.bassline", message: "unknown bass instrument \"$name\". Use one of: saw, sub, 808, pluck, ${library_names(.Bass)}" }
+    }
+    let id = p.patch(move patch)
+    // Bass stays in the middle whatever the instrument
+    p.stamps.push(Stamp { patch: id, at, left: gain, right: gain, fold: true, bus: .Bass })
+}
+
+/// A mono lead: panned into the music, and heard by the motif tap.
+priv fn Plan.voice(mut p: Plan, at: i64, move patch: Patch, gain: f64, pan: f64) {
+    let id = p.patch(move patch)
+    p.panned(.Music, at, id, gain, pan)
+    p.stamps.push(Stamp { patch: id, at, left: gain, right: gain, fold: true, bus: .MotifTap })
+}
+
+priv fn Plan.chord(mut p: Plan, at: i64, sec: f64, midi: [f64], gain: f64, name: str) fails { Error } {
+    let share = gain / std.f64.sqrt(midi.len.to_f64())
+    let hz: Vec<f64> = []
+    for m in midi { hz.push(midi_hz(m)) }
+    let level = gain
+    let patch = match name {
+        // Rolled a few milliseconds, low to high, and spread across the field
+        "ep" => {
+            for k in 0..hz.len() { p.voice(at + k.to_i64() * 480, Patch.Rhodes { hz: hz[k], sec }, share, (k.to_f64() - 1.5) * 0.2) }
+            return
+        }
+        "felt-piano" => {
+            for k in 0..hz.len() { p.voice(at + k.to_i64() * 240, Patch.Felt { hz: hz[k], sec }, share * 1.3, (k.to_f64() - 1.5) * 0.18) }
+            return
+        }
+        "strings" => {
+            level = gain * 1.1
+            Patch.Saws { hz, sec, tone: SawTone { kind: .Ensemble, attack: lo(0.6, sec * 0.3), release: 0.6, cutoff: 1800.0, vibrato: 0.0025 } }
+        }
+        "supersaw" => {
+            level = gain * 0.9
+            Patch.Saws { hz, sec, tone: SawTone { kind: .Super, attack: 0.012, release: 0.18, cutoff: 3200.0 } }
+        }
+        // Slow, dark and wide: the held 80s pad
+        "analog-pad" => Patch.Saws { hz, sec, tone: SawTone { kind: .Analog, attack: lo(0.45, sec * 0.3), release: 0.7, cutoff: 1100.0, vibrato: 0.0015 } }
+        "dark-pad" => Patch.Pad { midi: midi.to_vec(), sec, dark: true }
+        "pad" => Patch.Pad { midi: midi.to_vec(), sec, dark: false }
+        _ if in_library(.Chord, name) => Patch.Voiced { name: name.clone(), midi: midi.to_vec(), sec }
+        _ => fail Error { at: "score.chords", message: "unknown chord instrument \"$name\". Use one of: pad, dark-pad, analog-pad, ep, felt-piano, strings, supersaw, ${library_names(.Chord)}" }
+    }
+    let id = p.patch(move patch)
+    p.centred(.Music, at, id, level)
+}
+
+priv fn Plan.lead(mut p: Plan, at: i64, sec: f64, midi: f64, gain: f64, pan: f64, name: str) fails { Error } {
+    let hz = midi_hz(midi)
+    let (patch, level): (Patch, f64) = match name {
+        "pluck" => { p.voice(at, Patch.Pluck { hz, sec, seed: at }, gain, pan); return }
+        "ep" => { p.voice(at, Patch.Rhodes { hz, sec }, gain, pan); return }
+        "bell" => { p.voice(at, Patch.Bell { hz, sec }, gain, pan); return }
+        "felt-piano" => { p.voice(at, Patch.Felt { hz, sec }, gain, pan); return }
+        "marimba" => { p.voice(at, Patch.Marimba { hz, sec }, gain, pan); return }
+        "glass" => { p.voice(at, Patch.Glass { hz, sec }, gain, pan); return }
+        "strings" => (Patch.Saws { hz: [hz], sec, tone: SawTone { kind: .Ensemble, attack: 0.08, release: 0.25, cutoff: 2600.0, vibrato: 0.003 } }, gain * 0.8)
+        "supersaw" => (Patch.Saws { hz: [hz], sec, tone: SawTone { kind: .Lead, attack: 0.006, release: 0.12, cutoff: 4200.0 } }, gain * 0.7)
+        _ if in_library(.Lead, name) => (Patch.Voiced { name: name.clone(), midi: [midi], sec }, gain)
+        _ => fail Error { at: "score.melody", message: "unknown melody instrument \"$name\". Use one of: bell, pluck, ep, felt-piano, marimba, glass, strings, supersaw, ${library_names(.Lead)}" }
+    }
+    let id = p.patch(move patch)
+    // A stereo voice keeps its width in the middle and folds down when panned
+    if pan == 0.0 {
+        p.centred(.Music, at, id, level)
+    } else {
+        let (l, r) = pan_gains(pan)
+        p.stamps.push(Stamp { patch: id, at, left: level * l, right: level * r, fold: true, bus: .Music })
+    }
+    p.stamps.push(Stamp { patch: id, at, left: level, right: level, fold: true, bus: .MotifTap })
+}
+
+// ── Cued events ──
+
+priv fn Plan.events(mut p: Plan, film: Film) fails { Error } {
+    let rng = Rng.new(film.seed)
+    for e in film.events {
+        if e.is_voice { continue }
+        if e.hit is .Some(hit) && !e.hit_midi.is_empty() && hit != "drop" { p.hit(e, hit)? }
+        if e.file.is_some() { continue }
+        if e.sfx is .Some(sfx) { p.sfx(film, e, sfx, mut rng)? }
+    }
+}
+
+/// A composed hit plays the score's own instruments, but it is a cue: its first 1.6 s sound on the
+/// foley stem, where the sync check listens, and any longer ring stays with the score.
+priv fn Plan.hit(mut p: Plan, e: Event, hit: str) fails { Error } {
+    let first = p.stamps.len()
+    if hit == "stab" {
+        let name = if p.palette.pad == "strings" || p.palette.pad == "analog-pad" { "supersaw" } else { p.palette.pad.clone() }
+        p.chord(e.sample, 0.32, e.hit_midi, e.hit_gain * 0.22, name)?
+        p.kick(e.sample, 0.7, 1.0, "")
+    } else if hit == "accent" {
+        let top = e.hit_midi[0]
+        for m in e.hit_midi { top = hi(top, m) }
+        p.lead(e.sample, 0.7, top + 12.0, e.hit_gain * 0.3, e.pan, p.palette.lead.clone())?
+    }
+    for i in first..p.stamps.len() {
+        let s = p.stamps[i]
+        if s.bus != .Music && s.bus != .Drums { continue }
+        let cut = (e.sample + 76800 - s.at).to_u64()
+        p.stamps[i].from = cut
+        p.stamps.push(Stamp { until: cut, bus: .Foley, ..s })
+    }
+}
+
+priv fn Plan.sfx(mut p: Plan, film: Film, e: Event, name: str, mut rng: Rng) fails { Error } {
+    let gain = e.gain ?? 0.65
+    let pitch = e.pitch
+    if e.tune_pc is .Some(pc) && (if in_library(.Sfx, name) { sound_hz(name) } else { tonal_hz(name) }) is .Some(hz) {
+        // The nearest octave of the chord tone to where the sound already sits
+        let base = 69.0 + 12.0 * std.f64.log2(hz / 440.0)
+        let target = pc + 12.0 * std.f64.ceil((base - 6.0 - pc) / 12.0)
+        pitch *= std.f64.exp2((target - base) / 12.0)
+    }
+    let .Some(natural) = foley_sec(name) else {
+        let .Some(sec) = sound_sec(name) else {
+            fail Error { at: "events.${e.id}.audio.sfx", message: "unknown sound \"$name\". Library: ${library_names(.Sfx)}. Studio kit: see references/av-lock.md" }
+        }
+        let want = if sound_stretches(name) { e.sound_sec ?? (if e.dur_sec > 0.0 { e.dur_sec } else { sec }) } else { sec }
+        // Seeded by where it falls, so two footsteps are never the same recording
+        let id = p.patch(Patch.Sound { name: name.clone(), pitch, sec: want, seed: (film.seed + e.sample).to_u64() })
+        let (l, r) = balance(e.pan)
+        p.stamps.push(Stamp { patch: id, at: e.sample, left: gain * l, right: gain * r, bus: .Foley })
+        return
+    }
+    match name {
+        "key.burst" => {
+            let spf = film.samples_per_frame.to_f64()
+            for k in 0..e.count {
+                let jitter = nearest((rng.draw() - 0.5) * spf * 0.4)
+                let tilt = 0.93 + rng.draw() * 0.14
+                let level = 0.85 + rng.draw() * 0.25
+                let pan = e.pan + (rng.draw() - 0.5) * 0.35
+                p.key(e.sample + (k.to_f64() * e.step_frames * spf).to_i64() + jitter, gain * level, pan, pitch * tilt)
+            }
+        }
+        "key.mech" => p.key(e.sample, gain, e.pan, pitch)
+        "whoosh.short" | "whoosh.long" => {
+            let sec = e.sound_sec ?? natural
+            let lead = e.onset_ms ?? sec * 500.0
+            let id = p.patch(Patch.Foley { name: name.clone(), pitch, sec: sec, pan: e.pan, salt: 0 })
+            p.centred(.Foley, e.sample - nearest(lead / 1000.0 * SR), id, gain)
+        }
+        "pencil.stroke" => {
+            let id = p.patch(Patch.Foley { name: name.clone(), pitch, sec: e.stretched(natural), pan: e.pan, salt: 0 })
+            p.centred(.Foley, e.sample, id, gain)
+        }
+        "sub.drop" | "impact.boom" => {
+            let id = p.patch(Patch.Foley { name: name.clone(), pitch, sec: natural, pan: 0.0, salt: 0 })
+            p.centred(.Foley, e.sample, id, gain)
+        }
+        "riser" => {
+            let sec = e.stretched(natural)
+            let id = p.patch(Patch.Foley { name: name.clone(), pitch, sec: sec, pan: 0.0, salt: 0 })
+            p.panned(.Foley, e.sample - nearest(sec * SR), id, gain, e.pan)
+        }
+        "glass.shatter" => {
+            let id = p.patch(Patch.Foley { name: name.clone(), pitch, sec: natural, pan: 0.0, salt: 0 })
+            p.panned(.Foley, e.sample, id, gain, e.pan)
+            for k in 0..7u64 {
+                let at = e.sample + nearest((0.025 + k.to_f64() * 0.038 + rng.draw() * 0.015) * SR)
+                let piece = p.patch(Patch.Shard { hz: 2200.0 + rng.draw() * 2400.0 })
+                p.panned(.Foley, at, piece, gain, (rng.draw() - 0.5) * 1.3)
+            }
+        }
+        "ember.ping" => {
+            p.voice(e.sample, Patch.Bell { hz: 1318.5 * pitch, sec: 1.0 }, gain * 0.4, e.pan)
+            let id = p.patch(Patch.Foley { name: name.clone(), pitch, sec: natural, pan: 0.0, salt: 0 })
+            p.panned(.Foley, e.sample, id, gain, e.pan)
+        }
+        _ => {
+            let id = p.patch(Patch.Foley { name: name.clone(), pitch, sec: if foley_stretches(name) { e.stretched(natural) } else { natural }, pan: 0.0, salt: 0 })
+            p.panned(.Foley, e.sample, id, gain, e.pan)
+        }
+    }
+}
+
+/// A key's noise depends on where it falls, so typing never repeats one click.
+priv fn Plan.key(mut p: Plan, at: i64, gain: f64, pan: f64, pitch: f64) {
+    let id = p.patch(Patch.Foley { name: "key.mech", pitch, sec: 0.085, pan: 0.0, salt: (((at % 997) + 997) % 997).to_u64() })
+    p.panned(.Foley, at, id, gain, pan)
+}
+
+/// The cue's own length, else its event's, else the sound's.
+priv fn Event.stretched(e: Event, natural: f64) -> f64 {
+    e.sound_sec ?? (if e.dur_sec > 0.0 { e.dur_sec } else { natural })
+}
+
+/// Balance for something already stereo: turning one way only quiets the other side.
+priv fn balance(pan: f64) -> (f64, f64) { (lo(1.0, 1.0 - pan), lo(1.0, 1.0 + pan)) }

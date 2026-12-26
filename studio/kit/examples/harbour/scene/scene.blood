@@ -1,0 +1,5 @@
+/// One drawing of a harbour, shown through every effect, bend, transition and particle of the kit.
+/// The name of the part is in the corner while it is used.
+namespace scene
+
+pub fn main() -> u8 { provide { film.Live } { film.run({ move f => try kit.harbour_setup(move f) }, kit.harbour) } }

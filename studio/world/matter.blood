@@ -1,0 +1,313 @@
+/// What things are made of. The defaults are matte to satin with a little unevenness, because
+/// that is what most real products are; ask for shine by lowering `rough` or adding `coat`.
+///
+/// ```blood
+/// real("walnut_dark")                                    // measured, at its real scale
+/// Material { color: hex(0xE5482D), ..plastic() }         // your colour, a real finish
+/// ```
+namespace world
+
+/// A small-scale pattern at its true size: grain, weave, brushing, fibres.
+@derive(Copy, Eq)
+pub enum Grain {
+    None
+    /// Fibres and flecks of brown board.
+    Kraft
+    /// The tooth of uncoated paper.
+    Paper
+    /// Glass-bead blasting under anodising.
+    Blast
+    /// The fine texture moulded into good matte plastic.
+    Mould
+    /// Quiet straight-grained oak in glued staves, grain running left to right.
+    Wood
+    /// Drilled metal: a speaker grille.
+    Holes
+    /// One of the 20 materials in Blood's catalogue.
+    Catalog { id: materials.RecipeId }
+    /// A name that isn't in the catalogue; the render fails and says so.
+    Unknown
+}
+
+@derive(Copy)
+pub struct Material {
+    /// As a designer would pick it, sRGB. For metals, the colour of the reflection. It multiplies the
+    /// colours of a `grain` from the catalogue.
+    pub color: draw.Color = draw.Color { r: 0.8, g: 0.8, b: 0.8, a: 1.0 }
+    pub metal: f64 = 0.0
+    /// 0 is a mirror, 0.3 satin, 0.55 the soft sheen of matte plastic, 1 chalk.
+    pub rough: f64 = 0.55
+    /// How much a rough surface flattens light, like plaster or clay.
+    pub chalk: f64 = 0.3
+    pub ior: f64 = 1.5
+    pub shine: f64 = 0.8
+    /// Tint of a non-metal's reflection.
+    pub shine_color: draw.Color = draw.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    /// Stretches reflections along (above 0) or across (below 0) the grain, like brushed metal.
+    pub brushed: f64 = 0.0
+    /// A clear layer on top: lacquer, glass over a display, a glazed cup.
+    pub coat: f64 = 0.0
+    pub coat_rough: f64 = 0.15
+    pub coat_ior: f64 = 1.5
+    /// How far the layer on top follows the bumps below it.
+    pub coat_bump: f64 = 0.3
+    /// Soft fibres at the edges: felt, velvet, brushed cotton.
+    pub fuzz: f64 = 0.0
+    pub fuzz_rough: f64 = 0.5
+    pub fuzz_color: draw.Color = draw.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    /// Light that gets inside. On a `thin` thing it comes out the other side, like a lampshade.
+    pub soft: f64 = 0.0
+    pub thin: bool = false
+    /// 1 is clear, like glass or water.
+    pub clear: f64 = 0.0
+    /// What clear material absorbs per metre: tints thick glass.
+    pub absorb: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Light wanders about this far inside before it comes out again, in metres: skin 0.002, wax and
+    /// marble 0.005 to 0.01. Costs time; needs a closed shape. `deep_color` is how far each colour gets.
+    pub deep: f64 = 0.0
+    pub deep_color: draw.Color = draw.Color { r: 1.0, g: 0.75, b: 0.6, a: 1.0 }
+    /// A clear film this many nanometres thick, whose colours turn with the angle: 250 to 600 for a soap
+    /// bubble, oil or tempered metal.
+    pub film: f64 = 0.0
+    /// How much more blue bends than red in clear things: 0.01 window glass, 0.03 crystal, 0.044 diamond.
+    pub prism: f64 = 0.0
+    /// Gives off light of this colour; 1.0 is as bright as a white card under a level-1 light.
+    pub glow: f64 = 0.0
+    pub glow_color: draw.Color = draw.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    /// Uneven polish from handling. 0 is computer-perfect.
+    pub wear: f64 = 0.35
+    pub grain: Grain = .None
+    pub bump: f64 = 1.0
+    /// Turns and slides the texture, in metres, so two planks don't match.
+    pub offset: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    pub grain_scale: f64 = 1.0
+    /// A picture over the colour, `tile` metres wide and high around the thing's middle, and repeated
+    /// beyond that; 0 stretches it once over a poster. It takes the place of any `grain`.
+    pub picture: Option<draw.Image> = .None
+    pub tile: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    /// glTF maps: roughness in green and metal in blue, and a normal map.
+    pub surface: Option<draw.Image> = .None
+    pub normals: Option<draw.Image> = .None
+    /// A picture that gives off light: a screen.
+    pub screen: Option<draw.Image> = .None
+    pub screen_level: f64 = 1.0
+    /// The film's own Metal function, run last over everything above. See [[shader]].
+    pub shader: Option<Shader> = .None
+}
+
+/// A film's material shader and the numbers it runs with; made by [[shader]].
+@derive(Copy)
+pub struct Shader { id: u32, dials: [f32; 33] }
+
+/// A material from Blood's catalogue by its slug (`materials.all_slugs()` lists them).
+pub fn real(slug: str) -> Material {
+    let .Some(s) = materials.find(slug) else { return Material { grain: .Unknown } }
+    Material {
+        color: if s.recipe == .Flat { encoded(s.albedo) } else { draw.WHITE }
+        metal: s.metallic.to_f64(), rough: s.roughness.to_f64(), chalk: s.diffuse_roughness.to_f64()
+        ior: s.base_ior.to_f64(), shine: s.specular_weight.to_f64(), shine_color: encoded(s.specular_tint)
+        // The catalogue brushes along x; ours stretches reflections across the brushing.
+        brushed: -s.anisotropy.to_f64()
+        coat: s.coat_weight.to_f64(), coat_rough: s.coat_roughness.to_f64(), coat_ior: s.coat_ior.to_f64(), coat_bump: s.coat_normal_strength.to_f64()
+        fuzz: s.fuzz_weight.to_f64(), fuzz_rough: s.fuzz_roughness.to_f64(), fuzz_color: encoded(s.fuzz_color)
+        soft: s.subsurface.to_f64(), clear: s.transmission.to_f64()
+        absorb: math.Vec3.new(s.sigma_a_inv_m.r, s.sigma_a_inv_m.g, s.sigma_a_inv_m.b)
+        wear: if s.recipe == .Flat { 0.1 } else { 0.15 }
+        grain: if s.recipe == .Flat { .None } else { .Catalog { id: s.recipe } }
+    }
+}
+
+priv fn encoded(c: materials.Rgb) -> draw.Color {
+    draw.Color { r: to_srgb(c.r.to_f64()), g: to_srgb(c.g.to_f64()), b: to_srgb(c.b.to_f64()), a: 1.0 }
+}
+priv fn to_srgb(x: f64) -> f64 { if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 } }
+fn to_linear(x: f64) -> f64 { if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) } }
+
+// --- finishes -------------------------------------------------------------------------------
+
+/// Bead-blasted, anodised aluminium.
+pub fn aluminium(color: draw.Color = draw.Color { r: 0.83, g: 0.835, b: 0.845, a: 1.0 }) -> Material {
+    Material { color, metal: 1.0, rough: 0.42, grain: .Blast, wear: 0.2 }
+}
+/// Good matte moulded plastic.
+pub fn plastic(color: draw.Color = draw.Color { r: 0.9, g: 0.89, b: 0.87, a: 1.0 }) -> Material {
+    Material { color, rough: 0.52, shine: 0.75, grain: .Mould }
+}
+/// Soft-touch rubber.
+pub fn rubber(color: draw.Color = draw.Color { r: 0.14, g: 0.14, b: 0.15, a: 1.0 }) -> Material {
+    Material { color, rough: 0.72, shine: 0.45, chalk: 0.5, grain: .Mould }
+}
+pub fn paper(color: draw.Color = draw.Color { r: 0.95, g: 0.94, b: 0.92, a: 1.0 }) -> Material {
+    Material { color, rough: 0.9, shine: 0.35, chalk: 0.6, grain: .Paper, wear: 0.0 }
+}
+/// Brown corrugated board.
+pub fn cardboard(color: draw.Color = draw.Color { r: 0.76, g: 0.60, b: 0.43, a: 1.0 }) -> Material {
+    Material { color, rough: 0.86, shine: 0.35, chalk: 0.6, grain: .Kraft, wear: 0.0 }
+}
+/// A smooth wall or paper sweep.
+pub fn backdrop(color: draw.Color = draw.Color { r: 0.93, g: 0.925, b: 0.915, a: 1.0 }) -> Material {
+    Material { color, rough: 0.95, shine: 0.15, chalk: 0.7, wear: 0.0 }
+}
+/// Interior wall paint, dead flat, as [[Desk]] uses. For a wall straight off the roller:
+/// `Material { grain: .Paper, grain_scale: 6.0, bump: 0.6, ..painted_wall(hex(0xAAC4BC)) }`.
+pub fn painted_wall(color: draw.Color = draw.Color { r: 0.86, g: 0.845, b: 0.82, a: 1.0 }) -> Material {
+    Material { color, chalk: 0.8, rough: 0.95, shine: 0.2, wear: 0.0 }
+}
+/// Oiled oak in glued staves, as [[Desk]] uses. The colour is the wood's own: darker for walnut.
+pub fn oak(color: draw.Color = draw.Color { r: 0.80, g: 0.66, b: 0.50, a: 1.0 }) -> Material {
+    Material { color, rough: 0.50, shine: 0.7, chalk: 0.4, wear: 0.25, grain: .Wood }
+}
+/// The glass on a phone: black behind a clear, nearly smooth face.
+pub fn black_glass() -> Material {
+    Material { color: draw.Color { r: 0.05, g: 0.05, b: 0.055, a: 1.0 }, rough: 0.5, shine: 0.0, coat: 1.0, coat_rough: 0.045, coat_ior: 1.52, wear: 0.05 }
+}
+pub fn glass() -> Material { Material { color: draw.WHITE, rough: 0.02, clear: 1.0, ior: 1.515, wear: 0.0, absorb: math.Vec3.new(3.0, 1.0, 2.4) } }
+pub fn gold(rough: f64 = 0.28) -> Material { Material { color: draw.Color { r: 1.0, g: 0.86, b: 0.57, a: 1.0 }, metal: 1.0, rough, wear: 0.3 } }
+pub fn steel(rough: f64 = 0.3) -> Material { Material { color: draw.Color { r: 0.77, g: 0.78, b: 0.78, a: 1.0 }, metal: 1.0, rough, wear: 0.3 } }
+pub fn copper(rough: f64 = 0.3) -> Material { Material { color: draw.Color { r: 0.98, g: 0.82, b: 0.76, a: 1.0 }, metal: 1.0, rough, wear: 0.3 } }
+/// Skin, lit through. The colour is what you see, not a tint over it.
+pub fn skin(color: draw.Color = draw.Color { r: 0.85, g: 0.66, b: 0.56, a: 1.0 }) -> Material {
+    Material { color, rough: 0.48, shine: 0.7, deep: 0.0024, deep_color: draw.Color { r: 1.0, g: 0.64, b: 0.47, a: 1.0 }, wear: 0.3 }
+}
+pub fn wax(color: draw.Color = draw.Color { r: 0.94, g: 0.89, b: 0.79, a: 1.0 }) -> Material {
+    Material { color, rough: 0.45, shine: 0.6, ior: 1.44, deep: 0.007, deep_color: draw.Color { r: 1.0, g: 0.84, b: 0.62, a: 1.0 }, wear: 0.3 }
+}
+/// Honed white marble. Veins are a [[shader]]'s work.
+pub fn marble(color: draw.Color = draw.Color { r: 0.93, g: 0.925, b: 0.91, a: 1.0 }) -> Material {
+    Material { color, rough: 0.36, shine: 0.8, deep: 0.0045, deep_color: draw.Color { r: 1.0, g: 0.95, b: 0.86, a: 1.0 }, wear: 0.3 }
+}
+pub fn milk() -> Material {
+    Material { color: draw.Color { r: 0.975, g: 0.965, b: 0.94, a: 1.0 }, rough: 0.08, shine: 1.0, ior: 1.35, deep: 0.006, deep_color: draw.Color { r: 1.0, g: 0.88, b: 0.72, a: 1.0 }, wear: 0.0 }
+}
+/// Something that only shines.
+pub fn light(level: f64, color: draw.Color = draw.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }) -> Material {
+    Material { color: draw.BLACK, shine: 0.0, glow: level, glow_color: color, wear: 0.0 }
+}
+
+// --- grain ----------------------------------------------------------------------------------
+
+/// How wide and tall one repeat of a grain is, in metres.
+fn Grain.size(g: Grain) -> (f64, f64) {
+    match g {
+        .Kraft => (0.24, 0.24), .Paper => (0.08, 0.08), .Blast => (0.03, 0.03), .Mould => (0.04, 0.04), .Holes => (0.0112, 0.0112 * 1.7320508), .Wood => (0.90, 0.45)
+        .Catalog { id } => {
+            for s in materials.catalog() { if s.recipe == id { return (s.tile_x_m.to_f64(), s.tile_y_m.to_f64()) } }
+            (1.0, 1.0)
+        }
+        .None | .Unknown => (1.0, 1.0)
+    }
+}
+fn Grain.key(g: Grain) -> u64 {
+    match g { .None => 0, .Kraft => 1, .Paper => 2, .Blast => 3, .Mould => 4, .Unknown => 5, .Holes => 6, .Wood => 7, .Catalog { id } => 100 + recipe_index(id) }
+}
+priv fn recipe_index(id: materials.RecipeId) -> u64 {
+    let k: u64 = 0
+    for s in materials.catalog() { if s.recipe == id { return k }; k += 1 }
+    k
+}
+
+priv fn grain_at(g: Grain, x: f64, y: f64) -> materials.MatSample {
+    let one = materials.Rgb { r: 1.0, g: 1.0, b: 1.0 }
+    match g {
+        .Catalog { id } => materials.eval_recipe(id, x.to_f32(), y.to_f32(), 7)
+        .Kraft => {
+            let u = (x / 0.24).to_f32()
+            let v = (y / 0.24).to_f32()
+            let cloud = noise.periodic_fbm2(u * 9.0, v * 9.0, 9, 9, 4u32, 0.55, 11)
+            let flute = std.f32.sin(v * 38.0 * std.f32.TAU)
+            let fibre = noise.periodic_value2(u * 60.0, v * 420.0, 60, 420, 12) + 0.6 * noise.periodic_value2(u * 340.0, v * 70.0, 340, 70, 13)
+            let fleck = std.f32.smoothstep(0.74, 0.92, noise.periodic_value2(u * 260.0, v * 190.0, 260, 190, 14))
+            let k = 1.0 + 0.07 * cloud + 0.045 * fibre + 0.008 * flute - 0.24 * fleck
+            materials.MatSample {
+                color: materials.Rgb { r: std.f32.min(k, 1.2), g: std.f32.min(k - 0.02 * cloud, 1.2), b: std.f32.min(k - 0.05 * cloud, 1.2) }
+                height_m: 0.000012 * fibre + 0.00002 * flute + 0.00001 * cloud, roughness: 0.5 + 0.03 * cloud, metallic: 1.0
+            }
+        }
+        .Paper => {
+            let u = (x / 0.08).to_f32()
+            let v = (y / 0.08).to_f32()
+            let tooth = noise.periodic_fbm2(u * 90.0, v * 90.0, 90, 90, 3u32, 0.6, 21)
+            let cloud = noise.periodic_fbm2(u * 4.0, v * 4.0, 4, 4, 3u32, 0.5, 22)
+            materials.MatSample { color: grey(1.0 + 0.012 * tooth + 0.012 * cloud), height_m: 0.000014 * tooth, roughness: 0.5, metallic: 1.0 }
+        }
+        .Blast => {
+            let u = (x / 0.03).to_f32()
+            let v = (y / 0.03).to_f32()
+            let w = noise.periodic_worley2(u * 150.0, v * 150.0, 150, 150, 0.95, 31)
+            let k = noise.cell_hash01(w.cell_id, 1u32)
+            materials.MatSample { color: grey(0.985 + 0.03 * k), height_m: 0.0000045 * w.f1 * (0.5 + k), roughness: 0.5 + 0.05 * (k - 0.5), metallic: 1.0 }
+        }
+        .Mould => {
+            let u = (x / 0.04).to_f32()
+            let v = (y / 0.04).to_f32()
+            let a = noise.periodic_fbm2(u * 110.0, v * 110.0, 110, 110, 2u32, 0.5, 41)
+            let b = noise.periodic_fbm2(u * 5.0, v * 5.0, 5, 5, 3u32, 0.5, 42)
+            materials.MatSample { color: grey(1.0 + 0.012 * b), height_m: 0.000007 * a, roughness: 0.5 + 0.035 * b + 0.02 * a, metallic: 1.0 }
+        }
+        .Wood => {
+            let u = (x / 0.90).to_f32()
+            let v = (y / 0.45).to_f32()
+            // Six staves, each from its own board. Each one repeats, so the tile does.
+            let stave = std.f32.floor(v * 6.0)
+            let i = stave.to_u32()
+            let own = noise.cell_hash01(i * 7919u32 + 17u32, 1u32)
+            let y = v * 6.0 - stave
+            let warp = noise.periodic_fbm2(u * 3.0, v * 6.0, 3, 6, 3u32, 0.45, 61u32 + i)
+            let ring = (y + own) * (5.0 + std.f32.floor(own * 5.0)) + 1.3 * warp
+            let saw = ring - std.f32.floor(ring)
+            // Pale spring wood darkens slowly into summer wood, then starts again.
+            let late = std.f32.smoothstep(0.25, 0.9, saw) * (1.0 - std.f32.smoothstep(0.93, 1.0, saw))
+            let fibre = noise.periodic_value2(u * 14.0, v * 380.0, 14, 380, 62) + 0.7 * noise.periodic_value2(u * 40.0, v * 500.0, 40, 500, 63)
+            let pore = std.f32.smoothstep(0.55, 0.95, noise.periodic_value2(u * 70.0, v * 420.0, 70, 420, 64)) * (0.35 + 0.65 * late)
+            let edge = std.f32.min(y, 1.0 - y) * 0.075
+            let seam = 1.0 - std.f32.smoothstep(0.0, 0.0006, edge)
+            let k = 1.0 + 0.13 * (own - 0.5) - 0.10 * late + 0.035 * fibre - 0.20 * pore - 0.12 * seam
+            materials.MatSample {
+                color: materials.Rgb { r: k, g: k - 0.03 * late - 0.03 * pore, b: k - 0.07 * late - 0.06 * pore }
+                height_m: -0.00003 * pore - 0.00004 * seam + 0.000004 * fibre, roughness: 0.5 + 0.03 * late + 0.06 * pore, metallic: 1.0
+            }
+        }
+        .Holes => {
+            // Two square grids, one shifted into the gaps of the other.
+            let p = 0.00112
+            let near_ = 1.0
+            for k in [0.25f64, 0.75f64] {
+                let dx = (std.f64.fract(x / p + k) - 0.5) * p
+                let dy = (std.f64.fract(y / (p * 1.7320508) + k) - 0.5) * p * 1.7320508
+                near_ = std.f64.min(near_, std.f64.hypot(dx, dy))
+            }
+            let solid = std.f64.smoothstep(0.00028, 0.00034, near_).to_f32()
+            materials.MatSample { color: grey(0.03 + 0.97 * solid), roughness: 0.5, metallic: solid }
+        }
+        .None | .Unknown => materials.MatSample { color: one, roughness: 0.5, metallic: 1.0 }
+    }
+}
+priv fn grey(k: f32) -> materials.Rgb { materials.Rgb { r: k, g: k, b: k } }
+
+/// Evaluates a grain on an `n` by `n` grid: the 12 numbers per texel `studio_world_recipe_add` wants.
+/// Every pattern repeats exactly, so slopes wrap around.
+fn Grain.bake(g: Grain, n: u64) -> Vec<f32> {
+    let size = g.size()
+    let ours = !(g is .Catalog { .. })
+    let raw = Vec.with_capacity<materials.MatSample>(n * n)
+    for j in 0..n { for i in 0..n { raw.push(grain_at(g, (i.to_f64() + 0.5) / n.to_f64() * size.0, (j.to_f64() + 0.5) / n.to_f64() * size.1)) } }
+    let out = Vec.with_capacity<f32>(n * n * 12)
+    let dx = (size.0 / n.to_f64() * 2.0).to_f32()
+    let dy = (size.1 / n.to_f64() * 2.0).to_f32()
+    for j in 0..n {
+        for i in 0..n {
+            let s = raw[j * n + i]
+            let r = raw[j * n + (i + 1) % n]
+            let l = raw[j * n + (i + n - 1) % n]
+            let d = raw[((j + 1) % n) * n + i]
+            let u = raw[((j + n - 1) % n) * n + i]
+            out.push(s.color.r); out.push(s.color.g); out.push(s.color.b)
+            out.push(s.roughness)
+            out.push((r.height_m - l.height_m) / dx); out.push((d.height_m - u.height_m) / dy)
+            out.push(s.metallic); out.push(s.ao)
+            out.push(if ours { 0.5 } else { s.coat_roughness }); out.push(s.fuzz)
+            out.push((r.coat_height_m - l.coat_height_m) / dx); out.push((d.coat_height_m - u.coat_height_m) / dy)
+        }
+    }
+    out
+}

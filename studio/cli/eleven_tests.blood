@@ -1,0 +1,24 @@
+namespace studio.cli
+
+test "the key is read with or without quotes, and only from its own line" {
+    assert key_in("OTHER=1\nELEVENLABS_API_KEY=\"abc\"\n") == "abc"
+    assert key_in("ELEVENLABS_API_KEY= abc \r\n") == "abc"
+    assert key_in("# ELEVENLABS_API_KEY=abc\n") == ""
+}
+
+test "nothing in an address or a file name can add a curl setting" {
+    let config = curl_config("https://x/\"\nupload-file = \"/etc/passwd", "k", .Some("/tmp/b"), "/tmp/r")
+    let settings = [line.split(" = ")[0].clone() for line in config.trim().split("\n")]
+    assert settings == ["silent", "show-error", "globoff", "proto", "max-time", "write-out", "url", "output", "header", "header", "data-binary"]
+}
+
+test "timed characters become words, without the audio tags" {
+    let words = spoken_words(json("""
+        {
+            "characters": ["[", "a", "]", " ", "H", "i", " ", "y", "o", "u"],
+            "character_start_times_seconds": [0, 0, 0, 0, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0],
+            "character_end_times_seconds": [0, 0, 0, 0, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1]
+        }
+        """, "test")?)
+    assert words.map({ w => "${w.text} ${w.sec} ${w.end_sec}" }) == ["Hi 0.5 0.7", "you 0.8 1.1"]
+}

@@ -1,0 +1,127 @@
+/// What kind of typeface a font file holds, read from the two small tables that say so.
+namespace studio.qa
+
+/// One font a film ships: its file name without the extension, and its bytes.
+pub struct FontFile { pub stem: str, pub bytes: Vec<u8> }
+
+priv struct FaceFacts { fixed: bool, family: i64, panose_family: u8, panose_serif: u8 }
+
+priv fn has_any(s: str, names: Vec<str>) -> bool { for n in names { if s.contains(n) { return true } }; false }
+
+/// `serif`, `slab`, `sans`, `mono` or `script`; `.None` for a file that isn't a readable font.
+/// The IBM class decides, then PANOSE, then the name: most Google Fonts leave the first two unset.
+pub fn FontFile.class(f: FontFile) -> Option<str> {
+    let .Some(t) = face_facts(f.bytes) else { return .None }
+    if t.fixed { return .Some("mono") }
+    if (t.family >= 1 && t.family <= 4) || t.family == 7 { return .Some("serif") }
+    if t.family == 5 { return .Some("slab") }
+    if t.family == 8 { return .Some("sans") }
+    if t.family == 10 || t.panose_family == 3 { return .Some("script") }
+    if t.panose_family == 2 && t.panose_serif >= 2 && t.panose_serif <= 10 { return .Some(if t.panose_serif >= 6 { "slab" } else { "serif" }) }
+    if t.panose_family == 2 && t.panose_serif >= 11 { return .Some("sans") }
+    let name = f.stem.lower()
+    if name.contains("mono") { return .Some("mono") }
+    if has_any(name, ["reenie", "caveat", "kalam", "homemade", "shadows-into", "indie-flower", "permanent-marker", "gochi", "patrick-hand", "nanum-pen", "rock-salt", "dancing-script", "pacifico"]) { return .Some("script") }
+    if has_any(name, ["slab", "rokkitt", "arvo", "bitter", "aleo", "crete", "museo", "kameron", "podkova", "glegoo", "sanchez", "noticia", "domine", "copse", "patua", "enriqueta", "solway", "rockwell", "clarendon", "courier"]) { return .Some("slab") }
+    if name.contains("serif") && !name.contains("sans") { return .Some("serif") }
+    if has_any(name, ["fraunces", "playfair", "instrument-serif", "dm-serif", "garamond", "newsreader", "lora", "merriweather", "libre-baskerville", "baskerville", "caslon", "spectral", "crimson", "cormorant", "source-serif", "ibm-plex-serif", "young-serif", "gloock", "bodoni", "didot", "literata", "besley", "eb-garamond", "pt-serif", "noto-serif", "tiempos", "georgia"]) { return .Some("serif") }
+    .Some("sans")
+}
+
+priv fn tag_is(b: [u8], at: u64, tag: str) -> bool {
+    if at + 4 > b.len() { return false }
+    for i in 0..4 { if b[at + i] != tag.byte(i) { return false } }
+    true
+}
+
+priv fn face_facts(b: [u8]) -> Option<FaceFacts> {
+    if b.len() < 12 { return .None }
+    let os2: Option<Vec<u8>> = .None
+    let post: Option<Vec<u8>> = .None
+    if tag_is(b, 0, "wOF2") {
+        let t = woff2_tables(b) ?? return .None
+        os2 = t.0
+        post = t.1
+    } else {
+        let woff = tag_is(b, 0, "wOFF")
+        let n = if woff { big_endian(b, 12, 2) } else { big_endian(b, 4, 2) }
+        let from: u64 = if woff { 44 } else { 12 }
+        let row: u64 = if woff { 20 } else { 16 }
+        for i in 0..n {
+            let at = from + i * row
+            if at + row > b.len() { return .None }
+            let is_os2 = tag_is(b, at, "OS/2")
+            if !is_os2 && !tag_is(b, at, "post") { continue }
+            let off = big_endian(b, at + (if woff { 4 } else { 8 }), 4)
+            let len = big_endian(b, at + (if woff { 8 } else { 12 }), 4)
+            if off + len > b.len() { return .None }
+            let whole = if woff { big_endian(b, at + 12, 4) } else { len }
+            let raw = b[off..off + len]
+            let table = if whole > len { std.compress.deflate.inflate_zlib(raw, std.compress.deflate.Options { max_out: whole }) ?? return .None } else { raw.to_vec() }
+            if is_os2 { os2 = .Some(move table) } else { post = .Some(move table) }
+        }
+    }
+    let .Some(o) = os2 else { return .None }
+    let .Some(p) = post else { return .None }
+    if o.len() < 42 || p.len() < 16 { return .None }
+    let class = big_endian(o, 30, 2)
+    Option.Some(FaceFacts { fixed: big_endian(p, 12, 4) != 0, family: (if class >= 32768 { class.to_i64() - 65536 } else { class.to_i64() }) >> 8, panose_family: o[32], panose_serif: o[33] })
+}
+
+/// A WOFF2 variable-length number and the offset after it.
+priv fn base128(b: [u8], from: u64) -> Option<(u64, u64)> {
+    let v: u64 = 0
+    for i in 0..5 {
+        if from + i >= b.len() { return .None }
+        let x = b[from + i].to_u64()
+        v = (v << 7) | (x & 127)
+        if x < 128 { return .Some((v, from + i + 1)) }
+    }
+    .None
+}
+
+/// WOFF2 packs every table into one Brotli stream: the sizes before a table say where it starts.
+priv fn woff2_tables(b: [u8]) -> Option<(Option<Vec<u8>>, Option<Vec<u8>>)> {
+    if b.len() < 48 { return .None }
+    let n = big_endian(b, 12, 2)
+    let packed = big_endian(b, 20, 4)
+    let at: u64 = 48
+    let start: u64 = 0
+    let os2: Option<(u64, u64)> = .None
+    let post: Option<(u64, u64)> = .None
+    for _i in 0..n {
+        if at >= b.len() { return .None }
+        let flags = b[at].to_u64()
+        let kind = flags & 63
+        at += 1
+        let named_os2 = kind == 6
+        let named_post = kind == 7
+        if kind == 63 {
+            named_os2 = tag_is(b, at, "OS/2")
+            named_post = tag_is(b, at, "post")
+            at += 4
+        }
+        let size = base128(b, at) ?? return .None
+        at = size.1
+        let len = size.0
+        // Tables 10 and 11, glyf and loca, are transformed unless the version says 3; the rest when it isn't 0.
+        let version = flags >> 6
+        if (if kind == 10 || kind == 11 { version != 3 } else { version != 0 }) {
+            let t = base128(b, at) ?? return .None
+            at = t.1
+            len = t.0
+        }
+        if named_os2 { os2 = .Some((start, len)) }
+        if named_post { post = .Some((start, len)) }
+        start += len
+    }
+    if at + packed > b.len() { return .None }
+    let all = brotli.decompress(b[at..at + packed], start + 1024) ?? return .None
+    Option.Some((cut_out(all, os2), cut_out(all, post)))
+}
+
+priv fn cut_out(all: [u8], at: Option<(u64, u64)>) -> Option<Vec<u8>> {
+    let .Some(r) = at else { return .None }
+    if r.0 + r.1 > all.len() { return .None }
+    .Some(all[r.0..r.0 + r.1].to_vec())
+}

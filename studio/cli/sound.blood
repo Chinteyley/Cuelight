@@ -1,0 +1,272 @@
+/// `cue cues`, `audio`, `qa-audio` and `audition`: a film's cue sheet and its soundtrack.
+namespace studio.cli
+
+/// A film's cue sheet: as written, and compiled with the voice takes and music it has right now.
+struct Script { raw: std.json.Value, sheet: cues.Sheet }
+
+fn load_script(dir: str) -> Script needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let source = read_text("$dir/cues.json")?
+    let manifest = text_or_empty("$dir/assets/voice/manifest.json")?
+    let feel = text_or_empty("$dir/assets/music/track-feel.json")?
+    try {
+        let takes: Vec<str> = []
+        for file in cues.voice_files(manifest)? { if std.sys.Fs.exists("$dir/$file")? { takes.push(file.clone()) } }
+        let sheet = cues.compile(source, voice_manifest: manifest, voice_files: takes, track_feel: feel)?
+        Script { raw: json(source, "$dir/cues.json")?, sheet }
+    } catch {
+        cues.Error { at, message } => fail Stop { why: "$dir/cues.json: $at: $message" }
+        e => fail e
+    }
+}
+
+/// Compiles the sheet and saves it for the scripts (`cues.resolved.json`) and for browser scenes
+/// (`assets/cues.js`).
+fn compile_script(dir: str) -> Script needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let s = load_script(dir)?
+    std.sys.Fs.make_dir_all("$dir/assets")?
+    std.sys.write_text("$dir/cues.resolved.json", s.sheet.to_json())?
+    std.sys.write_text("$dir/assets/cues.js", s.sheet.to_js())?
+    s
+}
+
+/// A browser film also writes its length and frame rate into its HTML: brings those up to date.
+priv fn sync_html(dir: str, sheet: cues.Sheet) needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let index = "$dir/index.html"
+    if std.sys.Fs.exists(index)? { std.sys.write_text(index, synced_index(read_text(index)?, sheet.duration_sec, sheet.fps)?)? }
+    let stage = "$dir/compositions/stage.html"
+    if std.sys.Fs.exists(stage)? { std.sys.write_text(stage, synced_stage(read_text(stage)?, sheet.duration_sec)?)? }
+}
+
+priv const DURATION: str = "data-duration=\"[0-9.]+\""
+
+/// Only film-length elements change (compositions and the soundtrack): a `<video>` keeps its own.
+fn synced_index(html: str, sec: f64, fps: u64) -> str fails { Stop } {
+    let duration = pattern(DURATION)?
+    let out = swap(pattern("<[^>]*data-duration=\"[0-9.]+\"[^>]*>")?, html) { c =>
+        let tag = c.text(html, 0) ?? ""
+        if tag.contains("data-composition-id=") || tag.contains("id=\"bgm\"") { with_duration(duration, tag, sec) } else { tag }
+    }
+    out = swap(pattern("data-fps=\"[0-9]+\"")?, out) { _ => "data-fps=\"$fps\"" }
+    let last = out.clone()
+    swap(pattern("(rootTl\\.set\\('#root',\\s*\\{\\s*opacity:\\s*1\\s*\\},\\s*)[0-9.]+(\\);)")?, last) { c =>
+        "${c.text(last, 1) ?? ""}${plain(sec)}${c.text(last, 2) ?? ""}"
+    }
+}
+
+fn synced_stage(html: str, sec: f64) -> str fails { Stop } {
+    let duration = pattern(DURATION)?
+    swap(pattern("<[^>]*data-composition-id=[^>]*>")?, html) { c => with_duration(duration, c.text(html, 0) ?? "", sec) }
+}
+
+/// The tag with its first `data-duration` set.
+priv fn with_duration(duration: regex.Matcher, tag: str, sec: f64) -> str {
+    let .Some(span) = regex.find(duration, tag) else { return tag.clone() }
+    "${tag[0..span.lo]}data-duration=\"${plain(sec)}\"${tag[span.hi..tag.len()]}"
+}
+
+pub fn cues(move args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let w = Words { list: args }
+    let dir = w.film()?
+    w.done("cue cues <film>")?
+    let s = compile_script(dir)?.sheet
+    sync_html(dir, s)?
+    say("cues OK: ${s.events.len()} events, ${s.acts.len()} acts (${plain(s.duration_sec)}s @ ${s.fps}fps, ${plain(s.bpm)} BPM)")?
+}
+
+pub fn audio(move args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    let w = Words { list: args }
+    let dir = w.film()?
+    w.done("cue audio <film>")?
+    make_soundtrack(dir)?
+}
+
+/// Compiles the sheet, renders the score, effects and voice, and masters them: `soundtrack.wav`,
+/// `telemetry.json` and `telemetry.js` in `assets`, and the stems in `.build`.
+pub fn make_soundtrack(dir: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    let sheet = compile_script(dir)?.sheet
+    sync_html(dir, sheet)?
+    std.sys.Fs.make_dir_all("$dir/.build/stems")?
+    try {
+        let film = studio.audio.Film.from_sheet(sheet)?
+        let take = studio.audio.render(film, read_sounds(dir, film)?)?
+        let mix = std.mem.take(mut take.mix)
+        let m = scope {
+            let writing = fork { try write_stems(take, "$dir/.build/stems") }
+            let m = studio.audio.master(move mix, film.target_lufs)
+            std.tasks.Task.join_ok(move writing)?
+            m
+        }
+        std.sys.write_text("$dir/assets/telemetry.js", take.telemetry_js)?
+        std.sys.write_text("$dir/assets/telemetry.json", telemetry_json(take.telemetry_js))?
+        // Last, because it dates the whole set: see fresh_soundtrack
+        std.sys.Fs.write_atomic("$dir/assets/soundtrack.wav", m.wav)?
+        let how = if m.limited { "true-peak limiter" } else { "linear gain only" }
+        say("master: raw ${fixed(m.raw_lufs, 2)} LUFS, gain ${fixed(m.gain_db, 2)} dB, $how -> ${fixed(m.lufs, 2)} LUFS, ${fixed(m.true_peak, 2)} dBTP (target ${plain(film.target_lufs)})")?
+    } catch {
+        studio.audio.Error { at, message } => fail Stop { why: "$at: $message" }
+        e => fail e
+    }
+}
+
+/// Makes the soundtrack unless it is newer than everything it's made from.
+pub fn fresh_soundtrack(dir: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    if !is_soundtrack_fresh(dir)? { make_soundtrack(dir)? }
+}
+
+priv fn is_soundtrack_fresh(dir: str) -> bool needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let made = "$dir/assets/soundtrack.wav"
+    for path in [made.clone(), "$dir/assets/telemetry.json", "$dir/assets/telemetry.js"] { if !std.sys.Fs.exists(path)? { return false } }
+    let sheet = load_script(dir)?.sheet
+    // A line without its take: mixing again says which one
+    if sheet.events.any({ e => if e.voice is .Some(v) { v.take.is_none() } else { false } }) { return false }
+    let from: Vec<str> = ["$dir/cues.json"]
+    for path in ["$dir/assets/voice/manifest.json", "$dir/assets/music/track-feel.json"] { if std.sys.Fs.exists(path)? { from.push(path.clone()) } }
+    let film = studio.audio.Film.from_sheet(sheet) catch { studio.audio.Error { at, message } => fail Stop { why: "$at: $message" } }
+    for file in film.files() { from.push(sound_path(dir, file)?) }
+    for path in from { if !is_newer(made, path)? { return false } }
+    true
+}
+
+/// Whether `made` was written after `from`, links followed.
+priv fn is_newer(made: str, from: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.stat(std.sys.Fs.resolve(made)?)?.modified.ns > std.sys.Fs.stat(std.sys.Fs.resolve(from)?)?.modified.ns
+}
+
+/// Where a sound the sheet names is on disk.
+priv fn sound_path(dir: str, file: str) -> str needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let path = if file.starts_with("/") { file.clone() } else { "$dir/$file" }
+    if !std.sys.Fs.exists(path)? { fail Stop { why: "audio file not found: $path" } }
+    path
+}
+
+/// The files a film places, as the engine takes them. It reads WAV: anything else is converted
+/// once and kept in `.build/sounds`.
+priv fn read_sounds(dir: str, film: studio.audio.Film) -> Vec<studio.audio.File> needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let out: Vec<studio.audio.File> = []
+    for file in film.files() {
+        let path = sound_path(dir, file)?
+        if !std.text.lower(path).ends_with(".wav") {
+            let kept = "$dir/.build/sounds/${std.enc.hex_str(std.crypto.sha256(path))[0..16]}.wav"
+            if !(std.sys.Fs.exists(kept)? && is_newer(kept, path)?) {
+                std.sys.Fs.make_dir_all("$dir/.build/sounds")?
+                // Renamed when complete, so a stopped run can't leave half a sound behind
+                let half = "$kept.part.wav"
+                ffmpeg("read $path", ["-i", path, "-vn", "-ar", "48000", "-ac", "2", "-c:a", "pcm_f32le", half.clone()])?
+                std.sys.Fs.rename(half, kept)?
+            }
+            path = kept
+        }
+        out.push(studio.audio.File { path: file.clone(), bytes: std.sys.Fs.read(path)? })
+    }
+    out
+}
+
+priv fn write_stems(take: studio.audio.Take, out: str) needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    for (name, stem) in studio.audio.STEMS { std.sys.Fs.write("$out/$name.wav", take.stem_wav(stem))? }
+}
+
+/// The object inside `window.… = {…};`.
+fn telemetry_json(js: str) -> str {
+    let from = js.find("= {") catch { NotFound {} => { return "{}\n" } }
+    "${js[from + 2..js.len()].trim().replace(";", "")}\n"
+}
+
+/// The mastered soundtrack through the audio checks: work on the mix here, render once.
+pub fn qa_audio(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    let w = Words { list: args }
+    let dir = w.film()?
+    w.done("cue qa-audio <film>")?
+    make_soundtrack(dir)?
+    judge(["audio", dir])?
+}
+
+/// The same picture under the current score and under every generated take, each as it would ship:
+/// fitted to the grid, through the film's own mix and master. For whoever listens and picks.
+pub fn audition(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    let w = Words { list: args }
+    let dir = w.film()?
+    w.done("cue audition <film>")?
+    let video = "$dir/out.mp4"
+    if !std.sys.Fs.exists(video)? { fail Stop { why: "audition needs a render: run `cue render` first" } }
+    let out = "$dir/.build/audition"
+    std.sys.Fs.make_dir_all(out)?
+    std.sys.Fs.write("$out/0-current.mp4", std.sys.Fs.read(video)?)?
+    let takes: Vec<str> = []
+    if std.sys.Fs.exists("$dir/assets/music")? {
+        for f in std.sys.Fs.list("$dir/assets/music")? { if f.name.starts_with("gen-") && f.name.ends_with(".mp3") { takes.push(f.name.clone()) } }
+    }
+    takes.sort()
+    let sheet = load_script(dir)?.sheet
+    let names = "0-current.mp4"
+    let fitted = "$out/_fit.wav"
+    let mastered = "$out/_master.wav"
+    defer delete(fitted)
+    defer delete(mastered)
+    for i in 0..takes.len() {
+        let song = "$dir/assets/music/${takes[i]}"
+        let (fit, _) = fit_song(song, sheet.bpm, Wish { gain: .None, trim: .Onset, free: true }) catch {
+            Stop { why, .. } => { std.sys.Stdio.eprintln("${takes[i]}: $why"); continue }
+            e => fail e
+        }
+        ffmpeg("fit ${takes[i]}", ["-i", song, "-af", fit.filters(), "-ar", "48000", "-ac", "2", fitted.clone()])?
+        std.sys.Fs.write(mastered, scored_with(dir, sheet, fitted)?)?
+        let name = "${i + 1}-${takes[i][0..takes[i].len() - 4]}.mp4"
+        ffmpeg("put ${takes[i]} under the picture", ["-i", video.clone(), "-i", mastered.clone(), "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-shortest", "$out/$name"])?
+        names.push(", $name")
+    }
+    say("audition -> $out: $names")?
+}
+
+/// The film's master with another track in place of its score.
+priv fn scored_with(dir: str, sheet: cues.Sheet, file: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    try {
+        let film = studio.audio.Film.from_sheet(sheet)?
+        let has_track = film.track.is_some()
+        let was = film.track ?? studio.audio.Track { file: "", gain: 0.8, start_sec: 0.0, fade_out_sec: 0.6 }
+        film.track = .Some(studio.audio.Track { file: file.clone(), gain: was.gain, start_sec: was.start_sec, fade_out_sec: was.fade_out_sec })
+        // A film that has a track already says what sounds under it
+        if !has_track { film.mute = [part.clone() for part in SCORE_PARTS] }
+        let take = studio.audio.render(film, read_sounds(dir, film)?)?
+        studio.audio.master(std.mem.take(mut take.mix), film.target_lufs).wav
+    } catch {
+        studio.audio.Error { at, message } => fail Stop { why: "$at: $message" }
+        e => fail e
+    }
+}
+
+/// What a finished track replaces.
+priv const SCORE_PARTS: [str; 4] = ["sections", "chords", "bassline", "melody"]
+
+/// A tempo reader can hear half or double time: whichever of the three is closest to `target`.
+fn nearest_octave(tempo: f64, target: f64) -> f64 {
+    let best = tempo
+    for x in [tempo * 2.0, tempo / 2.0] { if std.f64.abs(target / x - 1.0) < std.f64.abs(target / best - 1.0) { best = x } }
+    best
+}
+
+fn last_line(text: str) -> str {
+    let lines = text.trim().split("\n")
+    lines[lines.len() - 1].clone()
+}
+
+/// A sound file's samples at 48 kHz, left and right in turn.
+fn samples_of(path: str) -> Vec<f32> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let dir = private_dir()?
+    defer delete_tree(dir)
+    ffmpeg("read $path", ["-i", path.clone(), "-vn", "-ac", "2", "-ar", "48000", "-f", "f32le", "$dir/samples"])?
+    let bytes = std.sys.Fs.read("$dir/samples")?
+    let out: Vec<f32> = Vec.with_capacity(bytes.len() / 4)
+    for i in 0..bytes.len() / 4 {
+        let b = i * 4
+        out.push(std.f32.from_bits(bytes[b].to_u32() | (bytes[b + 1].to_u32() << 8) | (bytes[b + 2].to_u32() << 16) | (bytes[b + 3].to_u32() << 24)))
+    }
+    out
+}
+
+/// Seconds before the sound starts: its first 5 ms that reach `ratio` of its peak.
+fn onset(samples: [f32], ratio: f64) -> f64 {
+    let peak = 0.0
+    for x in samples { peak = std.num.max(peak, std.f64.abs(x.to_f64())) }
+    for i in 0..samples.len { if std.f64.abs(samples[i].to_f64()) >= peak * ratio { return (i / 2 / 240 * 240).to_f64() / 48000.0 } }
+    0.0
+}

@@ -1,0 +1,326 @@
+/// Going from one scene to the next because something in the picture makes it happen. Each takes
+/// the two scenes as closures and calls only the ones that are visible.
+///
+/// ```blood
+/// push(mut c, stage, t, .Left, before, after)                      // shoved by something crossing the frame
+/// wipe(mut c, stage, truck.x, .Left, before, after); truck(mut c)  // the truck's edge uncovers the next scene
+/// iris(mut c, stage, button.cx(), button.cy(), t, before, after)   // opens from the click
+/// match_cut(mut c, stage, t, coin, wheel, before, after)           // one round thing becomes another
+/// whip_to(mut c, stage, t, .Right, before, after)                  // done at 0, as all of the below:
+/// // zoom_through, dissolve_to, melt_to, glass_wipe, turn_page
+/// ```
+namespace kit
+
+/// A whole scene moves the next one in. `from` is where the new one comes from.
+pub fn push(mut c: draw.Canvas, stage: draw.Rect, t: f64, from: Side, before: (mut draw.Canvas) -> () fails E, after: (mut draw.Canvas) -> () fails E) fails E {
+    let sideways = from == .Left || from == .Right
+    let far = if sideways { stage.w } else { stage.h }
+    let p = leave(t, far, weight: .Medium)
+    let sign = if from == .Right || from == .Below { 1.0f64 } else { -1.0f64 }
+    if p < 1.0 {
+        c.save()
+        if sideways { c.shift(-sign * far * p, 0.0) } else { c.shift(0.0, -sign * far * p) }
+        c.clip(stage)
+        before(mut c)?
+        c.restore()
+    }
+    if p > 0.0 {
+        c.save()
+        if sideways { c.shift(sign * far * (1.0 - p), 0.0) } else { c.shift(0.0, sign * far * (1.0 - p)) }
+        c.clip(stage)
+        after(mut c)?
+        c.restore()
+    }
+}
+
+/// The next scene lies behind an edge at `edge` (an x for a side, a y for above or below) and
+/// `from` says on which side of it. Draw the thing that carries the edge on top, a little wider
+/// than the cut, or there is no cause.
+pub fn wipe(mut c: draw.Canvas, stage: draw.Rect, edge: f64, from: Side, before: (mut draw.Canvas) -> () fails E, after: (mut draw.Canvas) -> () fails E) fails E {
+    let x = std.f64.max(stage.x, std.f64.min(stage.right(), edge))
+    let y = std.f64.max(stage.y, std.f64.min(stage.bottom(), edge))
+    let low = rect(stage.x, stage.y, x - stage.x, stage.h)
+    let high = rect(x, stage.y, stage.right() - x, stage.h)
+    let up = rect(stage.x, stage.y, stage.w, y - stage.y)
+    let down = rect(stage.x, y, stage.w, stage.bottom() - y)
+    let (new, old) = match from { .Left => (low, high), .Right => (high, low), .Above => (up, down), .Below => (down, up) }
+    if old.w > 0.0 && old.h > 0.0 {
+        c.save()
+        c.clip(old)
+        before(mut c)?
+        c.restore()
+    }
+    if new.w > 0.0 && new.h > 0.0 {
+        c.save()
+        c.clip(new)
+        after(mut c)?
+        c.restore()
+    }
+}
+
+/// The next scene opens as a circle from a point: a click, a lamp, a lens.
+pub fn iris(mut c: draw.Canvas, stage: draw.Rect, x: f64, y: f64, t: f64, before: (mut draw.Canvas) -> () fails E, after: (mut draw.Canvas) -> () fails E) fails E {
+    let far = std.f64.hypot(std.f64.max(x - stage.x, stage.right() - x), std.f64.max(y - stage.y, stage.bottom() - y))
+    let p = leave(t, far, weight: .Medium)
+    if p < 1.0 { before(mut c)? }
+    if p > 0.0 {
+        let r = far * p
+        let hole = around(x, y, 2.0 * r, 2.0 * r)
+        if p < 1.0 { c.shadow(hole, r, blur: 60.0 * p, color: hex(0x000000, 0.35 * (1.0 - p))) }
+        c.save()
+        c.clip(hole, r)
+        after(mut c)?
+        c.restore()
+    }
+}
+
+/// Cuts on a shape. The camera closes in on `here` until it lies exactly where `there` is in the
+/// new scene, and the cut falls at 0. When `here` is the larger of the two it is the new scene that
+/// starts close and pulls back. Shapes that lie far apart need a closer camera than their sizes do:
+/// then both scenes are closed in on at the cut, by the least that keeps the stage covered. Give
+/// both the same proportions, and keep the smaller one whole inside its scene.
+pub fn match_cut(mut c: draw.Canvas, stage: draw.Rect, t: f64, here: draw.Rect, there: draw.Rect, before: (mut draw.Canvas) -> () fails E, after: (mut draw.Canvas) -> () fails E) fails E {
+    let far = std.f64.hypot(here.cx() - there.cx(), here.cy() - there.cy()) + stage.h * 0.35
+    let small = if here.w < there.w { here } else { there }
+    let large = if here.w < there.w { there } else { here }
+    // How close the camera is: 0 shows the whole scene, 1 the match.
+    let k = if t < 0.0 { land(t, far, weight: .Medium) } else { 1.0 - leave(t, far, weight: .Medium) }
+    let same = large.w / small.w
+    let full = std.f64.max(same, covering(stage, small, large))
+    let s = std.f64.exp(std.f64.ln(full) * k)
+    let p = if full > 1.001 { (s - 1.0) / (full - 1.0) } else { k }
+    let close = (t < 0.0) == (here.w < there.w)
+    c.save()
+    c.clip(stage)
+    if close {
+        c.shift(lerp(small.cx(), large.cx(), p), lerp(small.cy(), large.cy(), p))
+        c.scale(s)
+        c.shift(-small.cx(), -small.cy())
+    } else if full > same {
+        // The larger shape grows by as much as the smaller one had to, so they still match.
+        c.zoom(std.f64.exp(std.f64.ln(full / same) * k), large.cx(), large.cy())
+    }
+    if t < 0.0 { before(mut c)? } else { after(mut c)? }
+    c.restore()
+}
+
+/// The least zoom that lets a scene move `small` onto `large` and still cover the stage. The move
+/// is a zoom about one fixed point, and the stage stays covered while that point is on it.
+priv fn covering(stage: draw.Rect, small: draw.Rect, large: draw.Rect) -> f64 {
+    let dx = large.cx() - small.cx()
+    let dy = large.cy() - small.cy()
+    let room_x = if dx > 0.0 { small.cx() - stage.x } else { stage.right() - small.cx() }
+    let room_y = if dy > 0.0 { small.cy() - stage.y } else { stage.bottom() - small.cy() }
+    // A shape that is whole on the stage has at least half its size of room.
+    1.0 + std.f64.max(std.f64.abs(dx) / std.f64.max(room_x, small.w * 0.5), std.f64.abs(dy) / std.f64.max(room_y, small.h * 0.5))
+}
+
+// --- through one picture made of both ----------------------------------------------------------
+//
+// These run before their cue: the next scene is whole and at rest at 0, `over` seconds after the
+// first change. To start on a cue instead, pass `t - over`.
+
+priv fn bare(mut c: draw.Canvas, stage: draw.Rect, scene: (mut draw.Canvas) -> () fails E) fails E {
+    c.save()
+    c.clip(stage)
+    scene(mut c)?
+    c.restore()
+}
+
+@derive(Copy)
+pub struct Eaten {
+    pub over: f64 = 0.9
+    /// As in [[Front]].
+    pub angle: f64 = 0.0
+    pub rough: f64 = 0.6
+    pub lump: f64 = 300.0
+    pub soft: f64 = 0.10
+    pub seed: u32 = 1
+}
+
+/// The first scene is eaten away in uneven patches, and the next one is behind it.
+pub fn dissolve_to(mut c: draw.Canvas, stage: draw.Rect, t: f64, before: (mut draw.Canvas) -> () fails E, after: (mut draw.Canvas) -> () fails E, how: Eaten = Eaten {}) needs { draw.Stage } fails E {
+    if t > -how.over { bare(mut c, stage, after)? }
+    if t < 0.0 {
+        dissolve(mut c, stage, clamp01(1.0 + t / how.over), angle: how.angle, rough: how.rough, lump: how.lump, soft: how.soft, seed: how.seed) { mut c => before(mut c)? }?
+    }
+}
+
+priv const CROSS: str = """
+// Where the first scene still is, as light. Both are read, so there is never a hole.
+static float4 kx_pair(Spot s, float2 a, float2 b, float k, float2 step_a, float2 step_b) {
+    float4 sum = 0;
+    if (k < 1) sum += s.along(0, a, step_a) * (1 - k);
+    if (k > 0) sum += s.along(1, b, step_b) * k;
+    return sum;
+}
+float4 kit_melt(Spot s) {
+    float k = s.num(0), amount = s.num(1);
+    float2 q = s.p / s.num(2), seed = fx::hash2(float2(s.num(3), 7)) * 40;
+    float2 flow = fx::curl(q + seed, s.t * 0.25) + 0.3 * fx::curl(q * 1.9 + seed + 9, s.t * 0.3);
+    // The first runs away from where it was, the next runs back into place.
+    float2 a = (s.p + flow * amount * k * k) / s.size, b = (s.p - flow * amount * (1 - k) * (1 - k)) / s.size;
+    float when = 0.5 + 0.5 * fx::fbm(q * 0.8 + seed + flow * 0.25, 3), part = smoothstep(0, 1, (k * 1.7 - when) / 0.7);
+    return Spot::unlight(kx_pair(s, a, b, part, 0, 0));
+}
+float4 kit_whip(Spot s) {
+    float2 way = float2(s.num(2), s.num(3));
+    float far = abs(way.x) > 0 ? s.size.x : s.size.y, blur = s.num(1);
+    // Three rooms in a row: the first scene, a mirror of both, the next scene.
+    int steps = clamp(int(abs(blur) * far / s.px / 6) + 1, 1, 96);
+    float2 one = abs(way) * blur / steps;
+    float along = dot(s.uv, abs(way));
+    if (way.x + way.y < 0) along = 1 - along;
+    float4 sum = 0;
+    for (int n = 0; n < steps; n++) {
+        float x = along + s.num(0) + blur * ((n + 0.5) / steps - 0.5);
+        float k = smoothstep(1.3, 1.7, x), u = way.x + way.y < 0 ? 1 - x : x;
+        float2 at = abs(way.x) > 0 ? float2(u, s.uv.y) : float2(s.uv.x, u);
+        sum += kx_pair(s, at, at, k, one, one);
+    }
+    return Spot::unlight(sum / steps);
+}
+float4 kit_rush(Spot s) {
+    float2 o = float2(s.num(3), s.num(4)), q = s.p - o;
+    float z = s.num(0), blur = s.num(1), deep = s.num(2);
+    float len = length(q) * abs(blur) / s.px;
+    int steps = clamp(int(len / 4) + 1, 1, 80);
+    float k = smoothstep(0.62, 0.86, z / deep);
+    float4 sum = 0;
+    for (int n = 0; n < steps; n++) {
+        float x = z + blur * ((n + 0.5) / steps - 0.5);
+        float2 a = q * exp(-x), b = q * exp(deep - x);
+        sum += kx_pair(s, (o + a) / s.size, (o + b) / s.size, k, a * blur / steps / s.size, b * blur / steps / s.size);
+    }
+    return Spot::unlight(sum / steps);
+}
+float4 kit_pane(Spot s) {
+    bool flat_way = s.num(3) > 0;
+    float x = flat_way ? s.p.x : s.p.y, half_width = s.num(1);
+    float u = (x - s.num(0)) / half_width, side = s.num(4);
+    if (abs(u) >= 1 + s.px / half_width) { bool next = u * side < 0; return next ? fx::straight(s.at(1, s.uv)) : fx::straight(s.at(0, s.uv)); }
+    // A flat slab with round edges, which throw what is behind them outward.
+    float v = saturate((abs(u) - 0.42) / 0.58), slope = 1 - sqrt(max(1 - v * v, 0.0));
+    float k = smoothstep(0.34, -0.34, u * side);
+    float4 c = 0;
+    for (int n = 0; n < 3; n++) {
+        float off = -sign(u) * slope * s.num(2) * (1 + 0.06 * (n - 1));
+        float2 at = s.uv + (flat_way ? float2(off, 0) : float2(0, off)) / s.size;
+        float4 here = kx_pair(s, at, at, k, 0, 0);
+        c[n] = here[n]; c.a = max(c.a, here.a);
+    }
+    float3 shown = Spot::unlight(c).rgb;
+    float edge = smoothstep(1 - 2.2 * s.px / half_width, 1.0, abs(u));
+    shown = mix(shown, float3(1), 0.05 + 0.30 * edge) - 0.10 * slope * (u > 0 ? 1 : 0.35);
+    float inside = saturate((1 - abs(u)) * half_width / s.px + 0.5);
+    float4 out_there = u * side < 0 ? fx::straight(s.at(1, s.uv)) : fx::straight(s.at(0, s.uv));
+    return float4(mix(out_there.rgb, saturate(shown), inside), max(out_there.a, c.a));
+}
+"""
+
+/// Both scenes as pictures, for a shader that shows them together. One that can't be seen isn't
+/// drawn, and the other stands in for it.
+priv fn both(mut c: draw.Canvas, stage: draw.Rect, first: bool, next: bool, before: (mut draw.Canvas) -> () fails E, after: (mut draw.Canvas) -> () fails E) -> Vec<draw.Image> fails E {
+    if !first { let b = c.capture(stage, after)?; return [b, b] }
+    let a = c.capture(stage, before)?
+    if !next { return [a, a] }
+    [a, c.capture(stage, after)?]
+}
+
+@derive(Copy)
+pub struct Melt {
+    pub over: f64 = 1.0
+    /// How far things are carried, in canvas units, and the size of the swirls.
+    pub amount: f64 = 60.0
+    pub size: f64 = 520.0
+    pub seed: u32 = 1
+}
+
+/// The first scene goes liquid, and the next one runs together out of it.
+pub fn melt_to(mut c: draw.Canvas, stage: draw.Rect, t: f64, before: (mut draw.Canvas) -> () fails E, after: (mut draw.Canvas) -> () fails E, how: Melt = Melt {}) needs { draw.Stage } fails E {
+    if t >= 0.0 { return bare(mut c, stage, after)? }
+    if t <= -how.over { return bare(mut c, stage, before)? }
+    let k = ease(1.0 + t / how.over)
+    let pics = both(mut c, stage, true, true, before, after)?
+    c.shade(made(CROSS, "kit_melt"), stage, [k, how.amount, how.size, how.seed.to_f64()], t: t, pictures: pics, moved: how.amount * k)
+}
+
+@derive(Copy)
+pub struct Whip { pub over: f64 = 0.55 }
+
+/// The camera is thrown sideways, everything streaks, and it stops on the next scene. `from` is
+/// where that one lies.
+pub fn whip_to(mut c: draw.Canvas, stage: draw.Rect, t: f64, from: Side, before: (mut draw.Canvas) -> () fails E, after: (mut draw.Canvas) -> () fails E, how: Whip = Whip {}) needs { draw.Stage } fails E {
+    if t >= 0.0 { return bare(mut c, stage, after)? }
+    if t <= -how.over { return bare(mut c, stage, before)? }
+    let p = 2.0 * thrown(1.0 + t / how.over)
+    let blur = 2.0 * (thrown(1.0 + (t + SHUTTER * 0.5) / how.over) - thrown(1.0 + (t - SHUTTER * 0.5) / how.over))
+    let way = match from { .Left => (-1.0f64, 0.0f64), .Right => (1.0f64, 0.0f64), .Above => (0.0f64, -1.0f64), .Below => (0.0f64, 1.0f64) }
+    let pics = both(mut c, stage, p - blur * 0.5 < 1.7, p + 1.0 + blur * 0.5 > 1.3, before, after)?
+    c.shade(made(CROSS, "kit_whip"), stage, [p, blur, way.0, way.1], pictures: pics)
+}
+
+/// Half of a 24th, the blur a film camera gives a whip whatever the frame rate.
+priv const SHUTTER: f64 = 1.0 / 48.0
+
+/// Quick to start and longer to settle, as an arm does it.
+priv fn thrown(x: f64) -> f64 { ease(std.f64.pow(clamp01(x), 0.8)) }
+
+@derive(Copy)
+pub struct Rush {
+    pub over: f64 = 0.65
+    /// How many times larger things get on the way.
+    pub deep: f64 = 7.0
+}
+
+/// The camera rushes in through a point of the first scene and comes out in the next.
+pub fn zoom_through(mut c: draw.Canvas, stage: draw.Rect, x: f64, y: f64, t: f64, before: (mut draw.Canvas) -> () fails E, after: (mut draw.Canvas) -> () fails E, how: Rush = Rush {}) needs { draw.Stage } fails E {
+    if t >= 0.0 { return bare(mut c, stage, after)? }
+    if t <= -how.over { return bare(mut c, stage, before)? }
+    let deep = std.f64.ln(how.deep)
+    let p = thrown(1.0 + t / how.over)
+    let blur = deep * (thrown(1.0 + (t + SHUTTER * 0.5) / how.over) - thrown(1.0 + (t - SHUTTER * 0.5) / how.over))
+    let pics = both(mut c, stage, p < 0.86, p > 0.62, before, after)?
+    c.shade(made(CROSS, "kit_rush"), stage, [deep * p, blur, deep, x - stage.x, y - stage.y], pictures: pics)
+}
+
+@derive(Copy)
+pub struct Pane {
+    pub over: f64 = 1.1
+    /// The slab's width as a share of the stage, and how far its round edges throw what is behind.
+    pub width: f64 = 0.34
+    pub bend: f64 = 150.0
+}
+
+/// A slab of clear glass slides across, and the next scene is what it leaves behind. `from` is
+/// where the glass comes in.
+pub fn glass_wipe(mut c: draw.Canvas, stage: draw.Rect, t: f64, from: Side, before: (mut draw.Canvas) -> () fails E, after: (mut draw.Canvas) -> () fails E, how: Pane = Pane {}) needs { draw.Stage } fails E {
+    if t >= 0.0 { return bare(mut c, stage, after)? }
+    if t <= -how.over { return bare(mut c, stage, before)? }
+    let sideways = from == .Left || from == .Right
+    let far = if sideways { stage.w } else { stage.h }
+    let half = far * how.width * 0.5
+    let p = ease(1.0 + t / how.over)
+    let run = lerp(-half, far + half, p)
+    let forward = from == .Left || from == .Above
+    let pics = both(mut c, stage, true, true, before, after)?
+    c.shade(made(CROSS, "kit_pane"), stage, [if forward { run } else { far - run }, half, how.bend, if sideways { 1.0 } else { 0.0 }, if forward { 1.0 } else { -1.0 }], pictures: pics, moved: run)
+}
+
+@derive(Copy)
+pub struct Turn {
+    pub over: f64 = 1.1
+    /// As in [[Curl]]: a wide, soft roll for a big page.
+    pub angle: f64 = -2.90
+    pub radius: f64 = 170.0
+}
+
+/// The first scene is a sheet of paper that is turned over, off the next one.
+pub fn turn_page(mut c: draw.Canvas, stage: draw.Rect, t: f64, before: (mut draw.Canvas) -> () fails E, after: (mut draw.Canvas) -> () fails E, how: Turn = Turn {}) needs { draw.Stage } fails E {
+    if t > -how.over { bare(mut c, stage, after)? }
+    if t >= 0.0 { return }
+    c.save()
+    c.clip(stage)
+    page_curl(mut c, stage, ease(1.0 + t / how.over), angle: how.angle, radius: how.radius) { mut c => before(mut c)? }?
+    c.restore()
+}

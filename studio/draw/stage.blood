@@ -1,0 +1,185 @@
+/// The questions a scene may ask while drawing: how wide is this text, how big is this picture.
+/// Every answer depends only on what was asked, so a frame still draws the same every time. A
+/// scene that `needs` anything else (a clock, a file, randomness) doesn't compile.
+namespace draw
+
+/// Which way a line reads, which decides where a mark beside a word goes: the `!` of `API!` sits on
+/// the word's left in an Arabic line. `Auto` takes it from the first letter, which is right for a
+/// whole line; name it when you draw a line word by word.
+@derive(Copy, Eq)
+pub enum Direction { Auto, LeftToRight, RightToLeft }
+
+/// How a typeface is set. Every field has a default, so name only what you change:
+/// `font("Inter", 48.0, weight: 600.0, tracking: -0.02)`.
+@derive(Eq)
+pub struct Face {
+    pub weight: f64 = 400.0
+    pub italic: bool = false
+    /// Letter spacing in ems, like CSS.
+    pub tracking: f64 = 0.0
+    /// Line height as a multiple of the size; 0 uses the font's own.
+    pub leading: f64 = 0.0
+    /// OpenType features: `"tnum,ss01"`.
+    pub features: str = ""
+    /// Variable-font axes beyond weight: `"wdth=80,slnt=-6"`.
+    pub axes: str = ""
+    pub direction: Direction = .Auto
+}
+
+/// A typeface at a size. Build one with [[font]].
+@derive(Eq)
+pub struct Type { pub family: str, pub size: f64, pub how: Face }
+
+/// `"system"` is San Francisco, `"mono"` its monospaced sibling. A family that isn't installed
+/// fails the render instead of falling back.
+pub fn font(family: str, size: f64, move how: Face = Face {}) -> Type { Type { family: family.clone(), size, how } }
+
+pub fn Type.at(t: Type, size: f64) -> Type { Type { family: t.family.clone(), size, how: t.how.clone() } }
+
+@derive(Copy, Eq)
+pub enum Align { Left, Center, Right }
+
+/// One laid-out glyph. `x`, `y` is its place on the baseline, relative to the block's top left.
+@repr(C) @derive(Copy)
+pub struct Glyph {
+    priv shape: u32 = 0
+    priv texture: u32 = 0
+    /// Byte offset in the text this glyph came from.
+    pub cluster: u32 = 0
+    pub line: u32 = 0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub advance: f32 = 0.0
+    pub size: f32 = 0.0
+    /// Ink box relative to the baseline point, in ems.
+    pub bx: f32 = 0.0
+    pub by: f32 = 0.0
+    pub bw: f32 = 0.0
+    pub bh: f32 = 0.0
+    /// Byte offset where the piece that must move as one starts. Glyphs that share it belong
+    /// together: a letter and its accent, a Khmer stack, Arabic letters whose strokes join.
+    pub letter: u32 = 0
+    priv font: u32 = 0
+    priv glyph: u32 = 0
+    priv spare: u32 = 0
+}
+/// Whether it is a picture, as emoji are: it has no outline, so it can't be stroked or morphed, and
+/// it keeps its own colours.
+pub fn Glyph.is_picture(g: Glyph) -> bool { g.texture != 0 }
+
+@repr(C) @derive(Copy)
+pub struct Metrics {
+    pub width: f32 = 0.0
+    pub height: f32 = 0.0
+    pub ascent: f32 = 0.0
+    pub descent: f32 = 0.0
+    pub lines: u32 = 0
+    pub glyphs: u32 = 0
+    /// From the block's top to its first baseline.
+    pub first_baseline: f32 = 0.0
+    pub line_height: f32 = 0.0
+}
+
+/// Text ready to draw or to animate glyph by glyph.
+pub struct Block { pub glyphs: Vec<Glyph>, pub m: Metrics }
+
+pub fn Block.width(b: Block) -> f64 { b.m.width.to_f64() }
+pub fn Block.height(b: Block) -> f64 { b.m.height.to_f64() }
+
+/// A picture on the GPU, or a surface drawn earlier in the same frame.
+@derive(Copy, Eq)
+pub struct Image { priv texture: u32, pub w: f64, pub h: f64, priv stamp: u32 = 0 }
+
+/// A texture drawn by another native package. `stamp` must change whenever its pixels do, or a
+/// frame that shows new pixels is taken for a held one.
+pub fn Image.native(texture: u32, w: f64, h: f64, stamp: u32) -> Image { Image { texture, w, h, stamp } }
+
+/// A film's own shader, ready to draw with [[Canvas.shade]].
+@derive(Copy, Eq)
+pub struct Program { priv id: u32 }
+
+pub service Stage {
+    /// Lays out text. With a `width` it wraps; `\n` always breaks.
+    fn layout(text: str, face: Type, width: f64, align: Align) -> Block;
+    /// The same letter with some variable-font axes changed, `"wght=640"`: another shape and
+    /// advance in the same place. A face without that axis gives the letter back as it was.
+    fn vary(g: Glyph, axes: str) -> Glyph;
+    /// A letter's outline with its baseline point at 0, 0. Empty for a space or an emoji. See [[text_path]].
+    fn letter(g: Glyph) -> Path;
+    fn image(path: str) -> Image;
+    /// The frame of a video showing at `seconds`. Reading forward is fast; jumping back reopens it.
+    fn footage(path: str, seconds: f64) -> Image;
+    /// Metal source with `float4 name(Spot s)`, compiled once. See `Spot` in `host/draw.metal`.
+    fn program(source: str, name: str) -> Program;
+    /// An outline's id on the GPU, and its bounds.
+    fn outline(p: Outline) -> (u32, Rect);
+}
+
+/// Path data ready for the host. Scenes build a [[Path]] instead.
+pub struct Outline {
+    verbs: Vec<u8>
+    points: Vec<f32>
+    width: f64 = 0.0
+    cap: u32 = 0
+    join: u32 = 0
+    dash: Vec<f32>
+    phase: f64 = 0.0
+    even_odd: bool = false
+    tolerance: f64 = 0.05
+}
+
+/// The live stage. It reads through the native host and nothing else.
+pub layer Stage.Metal: Stage needs { Host } {
+    fn layout(text: str, face: Type, width: f64, align: Align) -> Block {
+        let italic = if face.how.italic { "1" } else { "0" }
+        let id = Host.font("${face.family}|${face.how.weight}|$italic|${face.how.features}|${face.how.axes}")
+        let way: u32 = match face.how.direction { .Auto => 0, .LeftToRight => 256, .RightToLeft => 512 }
+        let side: u32 = way + match align { .Left => 0, .Center => 1, .Right => 2 }
+        let m = Metrics {}
+        let glyphs = Vec.filled<Glyph>(text.len() + 8, Glyph {})
+        let n = Host.layout(id, face.size.to_f32(), face.how.tracking.to_f32(), face.how.leading.to_f32(), width.to_f32(), side, text, mut glyphs, mut m).to_u64()
+        if n > glyphs.len() {
+            glyphs = Vec.filled<Glyph>(n, Glyph {})
+            let _ = Host.layout(id, face.size.to_f32(), face.how.tracking.to_f32(), face.how.leading.to_f32(), width.to_f32(), side, text, mut glyphs, mut m)
+        }
+        glyphs.truncate(n)
+        Block { glyphs: move glyphs, m }
+    }
+    fn vary(g: Glyph, axes: str) -> Glyph {
+        let out = g
+        Host.glyph(g.font, g.glyph, axes, mut out)
+        out
+    }
+    fn letter(g: Glyph) -> Path {
+        let verbs = Vec.filled<u8>(256, 0)
+        let points = Vec.filled<f32>(1024, 0.0)
+        let numbers: u32 = 0
+        let n = Host.glyph_path(g.font, g.glyph, mut verbs, mut points, mut numbers).to_u64()
+        if n > verbs.len() || numbers.to_u64() > points.len() {
+            verbs = Vec.filled<u8>(n, 0)
+            points = Vec.filled<f32>(numbers.to_u64(), 0.0)
+            let _ = Host.glyph_path(g.font, g.glyph, mut verbs, mut points, mut numbers)
+        }
+        poured(verbs.view_of()[0..n], points, g.size.to_f64())
+    }
+    fn image(path: str) -> Image {
+        let w: u32 = 0
+        let h: u32 = 0
+        let texture = Host.image(path, mut w, mut h)
+        Image { texture, w: w.to_f64(), h: h.to_f64() }
+    }
+    fn footage(path: str, seconds: f64) -> Image {
+        let w: u32 = 0
+        let h: u32 = 0
+        let stamp: u32 = 0
+        let texture = Host.footage(path, seconds, mut w, mut h, mut stamp)
+        Image { texture, w: w.to_f64(), h: h.to_f64(), stamp }
+    }
+    fn program(source: str, name: str) -> Program { Program { id: Host.program(source, name) } }
+    fn outline(p: Outline) -> (u32, Rect) {
+        let b: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        let eo: u32 = if p.even_odd { 1 } else { 0 }
+        let id = Host.path(p.verbs, p.points, p.width.to_f32(), p.cap, p.join, p.dash, p.phase.to_f32(), p.tolerance.to_f32(), eo, mut b)
+        (id, Rect { x: b[0].to_f64(), y: b[1].to_f64(), w: (b[2] - b[0]).to_f64(), h: (b[3] - b[1]).to_f64() })
+    }
+}

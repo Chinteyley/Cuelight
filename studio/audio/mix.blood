@@ -1,0 +1,181 @@
+/// Ducking, the sum, and the per-frame telemetry scenes react to.
+namespace studio.audio
+
+/// Follows a peak instantly and lets go over `release`.
+@inline
+priv fn follow(env: f64, x: f64, release: f64) -> f64 { if x > env { x } else { env * release } }
+
+/// Sums the buses: music and bass dip under the kick, music under foley, and all of the score under
+/// a voice. Returns the saturated mix before mastering.
+priv fn mix(t: Take, kick: [f32], film: Film, pal: Palette, pool: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let n = t.samples
+    let out: Vec<f32> = Vec.with_capacity(n * 2)
+    let depth = 1.0 - db(-film.sidechain_db)
+    let under = 1.0 - db(-film.voice_duck_db)
+    let k_env = 0.0
+    let f_env = 0.0
+    let v_env = 0.0
+    let k_rel = std.f64.exp(-1.0 / (0.095 * SR))
+    let f_rel = std.f64.exp(-1.0 / (0.055 * SR))
+    let v_att = std.f64.exp(-1.0 / (0.03 * SR))
+    let v_rel = std.f64.exp(-1.0 / (0.28 * SR))
+    let air = Air.new(film, pal.tape)
+    for i in 0..n {
+        let j = i * 2
+        if kick.len > 0 { k_env = follow(k_env, kick[i].abs().to_f64(), k_rel) }
+        let l = 0.0
+        let r = 0.0
+        if !t.foley.is_empty() {
+            l = t.foley[j].to_f64()
+            r = t.foley[j + 1].to_f64()
+            f_env = follow(f_env, hi(std.f64.abs(l), std.f64.abs(r)), f_rel)
+        }
+        let clear = 1.0
+        if !t.voice.is_empty() {
+            // 40 ms ahead: the music starts dipping before the first syllable, not after it
+            let a = std.num.min(n - 1, i + 1920) * 2
+            let v = lo(1.0, hi(t.voice[a].abs().to_f64(), t.voice[a + 1].abs().to_f64()) * 4.0)
+            v_env = if v > v_env { v + (v_env - v) * v_att } else { v_env * v_rel }
+            clear = 1.0 - lo(1.0, v_env) * under
+            l += t.voice[j].to_f64()
+            r += t.voice[j + 1].to_f64()
+        }
+        let score_l = 0.0
+        let score_r = 0.0
+        if !t.drums.is_empty() {
+            let g = 1.0 - (1.0 - clear) * 0.6
+            score_l += t.drums[j].to_f64() * g
+            score_r += t.drums[j + 1].to_f64() * g
+        }
+        if !t.bass.is_empty() {
+            let v = t.bass[i].to_f64() * hi(0.45, 1.0 - lo(1.0, k_env * 1.35) * depth * 0.85) * clear
+            score_l += v
+            score_r += v
+        }
+        if !t.music.is_empty() {
+            let g = hi(0.38, 1.0 - lo(1.0, k_env * 1.4) * depth - lo(1.0, f_env * 0.9) * 0.22) * clear
+            score_l += t.music[j].to_f64() * g
+            score_r += t.music[j + 1].to_f64() * g
+        }
+        if !t.track.is_empty() {
+            score_l += t.track[j].to_f64() * clear
+            score_r += t.track[j + 1].to_f64() * clear
+        }
+        let g = if t.breath.is_empty() { 1.0 } else { t.breath[i].to_f64() }
+        let (al, ar) = air.step(i, pool)
+        out.push((score_l * g + l + al).to_f32())
+        out.push((score_r * g + r + ar).to_f32())
+    }
+    let drive = pal.drive
+    std.tasks.par_for_chunks_mut(mut out, TILE * 2) { tile, mut chunk =>
+        for i in 0..chunk.len {
+            let at = tile * TILE + i / 2
+            // A 0.22 s fade so the tail never clicks
+            let tail = if at + 10560 > n { (n - at).to_f64() / 10560.0 } else { 1.0 }
+            chunk[i] = (soft(chunk[i].to_f64() * drive) * tail).to_f32()
+        }
+    }
+    out
+}
+
+/// The room tone under everything and, on a tape palette, its hiss and crackle.
+priv struct Air { tone: f64, depth: f64, lp: f64, hp: f64, rng: Rng, tick: u64, amp: f64 }
+
+fn Air.new(film: Film, tape: f64) -> Air {
+    let rng = Rng.new(film.seed ^ 0x9e3779b9)
+    let tick = nearest(rng.draw() * 0.4 * SR).to_u64()
+    let a = Air { tone: film.room_tone, depth: tape, lp: 0.0, hp: 0.0, rng: move rng, tick, amp: 0.0 }
+    a.strike()
+    a
+}
+
+/// Draws the loudness of the crackle at `tick`.
+fn Air.strike(mut a: Air) {
+    let level = 0.3 + a.rng.draw() * 0.7
+    a.amp = if a.rng.draw() < 0.5 { -level } else { level }
+}
+
+@inline
+fn Air.step(mut a: Air, i: u64, pool: [f32]) -> (f64, f64) {
+    let tone = 0.0
+    if a.tone > 0.0 {
+        a.lp += 0.022 * (hiss(pool, i * 17) - a.lp)
+        tone = a.lp * 3.0 * a.tone
+    }
+    if a.depth <= 0.0 { return (tone, tone) }
+    let x = hiss(pool, i * 11 + 7)
+    a.hp += 0.3 * (x - a.hp)
+    let grit = (x - a.hp) * 0.006
+    if i >= a.tick {
+        // A tick lasts 1.5 ms; the next is 80 to 580 ms later, so ticks never overlap
+        let k = i - a.tick
+        grit += a.amp * expo(-k.to_f64() / 14.0) * hiss(pool, a.tick + k * 5) * 0.03
+        if k == 71 {
+            a.tick += nearest((0.08 + a.rng.draw() * 0.5) * SR).to_u64()
+            a.strike()
+        }
+    }
+    (tone + grit * a.depth, tone + grit * a.depth * 0.92)
+}
+
+/// `assets/telemetry.js`: eight envelopes, one value per frame, `0..1`.
+priv fn telemetry(t: Take, kick: [f32], snare: [f32], motif: [f32], film: Film) -> str needs { std.tasks.Tasks } {
+    let none: Vec<f32> = []
+    let bands: [(str, [f32], u64, f64); 7] = [
+        ("kick", kick, 1, 4.5), ("snare", snare, 1, 4.0), ("bass", t.bass, 1, 6.0), ("motif", motif, 1, 7.0)
+        ("voice", t.voice, 2, 4.0), ("foley", t.foley, 2, 3.5), ("rms", t.mix, 2, 5.0)
+    ]
+    let ids: Vec<u64> = [i for i in 0..7]
+    let rows = std.tasks.par_map_dynamic(ids, 1) { id =>
+        let (name, xs, ch, decay) = bands[id]
+        envelope(name, xs, ch, if id == 2 { t.breath.view_of() } else { none.view_of() }, decay, film)
+    }
+    let out = std.bytes.Bytes.with_capacity(film.total_frames * 56 + 256)
+    out.push_str("/* Auto-generated per-frame audio telemetry from isolated stems. */\nwindow.TEL_DATA = {\"fps\":${film.fps},\"totalFrames\":${film.total_frames},\"bpm\":${film.bpm}")
+    for row in rows { out.push_str(row) }
+    out.push_str("};\n")
+    out.to_str() ?? ""
+}
+
+/// One `,"name":[…]` row: each frame's RMS against the loudest frame, falling over `decay` frames.
+priv fn envelope(name: str, xs: [f32], ch: u64, breath: [f32], decay: f64, film: Film) -> str {
+    let spf = film.samples_per_frame
+    let level: Vec<f64> = Vec.filled(film.total_frames, 0.0)
+    let top = 0.000001
+    if xs.len > 0 {
+        for f in 0..film.total_frames {
+            let sum = 0.0
+            for i in (f * spf)..((f + 1) * spf) {
+                let v = if ch == 1 { xs[i].to_f64() } else { 0.5 * (xs[i * 2].abs() + xs[i * 2 + 1].abs()).to_f64() }
+                if breath.len > 0 { v *= breath[i].to_f64() }
+                sum += v * v
+            }
+            level[f] = std.f64.sqrt(sum / spf.to_f64())
+            top = hi(top, level[f])
+        }
+    }
+    let k = std.f64.exp(-1.0 / hi(1.0, decay))
+    let out = std.bytes.Bytes.with_capacity(film.total_frames * 8 + 16)
+    out.push_str(",\"$name\":[")
+    let env = 0.0
+    for f in 0..film.total_frames {
+        env = follow(env, level[f] / top, k)
+        if f > 0 { out.push_byte(',') }
+        push_unit(mut out, lo(1.0, env))
+    }
+    out.push_byte(']')
+    out.to_str() ?? ""
+}
+
+/// Writes a number in `0..1` to four places, without trailing zeros.
+priv fn push_unit(mut out: std.bytes.Bytes, x: f64) {
+    let q = nearest(x * 10000.0).to_u64()
+    if q % 10000 == 0 { out.push_u64(q / 10000); return }
+    out.push_str("0.")
+    let place: u64 = 1000
+    while q > 0 {
+        out.push_u64(q / place)
+        q = q % place
+        place = place / 10
+    }
+}

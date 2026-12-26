@@ -1,0 +1,156 @@
+/// Shapes that change over time: twist, bend, ripple, wave like a flag, or turn into one another. Each
+/// takes a shape and gives back another, so they chain, and time goes in as a number:
+///
+/// ```blood
+/// s.add(poster(0.6, 0.4).fine(0.01).flag(t), cloth, at(0.0, 1.2, 0.0))
+/// s.add(slab(letters("bend", face).tall(0.1), 0.02).fine(0.004).twist(90.0 * k), plastic())
+/// ```
+///
+/// Only corners move, so give large flat faces some first: [[Shape.fine]]. What changes while the shutter
+/// is open is blurred like any other motion.
+namespace world
+
+enum Change {
+    Twist { degrees: f64 }
+    Bend { degrees: f64 }
+    Ripple { t: f64, height: f64, length: f64, speed: f64 }
+    Flag { t: f64, gust: f64, folds: f64, speed: f64 }
+    Toward { shape: Vec<Shape>, k: f64 }
+}
+
+priv fn changed(move s: Shape, move how: Change, nums: [f64]) -> Shape {
+    let d = Digest {}
+    d.word(s.key)
+    for n in nums { d.num(n) }
+    Shape { key: d.h, make: .Changed { from: [move s], how } }
+}
+
+/// The same shape with no edge longer than `step` metres, so it can bend. Made once.
+pub fn Shape.fine(move s: Shape, step: f64) -> Shape {
+    let d = Digest {}
+    d.word(s.key); d.word(20); d.num(step)
+    Shape { key: d.h, make: .Fine { from: [move s], step } }
+}
+
+/// Turns the top against the bottom, about the vertical.
+pub fn Shape.twist(move s: Shape, degrees: f64) -> Shape { changed(move s, move .Twist { degrees }, [21.0, degrees]) }
+/// Curls the thing over its height like a strip of paper, keeping its length and its foot in place.
+/// Positive brings the top toward you.
+pub fn Shape.bend(move s: Shape, degrees: f64) -> Shape { changed(move s, move .Bend { degrees }, [22.0, degrees]) }
+/// Waves running to the right along the thing's flat side, `height` and `length` in metres, at `speed`
+/// metres per second. `t` is seconds.
+pub fn Shape.ripple(move s: Shape, t: f64, height: f64 = 0.005, length: f64 = 0.08, speed: f64 = 0.1) -> Shape {
+    changed(move s, move .Ripple { t, height, length, speed }, [23.0, t, height, length, speed])
+}
+/// Cloth held along its left edge, in a wind from the left. It folds without stretching. `gust` is how
+/// steep the folds get, in degrees, `folds` how many fit along it, `speed` how fast they run, in metres
+/// per second.
+pub fn Shape.flag(move s: Shape, t: f64, gust: f64 = 32.0, folds: f64 = 1.4, speed: f64 = 0.8) -> Shape {
+    changed(move s, move .Flag { t, gust, folds, speed }, [24.0, t, gust, folds, speed])
+}
+/// Part of the way to another shape with the same triangles: the same shape after another change, or
+/// a [[Mesh]] whose corners were moved. `k` is 0 to 1.
+pub fn Shape.toward(move s: Shape, move to: Shape, k: f64) -> Shape {
+    let d = Digest {}
+    d.word(s.key); d.word(25); d.word(to.key); d.num(k)
+    Shape { key: d.h, make: .Changed { from: [move s], how: .Toward { shape: [move to], k } } }
+}
+
+/// Whether the corners of one can slide to those of the other while the shutter is open.
+fn Shape.pairs_with(a: Shape, b: Shape) -> bool {
+    if a.make is .Changed { from, .. } { return from[0].pairs_with(b) }
+    if b.make is .Changed { from, .. } { return a.pairs_with(from[0]) }
+    if a.make is .Built { mesh: p } && b.make is .Built { mesh: q } { return p.verts.len() == q.verts.len() && p.tris.len() == q.tris.len() }
+    a.key == b.key
+}
+
+/// Moves every corner through `f`, metres to metres, and turns the way it faces along with it.
+pub fn Mesh.each(move m: Mesh, f: ((f64, f64, f64)) -> (f64, f64, f64)) -> Mesh { Mesh { verts: pushed(move m.verts, f), tris: move m.tris } }
+
+priv fn pushed(move verts: Vec<Vertex>, f: ((f64, f64, f64)) -> (f64, f64, f64)) -> Vec<Vertex> {
+    let e = 1e-5
+    for v in mut verts {
+        let p = (v.p.x.to_f64(), v.p.y.to_f64(), v.p.z.to_f64())
+        let n = (v.n.x.to_f64(), v.n.y.to_f64(), v.n.z.to_f64())
+        // Two directions along the surface, and where they go
+        let a = unit(across(if std.f64.abs(n.1) < 0.9 { (0.0, 1.0, 0.0) } else { (1.0, 0.0, 0.0) }, n))
+        let b = across(n, a)
+        let q = f(p)
+        let qa = f((p.0 + a.0 * e, p.1 + a.1 * e, p.2 + a.2 * e))
+        let qb = f((p.0 + b.0 * e, p.1 + b.1 * e, p.2 + b.2 * e))
+        let to = unit(across((qa.0 - q.0, qa.1 - q.1, qa.2 - q.2), (qb.0 - q.0, qb.1 - q.1, qb.2 - q.2)))
+        v.p = v3(q.0, q.1, q.2)
+        if to != (0.0, 0.0, 0.0) { v.n = v3(to.0, to.1, to.2) }
+    }
+    verts
+}
+priv fn across(a: (f64, f64, f64), b: (f64, f64, f64)) -> (f64, f64, f64) { (a.1 * b.2 - a.2 * b.1, a.2 * b.0 - a.0 * b.2, a.0 * b.1 - a.1 * b.0) }
+priv fn unit(a: (f64, f64, f64)) -> (f64, f64, f64) {
+    let l = std.f64.sqrt(a.0 * a.0 + a.1 * a.1 + a.2 * a.2)
+    if l < 1e-30 { (0.0, 0.0, 0.0) } else { (a.0 / l, a.1 / l, a.2 / l) }
+}
+
+fn Change.apply(c: Change, move verts: Vec<Vertex>, to: Vec<Vertex>) -> Vec<Vertex> {
+    let lo = math.Vec3.new(1e30, 1e30, 1e30)
+    let hi = math.Vec3.new(-1e30, -1e30, -1e30)
+    for v in verts { lo = lo.min(v.p); hi = hi.max(v.p) }
+    let foot = lo.y.to_f64()
+    let tall = std.f64.max((hi.y - lo.y).to_f64(), 1e-9)
+    match c {
+        .Twist { degrees } => {
+            let k = degrees * std.f64.PI / 180.0 / tall
+            pushed(move verts) { p =>
+                let a = (p.1 - foot) * k
+                (p.0 * std.f64.cos(a) + p.2 * std.f64.sin(a), p.1, p.2 * std.f64.cos(a) - p.0 * std.f64.sin(a))
+            }
+        }
+        .Bend { degrees } => {
+            let k = degrees * std.f64.PI / 180.0 / tall
+            if std.f64.abs(k) < 1e-6 { return verts }
+            pushed(move verts) { p =>
+                let a = (p.1 - foot) * k
+                let r = 1.0 / k - p.2 // from the middle of the curl, which is in front
+                (p.0, foot + r * std.f64.sin(a), 1.0 / k - r * std.f64.cos(a))
+            }
+        }
+        .Ripple { t, height, length, speed } => {
+            let k = std.f64.TAU / length
+            let lying = (hi.y - lo.y) < (hi.z - lo.z)
+            pushed(move verts) { p =>
+                let d = height * std.f64.sin(k * (p.0 - speed * t))
+                if lying { (p.0, p.1 + d, p.2) } else { (p.0, p.1, p.2 + d) }
+            }
+        }
+        .Flag { t, gust, folds, speed } => {
+            let left = lo.x.to_f64()
+            let long = std.f64.max((hi.x - lo.x).to_f64(), 1e-9)
+            let k = std.f64.TAU * folds / long
+            let steep = gust * std.f64.PI / 180.0
+            pushed(move verts) { p =>
+                // Its slope at every point along it is given, and walking along gives the place, so it can't
+                // stretch. Folds lean a little, and grow away from the pole.
+                let lag = (p.1 - foot) / long * 1.6
+                let lean = 0.0
+                let x = left
+                let z = 0.0
+                let far = p.0 - left
+                let step = far / 16.0
+                for i in 0..17u64 {
+                    let at_ = if i == 16 { far } else { step * (i.to_f64() + 0.5) }
+                    let go = k * (at_ - speed * t)
+                    lean = steep * (0.4 + 0.6 * at_ / long) * (0.8 * std.f64.sin(go + lag) + 0.3 * std.f64.sin(2.3 * k * at_ - 1.7 * k * speed * t + 1.1 + 0.6 * lag))
+                    if i < 16 { x += step * std.f64.cos(lean); z += step * std.f64.sin(lean) }
+                }
+                (x - p.2 * std.f64.sin(lean), p.1 - 0.05 * far * far / long, z + p.2 * std.f64.cos(lean))
+            }
+        }
+        .Toward { k, .. } => {
+            let w = k.to_f32()
+            for i in 0..std.num.min(verts.len(), to.len()) {
+                verts[i].p = verts[i].p.lerp(to[i].p, w)
+                verts[i].n = verts[i].n.lerp(to[i].n, w).normalize_or_zero()
+            }
+            verts
+        }
+    }
+}

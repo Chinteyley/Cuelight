@@ -1,0 +1,77 @@
+/// A hero frame's object: how much of the frame it spans, and how far its brightness stands from
+/// the ground around it.
+namespace studio.qa
+
+pub struct Figure {
+    /// Share of the frame's width, or height for a portrait film.
+    pub share: f64
+    pub portrait: bool
+    /// Mean luma, 0 to 1, of the object and of a 40 px ring of ground around it.
+    pub object: f64
+    pub ground: f64
+}
+
+priv const RING_PX: u64 = 40
+priv const SPAN: f64 = 0.60
+priv const APART: f64 = 0.25
+
+/// `mask` is the object alone, white on black. `.None` when it is empty.
+pub fn Figure.of(frame: image.Image, mask: image.Image, portrait: bool) -> Option<Figure> fails { image.Error } {
+    let w = frame.w.to_u64()
+    let h = frame.h.to_u64()
+    let grays = Vec.with_capacity<u8>(mask.pixels.len())
+    for i in 0..mask.pixels.len() / 4 {
+        let l = (mask.pixels[4 * i].to_u32() * 19595 + mask.pixels[4 * i + 1].to_u32() * 38470 + mask.pixels[4 * i + 2].to_u32() * 7471 + 32768) >> 16
+        for _c in 0..3 { grays.push(l.to_u8()) }
+        grays.push(255)
+    }
+    let gray = image.Image { w: mask.w, h: mask.h, pixels: move grays }
+    if gray.w != frame.w || gray.h != frame.h { gray = image.resample(gray, frame.w, frame.h, .Bicubic)? }
+
+    // City-block distance to the object, in two sweeps.
+    let far = w + h
+    let d = Vec.with_capacity<u64>(w * h)
+    for i in 0..w * h {
+        let best = if gray.pixels[4 * i] > 127 { 0 } else { far }
+        if i % w > 0 { best = std.num.min(best, d[i - 1] + 1) }
+        if i >= w { best = std.num.min(best, d[i - w] + 1) }
+        d.push(best)
+    }
+    let lo = if portrait { h } else { w }
+    let hi: u64 = 0
+    let object = 0.0
+    let ground = 0.0
+    let inside: u64 = 0
+    let around: u64 = 0
+    for back in 0..w * h {
+        let i = w * h - 1 - back
+        if i % w + 1 < w { d[i] = std.num.min(d[i], d[i + 1] + 1) }
+        if i + w < w * h { d[i] = std.num.min(d[i], d[i + w] + 1) }
+        if d[i] > RING_PX { continue }
+        let p = frame.pixels[4 * i..4 * i + 3]
+        let luma = (0.299 * p[0].to_f64() + 0.587 * p[1].to_f64() + 0.114 * p[2].to_f64()) / 255.0
+        if d[i] > 0 { ground += luma; around += 1; continue }
+        object += luma
+        inside += 1
+        let at = if portrait { i / w } else { i % w }
+        lo = std.num.min(lo, at)
+        hi = std.num.max(hi, at)
+    }
+    if inside == 0 { return .None }
+    .Some(Figure {
+        share: (hi - lo + 1).to_f64() / (if portrait { h } else { w }).to_f64(), portrait,
+        object: object / inside.to_f64(), ground: if around == 0 { object / inside.to_f64() } else { ground / around.to_f64() },
+    })
+}
+
+pub fn Figure.apart(f: Figure) -> f64 { std.f64.abs(f.object - f.ground) }
+pub fn Figure.passes(f: Figure) -> bool { f.share >= SPAN && f.apart() >= APART }
+
+priv fn word(ok: bool) -> str { if ok { "ok   " } else { "FAIL " } }
+
+pub fn Figure.lines(f: Figure) -> Vec<str> {
+    [
+        "${word(f.share >= SPAN)} size    ${percent(f.share)} of the frame's ${if f.portrait { "height" } else { "width" }} (60% at least)",
+        "${word(f.apart() >= APART)} figure  object ${fix(f.object, 3)}, ground ring ${fix(f.ground, 3)}: ${fix(f.apart(), 3)} apart (0.25 at least)",
+    ]
+}

@@ -1,0 +1,130 @@
+/// Heavy simulations from Bloodshot, as clips a scene plays: a film's `bloodshot/smoke.blood`
+/// becomes `.build/bloodshot/smoke.mov`, and `world.bloodshot("smoke", t)` shows it.
+///
+/// A clip is made once and kept until its source changes, so the film renders without Bloodshot
+/// after that. Bloodshot is never fetched here: without it the film stops and says what to run.
+namespace studio.cli
+
+/// The one version the shots are written against.
+priv const COMMIT: str = "c621714d624f1c875f1566000e8ee5f79c63b0da"
+/// Raise it when the clips themselves are made differently.
+priv const RECIPE: str = "1"
+
+/// White behind the shot takes 252 of 255 levels in Bloodshot's picture. What is missing from it is
+/// how much the shot covers; dividing by that gives the shot's own colour back.
+priv const CUT_OUT: str = "[1:v]format=gbrp16le[white];[0:v]format=gbrp16le,split[black][own];
+[white][black]blend=all_mode=subtract,extractplanes=g,lut=c0=maxval-min(val*255/252\\,maxval),split[cover][by];
+[by]format=gray16le,format=gbrp16le[parts];[own][parts]unpremultiply=planes=7[color];
+[color][cover]alphamerge,scale=out_color_matrix=bt709:out_range=tv,format=yuva444p12le,
+setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[out]"
+
+struct Sim { name: str, source: str, full: str, draft: str }
+
+/// Has a clip ready for every shot in the film's `bloodshot` folder. The finished film needs the
+/// full one; anything else takes it if it is there, else a quick half-size one.
+fn fresh_sims(dir: str, finished: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let sims = sims_of(dir)?
+    if sims.is_empty() { return }
+    let made = "$dir/.build/bloodshot"
+    std.sys.Fs.make_dir_all(made)?
+    for s in sims {
+        let full = "$made/${s.name}-${s.full[0..16]}.mov"
+        let draft = "$made/${s.name}-${s.draft[0..16]}.mov"
+        let use = if finished || std.sys.Fs.exists(full)? { full } else { draft }
+        if !std.sys.Fs.exists(use)? {
+            make_sim(dir, s, use, !finished)?
+            // Clips of how the shot used to be
+            for f in std.sys.Fs.list(made)? {
+                if f.name.starts_with("${s.name}-") && f.name != leaf(full) && f.name != leaf(draft) { delete("$made/${f.name}") }
+            }
+        }
+        if !run("ln", ["-sfn", leaf(use), "$made/${s.name}.mov"])? { fail Stop { why: "can't write $made/${s.name}.mov" } }
+    }
+}
+
+/// The film's shots, each with the names its clips go by: they follow from everything the picture
+/// is made of.
+priv fn sims_of(dir: str) -> Vec<Sim> needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let folder = "$dir/bloodshot"
+    let sims: Vec<Sim> = []
+    if !std.sys.Fs.exists(folder)? { return sims }
+    let files = [f.name.clone() for f in std.sys.Fs.list(folder)? if !f.name.starts_with(".") && f.name != "package.blood"]
+    files.sort()
+    let shared = "$COMMIT $RECIPE ${plain(number_at(json(read_text("$dir/cues.json")?, "cues.json")?, "fps") ?? 60.0)}"
+    for f in files { if !f.ends_with(".blood") { shared.push(" $f ${sum_of(std.sys.Fs.read("$folder/$f")?)}") } }
+    for f in files {
+        if !f.ends_with(".blood") { continue }
+        let name = f[0..f.len() - 6].clone()
+        let source = read_text("$folder/$f")?
+        if !is_sim_name(name) { fail Stop { why: "$folder/$f: a shot's name is small letters, digits and _" } }
+        if !source.contains("namespace bloodshot.$name\n") { fail Stop { why: "$folder/$f must open with \"namespace bloodshot.$name\"" } }
+        sims.push(Sim { full: sum_of("$shared full $source"), draft: sum_of("$shared draft $source"), name, source })
+    }
+    sims
+}
+
+priv fn is_sim_name(name: str) -> bool {
+    for c in name.chars() { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') { return false } }
+    name != ""
+}
+
+/// The Bloodshot in `home`, checked to be the right version.
+priv fn bloodshot_at(home: str, shot: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let setup = "git clone https://github.com/anomalyco/bloodshot $home\n  git -C $home checkout $COMMIT\n  $home/scripts/bloodshot setup"
+    if !std.sys.Fs.exists("$home/scripts/bloodshot")? {
+        fail Stop { why: "$shot is a Bloodshot shot, and Bloodshot isn't in $home. To get it, run:\n  $setup\nOr set LAUNCH_BLOODSHOT to a copy you have." }
+    }
+    let at = quiet("git", ["-C", home.clone(), "rev-parse", "HEAD"]).out.trim().clone()
+    if at != COMMIT { fail Stop { why: "$shot needs Bloodshot at ${COMMIT[0..7]}, and $home is at ${if at == "" { "no commit" } else { at[0..7] }}. Run:\n  git -C $home checkout $COMMIT\n  $home/scripts/bloodshot setup" } }
+    home.clone()
+}
+
+priv fn make_sim(dir: str, s: Sim, out: str, draft: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let shot = "bloodshot/${s.name}.blood"
+    let home = bloodshot_at(std.sys.Env.var("LAUNCH_BLOODSHOT") ?? "${cache()}/bloodshot", shot)?
+    std.sys.Stdio.eprintln("$shot: making its ${if draft { "draft" } else { "full" }} clip with Bloodshot. It is kept until the shot changes.")
+    let work = "$out.part"
+    delete_tree(work)
+    std.sys.Fs.make_dir_all(work)?
+    defer { delete_tree(work) }
+    let program = "$work/shot"
+    build_sim(home, s, program)?
+    let fps = plain(number_at(json(read_text("$dir/cues.json")?, "cues.json")?, "fps") ?? 60.0)
+    let how: Vec<str> = ["--no-audio", "--no-verify"]
+    if draft { how.push("--draft") } else { how.push("--fps"); how.push(fps) }
+    let asked = quiet(program, ["--params", "--json"], "$dir/bloodshot")
+    // Path-traced shots have no transparency of their own. One with a `ground` is made on black and on
+    // white, and what differs is what shows through.
+    if text_has_param(asked.out, "ground") {
+        for ground in ["0", "1"] { film_sim(program, dir, shot, ["--set", "ground=$ground", "--render", "$work/$ground.rgb16.mov"], how)? }
+        ffmpeg("cut out $shot", ["-i", "$work/0.rgb16.mov", "-i", "$work/1.rgb16.mov", "-filter_complex", CUT_OUT.replace("\n", ""), "-map", "[out]", "-c:v", "prores_ks", "-profile:v", "4444", "-alpha_bits", "16", "$work/clip.mov"])?
+    } else {
+        film_sim(program, dir, shot, ["--transparent", "--render", "$work/clip.mov"], how)?
+    }
+    std.sys.Fs.rename("$work/clip.mov", out)?
+}
+
+/// Whether the parameters a shot lists include `name`.
+priv fn text_has_param(listed: str, name: str) -> bool { listed.contains("\"name\":\"$name\"") }
+
+/// Compiles the shot inside Bloodshot's folder, where it has to be, and takes it out again.
+priv fn build_sim(home: str, s: Sim, program: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let there = "$home/src/examples/flagship/${s.name}.blood"
+    std.sys.Fs.make_dir_all(cache())?
+    std.sys.Fs.with_lock("${cache()}/bloodshot.lock", .Exclusive) { =>
+        // One of ours may still be there from a run that was stopped
+        if std.sys.Fs.exists(there)? && read_text(there)? != s.source { fail Stop { why: "Bloodshot has a film called ${s.name} itself: call the shot something else" } }
+        std.sys.write_text(there, s.source)?
+        let built = quiet("$home/scripts/bloodshot", ["build", s.name.clone()])
+        delete(there)
+        if !built.ok { fail Stop { why: "bloodshot/${s.name}.blood doesn't build:\n${built.out}${built.err}".replace("src/examples/flagship/", "bloodshot/") } }
+        std.sys.Fs.rename("$home/target/${s.name}", program)?
+    }?
+}
+
+priv fn film_sim(program: str, dir: str, shot: str, what: [str], how: [str]) needs { std.sys.Process } fails { Stop } {
+    let args: Vec<str> = [w.clone() for w in what]
+    for h in how { args.push(h.clone()) }
+    let done = quiet(program, args, "$dir/bloodshot")
+    if !done.ok { fail Stop { why: "$shot doesn't render: ${done.err.trim()}" } }
+}

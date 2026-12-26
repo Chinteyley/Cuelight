@@ -1,0 +1,38 @@
+namespace studio.qa
+
+/// The transform straight from its definition.
+priv fn slow(re: Vec<f64>, im: Vec<f64>) -> (Vec<f64>, Vec<f64>) {
+    let n = re.len()
+    let a: Vec<f64> = []
+    let b: Vec<f64> = []
+    for k in 0..n {
+        let sr = 0.0
+        let si = 0.0
+        for t in 0..n {
+            let w = -2.0 * std.f64.PI * ((k * t) % n).to_f64() / n.to_f64()
+            sr += re[t] * std.f64.cos(w) - im[t] * std.f64.sin(w)
+            si += re[t] * std.f64.sin(w) + im[t] * std.f64.cos(w)
+        }
+        a.push(sr)
+        b.push(si)
+    }
+    (move a, move b)
+}
+
+test "every length transforms and comes back" {
+    for n in [1u64, 2, 4, 6, 8, 45, 71, 90, 160, 200, 284, 512] {
+        let re: Vec<f64> = []
+        let im: Vec<f64> = []
+        for i in 0..n { re.push(((i * 37) % 101).to_f64() / 50.0 - 1.0); im.push(((i * 53) % 89).to_f64() / 40.0 - 1.0) }
+        let want = slow(re, im)
+        let r = re.clone()
+        let m = im.clone()
+        let a = Vec.filled<f64>(n, 0.0)
+        let b = Vec.filled<f64>(n, 0.0)
+        let plan = Fft.new(n)
+        plan.run(mut r, mut m, mut a, mut b)
+        for i in 0..n { assert std.f64.abs(r[i] - want.0[i]) < 1e-9 && std.f64.abs(m[i] - want.1[i]) < 1e-9 }
+        plan.inverse(mut r, mut m, mut a, mut b)
+        for i in 0..n { assert std.f64.abs(r[i] - re[i]) < 1e-11 && std.f64.abs(m[i] - im[i]) < 1e-11 }
+    }
+}

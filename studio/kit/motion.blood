@@ -1,0 +1,163 @@
+/// Moves whose time comes from distance and weight, so a viewer can tell how far, how heavy and
+/// how long. Every function is pure: `t` is seconds since a cue (`cue.since(at, event)`), negative
+/// before it, and a distance is in canvas units.
+///
+/// ```blood
+/// let t = cue.since(at, card)
+/// let y = lerp(1400.0, 620.0, land(t, 780.0))                       // at rest on the beat
+/// let x = lerp(0.0, 300.0, leave(t, 300.0, weight: .Heavy))         // answers a click
+/// let k = spring(t, 80.0, weight: .Light, bounce: 0.15)             // a popover
+/// let d = fall(t, 900.0, per_meter: 4000.0, bounce: 0.3)            // a dropped coin
+/// ```
+///
+/// Things people read while they move (UI, a cursor, copy) should not smear. Draw them with
+/// `crisp(at)`; draw objects and the camera with `at`, and the frame loop blurs them.
+namespace kit
+
+/// A cursor or chip; a card or phone; a laptop or full-screen window; a door, a vehicle, the camera.
+@derive(Copy, Eq)
+pub enum Weight { Light, Medium, Heavy, Massive }
+
+priv fn mass(w: Weight) -> f64 { match w { .Light => 0.4, .Medium => 1.0, .Heavy => 3.0, .Massive => 8.0 } }
+
+@derive(Copy)
+pub struct Move {
+    pub weight: Weight = .Medium
+    /// How far it first pulls back, as a share of the distance: 0.04 to 0.1 for something alive.
+    pub windup: f64 = 0.0
+    /// The frame's short side in the units of the distance.
+    pub span: f64 = 1080.0
+}
+
+/// Seconds a move takes: the same push needs longer for something farther or heavier.
+pub fn travel_time(distance: f64, how: Move = Move {}) -> f64 {
+    std.f64.max(0.15, 0.65 * std.f64.sqrt(mass(how.weight) * std.f64.abs(distance) / how.span))
+}
+
+/// Rest to rest with the least jerk, the curve a hand or a dolly follows.
+pub fn ease(u: f64) -> f64 {
+    let p = clamp01(u)
+    p * p * p * (10.0 + p * (6.0 * p - 15.0))
+}
+
+/// 0 to 1 for a move that starts on its cue: the answer to a click or a hit.
+pub fn leave(t: f64, distance: f64, how: Move = Move {}) -> f64 {
+    let main = travel_time(distance, how)
+    if how.windup <= 0.0 { return ease(t / main) }
+    // Pull back over a third of the move, then release: the dip and the travel overlap, so it
+    // never stops at the back of the swing.
+    let pull = main * 0.34
+    let dip = ease(t / pull) * (1.0 - ease((t - pull * 0.8) / (main * 0.5)))
+    ease((t - pull * 0.7) / main) - how.windup * dip
+}
+
+/// 0 to 1 for a move that comes to rest exactly on its cue, so the landing is on the beat.
+pub fn land(t: f64, distance: f64, how: Move = Move {}) -> f64 {
+    let main = travel_time(distance, how)
+    let whole = if how.windup > 0.0 { main * 1.238 } else { main }
+    leave(t + whole, distance, how)
+}
+
+@derive(Copy)
+pub struct Springy {
+    pub weight: Weight = .Medium
+    /// 0 settles without passing the target. Up to 0.15 for UI, 0.35 for one playful accent.
+    /// Metal, glass, doors and cameras stay at 0.
+    pub bounce: f64 = 0.0
+    pub span: f64 = 1080.0
+}
+
+/// 0 to 1 and a little past it, for things that really are springy.
+pub fn spring(t: f64, distance: f64, how: Springy = Springy {}) -> f64 {
+    let time = travel_time(distance, weight: how.weight, span: how.span)
+    motion.sample(motion.Spring { duration: time.to_f32(), bounce: how.bounce.to_f32() }, 0.0, 0.0, 1.0, t.to_f32()).x.to_f64()
+}
+
+/// The part that trails: the same spring, later and looser. Hang a tag, an antenna or a shadow on it.
+pub fn trail(t: f64, distance: f64, how: Springy = Springy {}) -> f64 {
+    let time = travel_time(distance, weight: how.weight, span: how.span)
+    motion.sample(motion.Spring { duration: (time * 1.35).to_f32(), bounce: std.f64.max(0.28, how.bounce).to_f32() }, 0.0, 0.0, 1.0, (t - 0.05).to_f32()).x.to_f64()
+}
+
+/// A drop. Take `per_meter` from something in the shot whose size people know: a phone is 0.15 m,
+/// so one drawn 600 tall gives 4000.
+@derive(Copy)
+pub struct Drop {
+    pub per_meter: f64 = 4000.0
+    /// The share of speed kept at each bounce: 0.6 a ball, 0.3 a coin, 0.1 a book.
+    pub bounce: f64 = 0.0
+}
+
+/// Seconds until the first contact: put the sound's cue there.
+pub fn fall_time(height: f64, how: Drop = Drop {}) -> f64 { std.f64.sqrt(2.0 * height / (9.81 * how.per_meter)) }
+
+/// Distance fallen `t` seconds after release, with real bounces.
+pub fn fall(t: f64, height: f64, how: Drop = Drop {}) -> f64 {
+    if t <= 0.0 { return 0.0 }
+    let g = 9.81 * how.per_meter
+    let first = fall_time(height, how)
+    if t < first { return 0.5 * g * t * t }
+    let since = t - first
+    let v = g * first * how.bounce
+    while v > 0.01 * g * first {
+        let air = 2.0 * v / g
+        if since < air { return height - (v * since - 0.5 * g * since * since) }
+        since -= air
+        v *= std.f64.min(how.bounce, 0.9)
+    }
+    height
+}
+
+/// A point `p` of the way from `a` to `b` along an arc that rises `lift` of the distance above the
+/// straight line. A tossed thing rises 0.2 or more, an arm swings about 0.08.
+pub fn arc(p: f64, a: (f64, f64), b: (f64, f64), lift: f64 = 0.12) -> (f64, f64) {
+    let dx = b.0 - a.0
+    let dy = b.1 - a.1
+    let far = std.f64.hypot(dx, dy)
+    let up = 4.0 * p * (1.0 - p) * lift * far
+    (a.0 + dx * p, a.1 + dy * p - up)
+}
+
+/// The clock of item `i` in a row that starts one after another. The gaps shrink down the row, so
+/// a long list still feels like one gesture.
+pub fn stagger(t: f64, i: u64, gap: f64 = 0.05) -> f64 {
+    let n = i.to_f64()
+    t - gap * 8.0 * (1.0 - std.f64.exp(-n / 8.0))
+}
+
+/// A new target at `at` seconds.
+@derive(Copy)
+pub struct Goal { pub at: f64, pub to: f64 }
+pub fn goal(at: f64, to: f64) -> Goal { Goal { at, to } }
+
+/// A value that changes its mind: each goal takes over from wherever the value is, at the speed it
+/// has, so nothing jumps or restarts. `goals` are in time order. For one that is on its way along
+/// something else, see [[chase_from]].
+pub fn chase(t: f64, from: f64, goals: [Goal], how: Springy = Springy {}) -> f64 { pursue(t, from, 0.0, goals, how) }
+
+fn pursue(t: f64, from: f64, speed: f64, goals: [Goal], how: Springy) -> f64 {
+    let x = from
+    let v = speed
+    for i in 0..goals.len() {
+        let g = goals[i]
+        if t <= g.at { break }
+        let until = if i + 1 < goals.len() { std.f64.min(t, goals[i + 1].at) } else { t }
+        // Sprung on 0..1 so the arithmetic keeps its precision at any scale.
+        let far = std.f64.max(std.f64.abs(g.to - x), 1e-6)
+        let s = motion.Spring { duration: travel_time(far, weight: how.weight, span: how.span).to_f32(), bounce: how.bounce.to_f32() }
+        let p = motion.sample(s, 0.0, (v / far).to_f32(), ((g.to - x) / far).to_f32(), (until - g.at).to_f32())
+        x += p.x.to_f64() * far
+        v = p.v.to_f64() * far
+    }
+    x
+}
+
+/// The start of the frame. Whatever is drawn at this time holds still while the shutter is open,
+/// so text, cursors and UI stay sharp as they move, and digits never blend into each other.
+pub fn crisp(at: cues.Time) -> cues.Time { cues.Time.at(at.frame) }
+
+/// A repeatable 0..1 value for item `i`, for variation that is the same on every render.
+pub fn dice(seed: u32, i: u64) -> f64 {
+    let h = noise.Noise { seed }.hash((i % 1_000_000_007).to_i32(), 17, 0, 0)
+    h.to_f64() / 4294967295.0
+}

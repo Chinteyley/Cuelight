@@ -1,0 +1,4 @@
+/// A 21 second film about Loaf, an invented order book for bakeries, made only of kit parts.
+namespace scene
+
+pub fn main() -> u8 { provide { film.Live } { film.run({ move f => try kit.loaf_setup(move f) }, kit.loaf) } }

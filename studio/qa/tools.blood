@@ -1,0 +1,195 @@
+/// The single-purpose checks: `qa audio`, `qa motion`, `qa figure` and `qa cue`.
+namespace studio.qa.report
+
+/// Arguments split into flags with values, bare flags and the rest.
+priv struct Args { rest: Vec<str>, names: Vec<str>, values: Vec<str> }
+
+/// `bare` flags take no value; every other flag must be in `known`.
+priv fn split_args(args: Vec<str>, known: [str], bare: [str], usage: str) -> Args fails { Problem } {
+    let out = Args { rest: [], names: [], values: [] }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if !a.starts_with("--") { out.rest.push(a.clone()); continue }
+        let takes = false
+        let fine = false
+        for k in known { if k == a { fine = true; takes = true } }
+        for k in bare { if k == a { fine = true } }
+        if !fine { fail Problem { message: "unknown option $a\n$usage" } }
+        if takes && i >= args.len() { fail Problem { message: "$a needs a value\n$usage" } }
+        out.names.push(a.clone())
+        out.values.push(if takes { args[i].clone() } else { "" })
+        if takes { i += 1 }
+    }
+    out
+}
+
+priv fn Args.has(a: Args, name: str) -> bool { a.names.contains(name) }
+priv fn Args.every(a: Args, name: str) -> Vec<str> { [a.values[i].clone() for i in 0..a.names.len() if a.names[i] == name] }
+priv fn Args.text(a: Args, name: str, or: str) -> str { let v = a.every(name); if v.len() > 0 { v[v.len() - 1].clone() } else { or.clone() } }
+
+priv fn number_of(s: str, what: str) -> f64 fails { Problem } {
+    match try std.num.parse_f64(s.trim()) { .Ok(x) => x, .Err(_) => fail Problem { message: "$what: \"$s\" is not a number" } }
+}
+
+priv fn probe_of(path: str) -> studio.qa.Probe needs { std.sys.Process } fails { Problem } {
+    let said = output("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", path.clone()])?
+    match try studio.qa.Probe.parse(said) { .Ok(p) => p, .Err(e) => fail Problem { message: "ffprobe: $e" } }
+}
+
+/// `qa audio <film-dir>`: the sync checks on the mastered mix alone, before a render.
+priv fn run_audio(args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Problem } {
+    let usage = "usage: qa audio <film-dir> [--mix FILE] [--cues FILE] [--stems DIR] [--out DIR]"
+    let a = split_args(args, ["--mix", "--cues", "--stems", "--out"], [], usage)?
+    if a.rest.len() != 1 { fail Problem { message: usage.clone() } }
+    let dir = a.rest[0]
+    let cues = a.text("--cues", std.path.join(dir, "cues.resolved.json"))
+    let film = match try studio.qa.Film.parse(read_text(cues)?) { .Ok(f) => f, .Err(e) => fail Problem { message: "$cues: $e" } }
+    let path = a.text("--mix", std.path.join(dir, "assets/soundtrack.wav"))
+    let stems = a.text("--stems", std.path.join(dir, ".build/stems"))
+    let build = a.text("--out", std.path.join(dir, ".build"))
+    match try std.sys.Fs.make_dir_all(build) { .Ok(_) => {}, .Err(e) => fail Problem { message: "could not make $build: $e" } }
+    // Coded the way the render will carry it, so the checks hear what ships.
+    let coded = std.path.join(build, "audio-check.m4a")
+    let _ = output("ffmpeg", ["-y", "-v", "error", "-i", path.clone(), "-c:a", "aac", "-b:a", "256k", coded.clone()])?
+    let tracks = studio.qa.Tracks { mix: mono(sound(coded, film.rate, 2)?), foley: stem(stems, "foley", film.rate)?, voice: stem(stems, "voice", film.rate)?, score: score_of(stems, film.rate)? }
+    let _ = std.sys.Fs.remove(coded) ?? ()
+    let n = film.frames
+    let still = studio.qa.Motion { level: Vec.filled<f64>(n, 0.0), mean: Vec.filled<f64>(n, 0.0), boxes: [Vec.filled<f64>(n, 0.0) for _e in film.events] }
+    let sync = studio.qa.Sync.check(film, still, tracks, n, true)
+    let name = std.path.file_name(path) ?? path.clone()
+    for l in sync.lines(film, name) { say(l) }
+    let chart = std.path.join(build, "audio-check.png")
+    save_image(chart, sync.chart(tracks.mix, film.fps.to_f64(), name))?
+    say("report -> $chart")
+    sync.fails == 0
+}
+
+/// `qa motion FILE`: how a screen recording's camera moves. Never fails a film.
+priv fn run_motion(args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Stdio } fails { Problem } {
+    let usage = "usage: qa motion FILE [--fast 12] [--still 1.5]\n\nSpeeds are pixels per frame at 1920 wide and 60 fps; under --still a frame counts as held."
+    let a = split_args(args, ["--fast", "--still"], [], usage)?
+    if a.rest.len() != 1 { fail Problem { message: usage.clone() } }
+    let path = a.rest[0]
+    let fast = number_of(a.text("--fast", "12"), "--fast")?
+    let still = number_of(a.text("--still", "1.5"), "--still")?
+    let .Some(v) = probe_of(path)?.video else { fail Problem { message: "$path has no video stream" } }
+    if v.w < 16 || v.h < 16 { fail Problem { message: "$path is too small to measure" } }
+    let c = started(["-v", "error", "-i", path.clone(), "-an", "-f", "rawvideo", "-pix_fmt", "gray", "-fps_mode", "passthrough", "-"])?
+    let camera = studio.qa.Camera.new(if v.fps > 0.0 { v.fps } else { 60.0 })
+    let said = finished(try watch(mut c, mut camera, v.w, v.h), move c)?
+    if camera.speeds.len() == 0 { fail Problem { message: "fewer than 2 frames in $path; nothing to measure. $said" } }
+    for l in camera.lines(fast, still) { say(l) }
+    true
+}
+
+priv fn watch(mut c: std.sys.IoChild, mut camera: studio.qa.Camera, w: u64, h: u64) fails { Problem } {
+    let bytes = std.bytes.Bytes.with_capacity(w * h + 1048576)
+    while more(mut c, mut bytes)? {
+        while bytes.len() >= w * h {
+            camera.see(studio.qa.Plane.sampled(bytes.view_of()[0..w * h], w, h, studio.qa.CAMERA_W))
+            keep_from(mut bytes, w * h)
+        }
+    }
+}
+
+priv fn picture(path: str) -> image.Image needs { std.sys.Fs } fails { Problem } {
+    let b = match try std.sys.Fs.read(path) { .Ok(b) => b, .Err(e) => fail Problem { message: "could not read $path: $e" } }
+    match try image.decode(b.view_of(), image.Caps {}) { .Ok(p) => p, .Err(e) => fail Problem { message: "could not decode $path: $e" } }
+}
+
+/// `qa figure FRAME MASK`: a hero frame's object, by size and by contrast with its ground.
+priv fn run_figure(args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let usage = "usage: qa figure FRAME MASK [--portrait]\n\nMASK is the object alone, white on black. Exits 1 when the object spans under 60% of the\nframe's width (height with --portrait) or its luma is under 0.25 from the ground around it."
+    let a = split_args(args, [], ["--portrait"], usage)?
+    if a.rest.len() != 2 { fail Problem { message: usage.clone() } }
+    let frame = picture(a.rest[0])?
+    let mask = picture(a.rest[1])?
+    let found = match try studio.qa.Figure.of(frame, mask, a.has("--portrait")) { .Ok(f) => f, .Err(e) => fail Problem { message: "could not scale the mask: $e" } }
+    let .Some(f) = found else { fail Problem { message: "the mask is empty" } }
+    for l in f.lines() { say(l) }
+    f.passes()
+}
+
+priv const CUE_USAGE: str = """
+usage: qa cue --music FILE [--offset S] [--gain DB] FILE@SECONDS:GAIN_DB ...
+       qa cue --music FILE --timeline FILM [--bed FILE] [--signature FILE]
+
+Whether each sound can be heard over the music without sitting on top of it. Exits 1 unless
+every sound reads clear, front or alone and none is late.
+
+  --timeline FILM   ask this film binary (`FILM timeline --json`) for every sound and the
+                    music's own placements, fades and ducking
+  --signature FILE  the film's sound signature, allowed up to 6 dB over the music
+  --lead FILE       leads its move on purpose (a whoosh, a riser), so it is never late
+  --bed FILE        a soundscape bed: with --timeline, mixed under every sound, not judged
+"""
+
+/// A file in one channel, the average of all it has.
+priv fn averaged(path: str) -> Vec<f32> needs { std.sys.Process } fails { Problem } {
+    let .Some(a) = probe_of(path)?.audio else { fail Problem { message: "no sound in $path" } }
+    let n = std.num.max(1, a.channels)
+    let all = sound(path, studio.qa.PLACED_RATE, n)?
+    let out = Vec.with_capacity<f32>(all.len() / n)
+    for i in 0..all.len() / n {
+        let s: f32 = 0.0
+        for c in 0..n { s += all[i * n + c] }
+        out.push(s / n.to_f32())
+    }
+    out
+}
+
+priv fn base(path: str) -> str { std.path.file_name(path) ?? path.clone() }
+
+/// `qa cue`: whether each placed sound can be heard over the music.
+priv fn run_cue(args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Stdio } fails { Problem } {
+    let a = split_args(args, ["--music", "--offset", "--gain", "--timeline", "--signature", "--bed", "--lead"], [], CUE_USAGE)?
+    let music = a.text("--music", "")
+    if music == "" { fail Problem { message: CUE_USAGE.clone() } }
+    let film = a.text("--timeline", "")
+    if a.has("--bed") && film == "" { fail Problem { message: "--bed needs --timeline: the bed's placements come from the film's timeline" } }
+    let signature = [base(f) for f in a.every("--signature")]
+    let lead = [base(f) for f in a.every("--lead")]
+    let whole = studio.qa.Placement { from: 0.0, to: std.f64.INFINITY, offset: number_of(a.text("--offset", "0"), "--offset")?, gain_db: number_of(a.text("--gain", "0"), "--gain")?, fade_in: 0.0, fade_out: 0.0, curve: "equal_power" }
+    let score = studio.qa.Score { music: studio.qa.Bed { samples: averaged(music)?, placed: [whole] }, beds: [], duck: 0.0, fps: 60.0 }
+    let sounds: Vec<studio.qa.Sound> = []
+    for spec in a.rest {
+        let p = spec.split("@")
+        if p.len() < 2 { fail Problem { message: "\"$spec\" should be FILE@SECONDS:GAIN_DB" } }
+        let place = p[p.len() - 1]
+        let path = spec[0..spec.len() - place.len() - 1].clone()
+        let q = place.split(":")
+        let at = studio.qa.Placement {
+            from: number_of(q[0], spec)?, to: std.f64.INFINITY, offset: 0.0,
+            gain_db: if q.len() > 1 { if q[1] == "" { 0.0 } else { number_of(q[1], spec)? } } else { 0.0 }, fade_in: 0.0, fade_out: 0.0, curve: "equal_power",
+        }
+        sounds.push(studio.qa.Sound { samples: averaged(path)?, at, voice: false, signature: signature.contains(base(path)), lead: lead.contains(base(path)), path })
+    }
+    if film != "" {
+        let line = match try studio.qa.Timeline.parse(output(film, ["timeline", "--json"])?) { .Ok(t) => t, .Err(e) => fail Problem { message: "$film timeline: $e" } }
+        score.fps = line.fps
+        let folder = std.path.parent(music) ?? ""
+        let name = base(music)
+        let placed = line.placements(name)
+        if placed.len() > 0 { score.music.placed = placed }
+        score.duck = line.duck(name)
+        let beds: Vec<str> = []
+        for b in a.every("--bed") {
+            if beds.contains(base(b)) { continue }
+            beds.push(base(b))
+            let at = line.placements(base(b))
+            if at.len() == 0 { fail Problem { message: "--bed ${base(b)}: no track of that file in the film's timeline" } }
+            score.beds.push(studio.qa.Bed { samples: averaged(std.path.join(folder, base(b)))?, placed: at })
+        }
+        for t in line.tracks {
+            if t.file == name || beds.contains(t.file) { continue }
+            let path = std.path.join(folder, t.file)
+            sounds.push(studio.qa.Sound { samples: averaged(path)?, path, at: t.at.clone(), voice: t.voice, signature: signature.contains(base(t.file)), lead: lead.contains(base(t.file)) })
+        }
+    }
+    if sounds.len() == 0 { fail Problem { message: "no sounds: list them, or pass --timeline\n$CUE_USAGE" } }
+    let heard = score.hear(sounds)
+    for l in heard.lines { say(l) }
+    heard.passed
+}

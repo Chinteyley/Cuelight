@@ -1,0 +1,550 @@
+/// Looks and treatments: what a lens, a print, a screen or the air does to a picture. Most take a
+/// closure and treat whatever it draws in `r` as one picture; they nest, the inner one first. The
+/// defaults are quiet on purpose. Use one, and have a reason for it in the scene.
+///
+/// ```blood
+/// mesh_gradient(mut c, STAGE, [glow(0.1, 0.1, SAND), glow(0.9, 0.3, ROSE), glow(0.4, 0.95, DUSK)], t)
+/// tilt_shift(mut c, STAGE, 700.0, 18.0) { c => city(mut c) }
+/// fringe(mut c, STAGE, 4.0) { c => liquid(mut c, STAGE, t) { c => headline(mut c) } }
+/// glass(mut c, rect(120.0, 900.0, 840.0, 200.0), 60.0)            // a real lens over what is there
+/// grain(mut c, STAGE, at)                                         // last, over everything
+/// ```
+///
+/// For a look of your own see `cue parts draw.Canvas.effect`; to bend a picture, `warps`.
+namespace kit
+
+priv fn made(source: str, name: str) -> draw.Program needs { draw.Stage } { draw.Stage.program(source, name) }
+
+// --- grounds and light ------------------------------------------------------------------------
+
+/// A colour at a place, 0 to 1 across and down the rectangle it is used in.
+@derive(Copy)
+pub struct Glow { pub x: f64, pub y: f64, pub color: draw.Color }
+pub fn glow(x: f64, y: f64, color: draw.Color) -> Glow { Glow { x, y, color } }
+
+@derive(Copy)
+pub struct Drift {
+    /// How far the colours wander, as a share of the rectangle. 0 holds still, and costs nothing.
+    pub drift: f64 = 0.07
+    /// How strongly the air stirs the borders between them.
+    pub stir: f64 = 0.12
+    pub seed: u32 = 1
+}
+
+priv const GRADIENT: str = """
+float4 kit_gradient(Spot s) {
+    float2 q = (s.uv - 0.5) * s.size / min(s.size.x, s.size.y);
+    q += s.num(1) * (fx::curl(q * 0.9 + s.num(2), s.t * 0.10) + 0.4 * fx::curl(q * 2.1 + 5.0, s.t * 0.13));
+    float3 sum = 0;
+    float all = 0;
+    for (int k = 0; k < s.count / 5; k++) {
+        constant float *g = s.data + k * 5;
+        float a = fx::TAU * fx::hash(float2(k, s.num(2))), w = 0.16 + 0.14 * fx::hash(float2(k, s.num(2) + 9));
+        float2 at = (float2(g[0], g[1]) + s.num(0) * float2(cos(a + s.t * w * 2.1), sin(a * 1.7 + s.t * w * 1.7)) - 0.5) * s.size / min(s.size.x, s.size.y);
+        float d = dot(q - at, q - at) + 0.012, near = 1 / (d * d);
+        sum += near * fx::to_oklab(float3(g[2], g[3], g[4]));
+        all += near;
+    }
+    return float4(fx::from_oklab(sum / all), 1);
+}
+"""
+
+/// Colours that melt into each other and drift like light on a wall: three to six of them, close in
+/// lightness, so type on top stays readable. Mixed the way eyes do, without grey between or bands.
+pub fn mesh_gradient(mut c: draw.Canvas, r: draw.Rect, spots: [Glow], t: f64, how: Drift = Drift {}) needs { draw.Stage } {
+    let list: Vec<f64> = []
+    for g in spots { for x in [g.x, g.y, g.color.r, g.color.g, g.color.b] { list.push(x) } }
+    let still = how.drift == 0.0 && how.stir == 0.0
+    c.shade(made(GRADIENT, "kit_gradient"), r, [how.drift, how.stir, how.seed.to_f64()], t: if still { 0.0 } else { t }, data: list)
+}
+
+@derive(Copy)
+pub struct Leak {
+    pub color: draw.Color = draw.Color { r: 1.0, g: 0.52, b: 0.22, a: 1.0 }
+    pub strength: f64 = 0.5
+    /// The side it comes in from.
+    pub from: Side = .Right
+    pub seed: u32 = 1
+}
+
+priv const LEAK: str = """
+float4 kit_leak(Spot s) {
+    float2 side = float2(s.num(4), s.num(5));
+    float away = side.x != 0 ? (side.x > 0 ? 1 - s.uv.x : s.uv.x) : (side.y > 0 ? 1 - s.uv.y : s.uv.y);
+    float along = side.x != 0 ? s.uv.y : s.uv.x;
+    float seed = s.num(6);
+    float reach = 0.34 + 0.16 * fx::simplex(float2(along * 1.3 + s.t * 0.11, seed)) + 0.10 * fx::simplex(float2(along * 2.9 - s.t * 0.17, seed + 4));
+    float a = exp(-3.2 * pow(max(away, 0.0) / max(reach, 0.05), 1.35));
+    a *= 0.55 + 0.45 * fx::simplex(float2(s.t * 0.21 + along * 0.7, seed + 8));
+    // Hotter where it is strongest, the way film overexposes: red, then orange, then nearly white.
+    float3 hot = mix(s.u[0].rgb * float3(1, 0.62, 0.5), s.u[0].rgb, saturate(a * 1.6));
+    hot = mix(hot, float3(1, 0.93, 0.8), saturate(a * 1.5 - 0.75));
+    return float4(hot, saturate(a) * s.num(3));
+}
+"""
+
+/// Light that got into the camera: a warm glow along one side that wanders. Good for a second or
+/// two over a cut or a photograph.
+pub fn light_leak(mut c: draw.Canvas, r: draw.Rect, t: f64, how: Leak = Leak {}) needs { draw.Stage } {
+    let (dx, dy) = match how.from { .Left => (-1.0f64, 0.0f64), .Right => (1.0f64, 0.0f64), .Above => (0.0f64, -1.0f64), .Below => (0.0f64, 1.0f64) }
+    c.save()
+    c.blend(.Screen)
+    c.shade(made(LEAK, "kit_leak"), r, [how.color.r, how.color.g, how.color.b, how.strength, dx, dy, how.seed.to_f64()], t: t)
+    c.restore()
+}
+
+priv const GRAIN: str = """
+static float kg_one(float2 p, float seed) {
+    float2 i = floor(p), f = p - i;
+    float a = fx::hash(float3(i, seed)), b = fx::hash(float3(i + float2(1, 0), seed)), c = fx::hash(float3(i + float2(0, 1), seed)), d = fx::hash(float3(i + 1, seed));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y) - 0.5;
+}
+float4 kit_grain(Spot s) {
+    float2 p = s.p / s.num(1);
+    float n = kg_one(p, s.num(2)) + 0.6 * kg_one(fx::turn(p, 0.7) * 1.9 + 31, s.num(2));
+    return float4(float3(saturate(0.5 + n * s.num(0))), 1);
+}
+"""
+
+/// Film grain, new 24 times a second whatever the film's own rate. The default can just be felt; it
+/// is for photographs and textured scenes, not for clean interface. Costs a new picture each frame.
+pub fn grain(mut c: draw.Canvas, r: draw.Rect, at: cues.Time, amount: f64 = 0.10, size: f64 = 1.7) needs { draw.Stage } {
+    let n = std.f64.floor(at.frame.to_f64() * 0.4 + 1e-6)
+    c.save()
+    c.blend(.SoftLight)
+    c.shade(made(GRAIN, "kit_grain"), r, [amount, size, n])
+    c.restore()
+}
+
+// --- air and water ----------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct Flow {
+    /// How far a point is carried, and how large the swirls are, in canvas units.
+    pub amount: f64 = 16.0
+    pub size: f64 = 340.0
+    pub speed: f64 = 0.35
+    pub seed: u32 = 1
+}
+
+priv const FLOW: str = """
+float4 kit_flow(Spot s) {
+    float2 q = s.p / float2(s.num(1), s.num(2)) + s.num(4) * 7.3;
+    q.y += s.t * s.num(3);
+    float2 off = fx::curl(q, s.t * s.num(5));
+    off += 0.35 * fx::curl(q * 2.2 + off * 0.6, s.t * s.num(5) * 1.4 + 9);
+    return fx::straight(s.mirror(0, s.uv + off * s.num(0) / s.size));
+}
+"""
+
+/// Everything inside moves as if under slow water.
+pub fn liquid(mut c: draw.Canvas, r: draw.Rect, t: f64, how: Flow = Flow {}, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    c.effect(made(FLOW, "kit_flow"), r, [how.amount, how.size, how.size, 0.0, how.seed.to_f64(), how.speed], t: t) { mut c => paint(mut c)? }?
+}
+
+/// Hot air rising in front of something: a fine quick shimmer. `amount` over 6 is a desert road.
+pub fn heat(mut c: draw.Canvas, r: draw.Rect, t: f64, amount: f64 = 3.0, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    c.effect(made(FLOW, "kit_flow"), r, [amount, 130.0, 58.0, 1.8, 3.0, 0.9], t: t) { mut c => paint(mut c)? }?
+}
+
+// --- lenses -----------------------------------------------------------------------------------
+
+priv const LENS: str = """
+float4 kit_lens(Spot s) {
+    float2 half_size = s.size * 0.5, q = s.p - half_size;
+    float far = dot(half_size, half_size), k = s.num(0), r2 = dot(q, q) / far;
+    // Three layers of glass that disagree a little about each colour, most at the corners.
+    float4 sum = 0;
+    float3 all = 0;
+    const int N = 9;
+    float2 out = q * r2 / max(length(half_size), 1.0) * s.num(1);
+    bool split = s.num(1) != 0;
+    for (int n = 0; n < N; n++) {
+        float x = split ? n / float(N - 1) * 2 - 1 : 0;
+        float2 at = (q * (1 + k * r2) / (1 + max(k, 0.0)) + out * x + half_size) / s.size;
+        float4 l = s.light(0, at);
+        float3 w = split ? float3(saturate(1 - abs(x - 0.75) * 1.6), saturate(1 - abs(x) * 1.6), saturate(1 - abs(x + 0.75) * 1.6)) : 1;
+        sum += float4(l.rgb * w, l.a / N);
+        all += w;
+        if (!split) { sum.a = l.a; break; }
+    }
+    sum.rgb /= all;
+    return Spot::unlight(sum);
+}
+"""
+
+/// Bends straight lines outward like a wide lens (0.1 to 0.4), or inward below 0. `fringe` splits
+/// the colours toward the corners by that many canvas units.
+pub fn lens(mut c: draw.Canvas, r: draw.Rect, bend: f64, fringe: f64 = 0.0, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    c.effect(made(LENS, "kit_lens"), r, [bend, fringe]) { mut c => paint(mut c)? }?
+}
+
+/// Colours that part toward the corners, as in a cheap lens: 2 to 6 is plenty, and the middle, where
+/// people read, stays clean. For a hit, let it jump to 14 and fall back within a tenth of a second.
+pub fn fringe(mut c: draw.Canvas, r: draw.Rect, amount: f64, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    c.effect(made(LENS, "kit_lens"), r, [0.0, amount]) { mut c => paint(mut c)? }?
+}
+
+priv const STREAK: str = """
+float4 kit_streak(Spot s) {
+    int kind = int(s.num(0));
+    float2 a = float2(s.num(1), s.num(2)), q = s.p - a;
+    float amount = s.num(3);
+    float len = (kind == 0 ? length(a) : length(q) * abs(amount)) / s.px;
+    int steps = clamp(int(len / 3) + 1, 1, 96);
+    float4 sum = 0;
+    for (int n = 0; n < steps; n++) {
+        float x = (n + 0.5) / steps - 0.5;
+        float2 v = kind == 1 ? fx::turn(q, amount * x) : q * exp(amount * x);
+        float2 at = kind == 0 ? s.p + a * x : a + v, way = kind == 0 ? a : (kind == 1 ? float2(-v.y, v.x) : v) * amount;
+        sum += s.along(0, at / s.size, way / steps / s.size);
+    }
+    return Spot::unlight(sum / steps);
+}
+"""
+
+/// Blur along a line `dx`, `dy` long: speed that isn't in the motion itself. The frame loop already
+/// blurs whatever really moves.
+pub fn smear(mut c: draw.Canvas, r: draw.Rect, dx: f64, dy: f64, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    c.effect(made(STREAK, "kit_streak"), r, [0.0, dx, dy]) { mut c => paint(mut c)? }?
+}
+
+/// Blur around a point, `radians` long: a wheel, a dial, a camera that rolls.
+pub fn spin_blur(mut c: draw.Canvas, r: draw.Rect, x: f64, y: f64, radians: f64, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    c.effect(made(STREAK, "kit_streak"), r, [1.0, x - r.x, y - r.y, radians]) { mut c => paint(mut c)? }?
+}
+
+/// Blur toward a point, which stays sharp: 0.1 is a push, 0.4 a rush.
+pub fn zoom_blur(mut c: draw.Canvas, r: draw.Rect, x: f64, y: f64, amount: f64, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    c.effect(made(STREAK, "kit_streak"), r, [2.0, x - r.x, y - r.y, amount]) { mut c => paint(mut c)? }?
+}
+
+priv const BOKEH: str = """
+static float kb_open(Spot s, float2 uv) {
+    if (s.num(0) == 0) return s.num(1);
+    if (s.num(0) == 1) {
+        float2 p = uv * s.size - float2(s.num(2), s.num(3));
+        float d = abs(dot(p, float2(-sin(s.num(4)), cos(s.num(4)))));
+        return s.num(1) * smoothstep(0, 1, (d - s.num(5)) / max(s.num(6), 1.0));
+    }
+    float4 z = s.at(1, uv, 0);
+    float depth = fx::luma(fx::straight(z).rgb);
+    return s.num(1) * smoothstep(0, 1, (abs(depth - s.num(2)) - s.num(3)) / max(1 - s.num(3), 0.01));
+}
+float4 kit_bokeh(Spot s) {
+    float most = s.num(1) / s.px, here = kb_open(s, s.uv) / s.px;
+    // With depth, something nearer may blur over this pixel although it is sharp itself.
+    float reach = s.num(0) == 2 ? most : here;
+    if (reach < 0.4) return fx::straight(s.at(0, s.uv, 0));
+    const int N = 96;
+    float lod = max(log2(reach * 1.4 / sqrt(float(N))), 0.0), spin = fx::grain(s.pixel) * fx::TAU;
+    float4 sum = s.light(0, s.uv, min(lod, log2(max(here, 1.0))));
+    float all = 1;
+    for (int n = 0; n < N; n++) {
+        // Even over a disc: round highlights with an edge, the way glass draws them.
+        float r = sqrt((n + 0.5) / N) * reach, a = n * 2.39996323 + spin * 0.35;
+        float2 at = s.uv + r * s.px * float2(cos(a), sin(a)) / s.size;
+        float w = s.num(0) == 2 ? saturate(kb_open(s, at) / s.px - r + 1) : 1;
+        sum += s.light(0, at, lod) * w;
+        all += w;
+    }
+    return Spot::unlight(sum / all);
+}
+"""
+
+/// A lens out of focus by `radius` canvas units: discs of light, not a fog like `Layer.blur`. Ease
+/// it to 0 to pull focus.
+pub fn defocus(mut c: draw.Canvas, r: draw.Rect, radius: f64, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    if radius <= 0.0 { return c.group() { mut c => c.clip(r); paint(mut c)? }? }
+    c.effect(made(BOKEH, "kit_bokeh"), r, [0.0, radius]) { mut c => paint(mut c)? }?
+}
+
+@derive(Copy)
+pub struct Focus {
+    /// Half the height of the sharp band, and how far beyond it the blur takes to open fully.
+    pub band: f64 = 130.0
+    pub falloff: f64 = 420.0
+    /// Turns the band, in radians.
+    pub angle: f64 = 0.0
+}
+
+/// Sharp along a band through `y`, soft above and below: a big scene looks like a model of itself.
+pub fn tilt_shift(mut c: draw.Canvas, r: draw.Rect, y: f64, radius: f64, how: Focus = Focus {}, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    c.effect(made(BOKEH, "kit_bokeh"), r, [1.0, radius, r.w * 0.5, y - r.y, how.angle, how.band, how.falloff]) { mut c => paint(mut c)? }?
+}
+
+/// Focus by distance: `depth` is a picture of `r` where grey says how far (from any depth tool, or
+/// drawn with `c.capture`), and things at the grey `focus` are sharp. `deep` is how much either side.
+pub fn depth_blur(mut c: draw.Canvas, r: draw.Rect, depth: draw.Image, focus: f64, radius: f64, deep: f64 = 0.06, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    c.effect(made(BOKEH, "kit_bokeh"), r, [2.0, radius, focus, deep], pictures: [depth]) { mut c => paint(mut c)? }?
+}
+
+@derive(Copy)
+pub struct Glass {
+    /// How far the rim carries what is behind it, and how wide the bent rim is.
+    pub bend: f64 = 46.0
+    pub rim: f64 = 34.0
+    /// Frost. 0 is clear; words on top need 6 or more, or a quiet ground.
+    pub frost: f64 = 3.0
+    /// Laid over the glass; its alpha is the strength.
+    pub tint: draw.Color = draw.Color { r: 1.0, g: 1.0, b: 1.0, a: 0.10 }
+    /// The bright line where the edge catches the light.
+    pub gleam: f64 = 0.5
+    pub shadow: f64 = 0.7
+}
+
+priv const GLASS: str = """
+float4 kit_glass(Spot s) {
+    float room = s.num(8);
+    float2 h = s.size * 0.5 - room, q = s.p - s.size * 0.5;
+    float r = min(s.num(0), min(h.x, h.y)), d = fx::box(q, h, r), rim = min(s.num(2), min(h.x, h.y));
+    float cover = fx::fill(d);
+    if (cover <= 0) return 0;
+    // Which way the edge faces: the slope of the distance.
+    float2 e = float2(1, 0);
+    float2 n = float2(fx::box(q + e.xy, h, r) - fx::box(q - e.xy, h, r), fx::box(q + e.yx, h, r) - fx::box(q - e.yx, h, r));
+    n /= max(length(n), 1e-4);
+    // A slab with a rounded rim: flat in the middle, steeper and steeper toward the edge.
+    float x = saturate(1 + d / rim), slope = 1 - sqrt(max(1 - x * x, 0.0));
+    float2 off = -n * slope * s.num(1);
+    float clear = s.num(3) > 0 ? smoothstep(0.35, 1.0, x) * 0.55 : 1;
+    float3 c = 0;
+    for (int k = 0; k < 3; k++) {
+        // Blue bends a little more than red.
+        float2 o = off * (1 + (k - 1) * 0.055);
+        c[k] = mix(fx::straight(s.behind(1, o)).rgb[k], fx::straight(s.behind(0, o)).rgb[k], clear);
+    }
+    c = mix(c, s.u[1].rgb, s.u[1].a);
+    // Light from above left runs along the edge, and leaves on the far side.
+    float facing = dot(n, normalize(float2(-0.55, -0.83)));
+    float edge = fx::line(d + 1.1 * max(s.px, 1.0), 1.3 * max(s.px, 1.0));
+    c = mix(c, float3(1), s.num(9) * edge * (0.18 + 0.82 * pow(saturate(facing), 2.0) + 0.45 * pow(saturate(-facing), 3.0)));
+    c += s.num(9) * 0.10 * slope * facing;
+    return float4(saturate(c), cover);
+}
+"""
+
+/// A piece of glass lying on what is drawn so far: a flat middle, and a rounded rim that bends what
+/// shows through it. Move it and the picture swims underneath. Draw labels on top afterwards.
+pub fn glass(mut c: draw.Canvas, r: draw.Rect, radius: f64, how: Glass = Glass {}) needs { draw.Stage } {
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    let clear = c.behind()
+    let frosted = if how.frost > 0.0 { c.behind(how.frost) } else { clear }
+    if how.shadow > 0.0 {
+        c.shadow(r, radius, blur: 44.0, dy: 16.0, spread: -4.0, color: hex(0x05070C, 0.22 * how.shadow))
+        c.shadow(r, radius, blur: 6.0, dy: 2.0, color: hex(0x05070C, 0.14 * how.shadow))
+    }
+    let t = how.tint
+    c.shade(made(GLASS, "kit_glass"), r.inset(-4.0), [radius, how.bend, how.rim, how.frost, t.r, t.g, t.b, t.a, 4.0, how.gleam], pictures: [clear, frosted])
+}
+
+// --- print and screens ------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct Print {
+    pub ink: draw.Color = draw.Color { r: 0.09, g: 0.08, b: 0.10, a: 1.0 }
+    pub paper: draw.Color = draw.Color { r: 0.965, g: 0.95, b: 0.918, a: 1.0 }
+    /// The angle of the rows, in radians. Printers turn black by 45 degrees, where rows show least.
+    pub angle: f64 = 0.7854
+}
+
+priv const HALFTONE: str = """
+float4 kit_halftone(Spot s) {
+    float cell = s.num(0);
+    float2 q = fx::turn(s.p, -s.num(1)) / cell, home = floor(q);
+    float3 ink = s.u[1].rgb, paper = s.u[2].rgb;
+    float cover = 0, lod = max(log2(cell / s.px) - 1, 0.0);
+    float4 here = s.at(0, s.uv);
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+        float2 c = home + 0.5 + float2(x, y);
+        float4 a = fx::straight(s.at(0, fx::turn(c * cell, s.num(1)) / s.size, lod));
+        // As much ink as the picture is dark, by area.
+        float dark = 1 - fx::luma(fx::linear(a.rgb));
+        dark = a.a * pow(saturate(dark), 1.5);
+        float r = sqrt(dark / fx::PI) * mix(1.0, 1.26, smoothstep(0.6, 1.0, dark));
+        cover = max(cover, saturate(0.5 + (r - length(q - c)) * cell / s.px));
+    }
+    return float4(mix(paper, ink, cover), here.a > 0 ? here.a : 0);
+}
+"""
+
+/// Printed in dots `cell` apart, larger where it is darker. 8 to 14 reads as newsprint on a phone.
+pub fn halftone(mut c: draw.Canvas, r: draw.Rect, cell: f64, how: Print = Print {}, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    c.effect(made(HALFTONE, "kit_halftone"), r, [cell, how.angle, 0.0, 0.0, how.ink.r, how.ink.g, how.ink.b, 0.0, how.paper.r, how.paper.g, how.paper.b]) { mut c => paint(mut c)? }?
+}
+
+priv const ORDERED: str = """
+float4 kit_ordered(Spot s) {
+    float cell = max(s.num(0), s.px);
+    float2 id = floor(s.p / cell);
+    float4 a = fx::straight(s.at(0, (id + 0.5) * cell / s.size, max(log2(cell / s.px), 0.0)));
+    int levels = max(int(s.num(1)), 2);
+    float v = fx::luma(a.rgb) * (levels - 1);
+    v = saturate((floor(v) + step(fx::bayer(id), fract(v))) / (levels - 1));
+    return float4(fx::mix_ok(s.u[1].rgb, s.u[2].rgb, v), step(0.5, a.a));
+}
+"""
+
+/// Square pixels in a few flat tones, mixed by an even pattern: early computers and handhelds.
+/// `cell` is one pixel's side; whole numbers stay crisp.
+pub fn ordered_dither(mut c: draw.Canvas, r: draw.Rect, cell: f64, dark: draw.Color, light: draw.Color, levels: u32 = 2, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    c.effect(made(ORDERED, "kit_ordered"), r, [cell, levels.to_f64(), 0.0, 0.0, dark.r, dark.g, dark.b, 0.0, light.r, light.g, light.b]) { mut c => paint(mut c)? }?
+}
+
+priv const MOSAIC: str = """
+float4 kit_mosaic(Spot s) {
+    float2 cell = s.size / max(round(s.size / s.num(0)), 1.0), id = floor(s.p / cell);
+    float4 sum = 0;
+    for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++)
+        sum += s.light(0, (id + (float2(x, y) + 0.5) / 4) * cell / s.size, max(log2(s.num(0) / s.px / 4), 0.0));
+    return Spot::unlight(sum / 16);
+}
+"""
+
+/// Square tiles of one colour each. Run `cell` down to a pixel to bring a picture into being, or
+/// hide a private detail for real: at 24 and more nothing can be read back.
+pub fn mosaic(mut c: draw.Canvas, r: draw.Rect, cell: f64, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    if cell <= 1.0 { return c.group() { mut c => c.clip(r); paint(mut c)? }? }
+    c.effect(made(MOSAIC, "kit_mosaic"), r, [cell]) { mut c => paint(mut c)? }?
+}
+
+@derive(Copy)
+pub struct Tube {
+    /// The distance between lines. Under 3 they shimmer on a phone.
+    pub line: f64 = 5.0
+    /// How dark it gets between them.
+    pub depth: f64 = 0.28
+    pub bulge: f64 = 0.06
+    pub vignette: f64 = 0.25
+}
+
+priv const TUBE: str = """
+float4 kit_tube(Spot s) {
+    float2 q = s.uv * 2 - 1;
+    float k = s.num(2);
+    q *= 1 + k * q.yx * q.yx;
+    float2 uv = q * 0.5 + 0.5, p = uv * s.size;
+    float cover = fx::fill(fx::box(q * s.size * 0.5, s.size * 0.5, min(s.size.x, s.size.y) * 0.5 * k * 1.2));
+    float line = s.num(0), row = (floor(p.y / line) + 0.5) * line;
+    // Each line is one row of the picture; the beam is a little wide, so colours lean on each other.
+    float3 sum = 0;
+    for (int n = -2; n <= 2; n++) sum += s.light(0, float2(p.x + n * line * 0.22, mix(p.y, row, 0.7)) / s.size, max(log2(line / s.px) - 1.2, 0.0)).rgb * (n == 0 ? 0.36 : abs(n) == 1 ? 0.22 : 0.1);
+    float lit = fx::luma(sum), beam = 0.5 + 0.5 * cos((p.y - row) / line * fx::TAU);
+    // Bright lines are fatter, so white areas keep their light.
+    sum *= 1 - s.num(1) * (1 - beam) * (1 - 0.55 * lit);
+    sum *= 1 + s.num(1) * 0.35;
+    sum *= 1 - s.num(3) * pow(saturate(dot(q, q) * 0.5), 1.6);
+    return float4(fx::srgb(saturate(sum)), cover);
+}
+"""
+
+/// A glass tube screen: bowed, drawn in lines, darker at the corners. Give it something with few
+/// colours and large type.
+pub fn crt(mut c: draw.Canvas, r: draw.Rect, how: Tube = Tube {}, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    c.effect(made(TUBE, "kit_tube"), r, [how.line, how.depth, how.bulge, how.vignette]) { mut c => c.fill(ink(BLACK)); paint(mut c)? }?
+}
+
+// --- colour -----------------------------------------------------------------------------------
+
+priv const MAP: str = """
+float4 kit_map(Spot s) {
+    float4 a = fx::straight(s.at(0, s.uv));
+    float v = fx::to_oklab(a.rgb).x;
+    int n = s.count / 4;
+    float3 c = float3(s.data[1], s.data[2], s.data[3]);
+    for (int k = 1; k < n; k++) {
+        constant float *g = s.data + k * 4, *b = g - 4;
+        if (v >= b[0]) c = fx::mix_ok(float3(b[1], b[2], b[3]), float3(g[1], g[2], g[3]), fx::ramp(v, b[0], max(g[0], b[0] + 1e-5)));
+    }
+    return float4(mix(a.rgb, c, s.num(0)), a.a);
+}
+"""
+
+/// Trades every shade of grey for a colour: black takes the first stop, white the last. Works like a
+/// printed poster or a look-up table. `mix` below 1 lets the picture's own colours through.
+pub fn gradient_map(mut c: draw.Canvas, r: draw.Rect, stops: [draw.Stop], mix: f64 = 1.0, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    let list: Vec<f64> = []
+    for g in stops { for x in [g.at, g.color.r, g.color.g, g.color.b] { list.push(x) } }
+    c.effect(made(MAP, "kit_map"), r, [mix], data: list) { mut c => paint(mut c)? }?
+}
+
+/// Two colours: one for the darks, one for the lights.
+pub fn duotone(mut c: draw.Canvas, r: draw.Rect, dark: draw.Color, light: draw.Color, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    gradient_map(mut c, r, [draw.stop(0.0, dark), draw.stop(1.0, light)], 1.0, paint)?
+}
+
+@derive(Copy)
+pub struct Grade {
+    /// Stops of light: 1 is twice as bright.
+    pub exposure: f64 = 0.0
+    /// Steeper in the middle, soft at both ends, like film: 0.1 to 0.4.
+    pub contrast: f64 = 0.0
+    /// Above 0 toward tungsten, below toward daylight shade: within 0.3 either way.
+    pub warmth: f64 = 0.0
+    pub saturation: f64 = 1.0
+    /// Lifts black to a soft grey: 0.05 to 0.12 looks like an old print.
+    pub fade: f64 = 0.0
+    /// Pulls the darks and the lights toward a colour each, by its alpha.
+    pub darks: draw.Color = draw.Color { r: 0.0, g: 0.2, b: 0.3, a: 0.0 }
+    pub lights: draw.Color = draw.Color { r: 1.0, g: 0.8, b: 0.6, a: 0.0 }
+}
+
+priv const GRADE: str = """
+float4 kit_grade(Spot s) {
+    float4 a = fx::straight(s.at(0, s.uv));
+    float3 l = fx::linear(a.rgb) * exp2(s.num(0)) * float3(1 + 0.32 * s.num(2), 1, 1 - 0.42 * s.num(2));
+    float3 q = fx::to_oklab(fx::srgb(l));
+    // An S through middle grey that never reaches past black or white.
+    float x = saturate(q.x), k = s.num(1);
+    q.x = mix(x, x * x * (3 - 2 * x), saturate(k)) + max(q.x - 1, 0.0);
+    q.yz *= s.num(3);
+    float3 d = fx::to_oklab(s.u[2].rgb), h = fx::to_oklab(s.u[3].rgb);
+    float low = pow(1 - saturate(q.x), 2.0), high = pow(saturate(q.x), 2.0);
+    q.yz += d.yz * s.u[2].a * low + h.yz * s.u[3].a * high;
+    q.x = s.num(4) + q.x * (1 - s.num(4));
+    return float4(saturate(fx::from_oklab(q)), a.a);
+}
+"""
+
+/// Colour correction for photographs and footage, and one look over a whole scene so its parts
+/// belong together.
+pub fn grade(mut c: draw.Canvas, r: draw.Rect, how: Grade = Grade {}, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    let (d, l) = (how.darks, how.lights)
+    c.effect(made(GRADE, "kit_grade"), r, [how.exposure, how.contrast, how.warmth, how.saturation, how.fade, 0.0, 0.0, 0.0, d.r, d.g, d.b, d.a, l.r, l.g, l.b, l.a]) { mut c => paint(mut c)? }?
+}
+
+// --- coming apart -----------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct Front {
+    /// Which way it spreads, in radians: 0 from the left, pi/2 from the top.
+    pub angle: f64 = 0.0
+    /// 0 is a straight edge, 1 has no direction at all.
+    pub rough: f64 = 0.55
+    /// The size of the bites it takes.
+    pub lump: f64 = 220.0
+    /// How wide the edge is, as a share of the whole: 0.02 is paper, 0.3 is mist.
+    pub soft: f64 = 0.06
+    pub seed: u32 = 1
+}
+
+priv const DISSOLVE: str = """
+float4 kit_dissolve(Spot s) {
+    float when = s.pictures > 1 ? fx::luma(fx::straight(s.at(1, s.uv)).rgb) : fx::front(s.p, s.size, s.num(1), s.num(2), s.num(3), s.num(5));
+    float soft = max(s.num(4), 1e-3);
+    return fx::straight(s.at(0, s.uv)) * float4(1, 1, 1, smoothstep(0, 1, (when * (1 + soft) + soft - s.num(0) * (1 + 2 * soft)) / soft));
+}
+"""
+
+/// Eats a picture away: whole at `k` 0, gone at 1. Run `k` backwards to bring one in.
+pub fn dissolve(mut c: draw.Canvas, r: draw.Rect, k: f64, how: Front = Front {}, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    if k >= 1.0 { return }
+    if k <= 0.0 { return c.group() { mut c => c.clip(r); paint(mut c)? }? }
+    c.effect(made(DISSOLVE, "kit_dissolve"), r, [k, how.angle, how.rough, how.lump, how.soft, how.seed.to_f64()]) { mut c => paint(mut c)? }?
+}
+
+/// The same, timed by a picture: its darkest parts go first. A gradient, a texture, a brush stroke.
+pub fn dissolve_by(mut c: draw.Canvas, r: draw.Rect, k: f64, map: draw.Image, soft: f64 = 0.06, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    if k >= 1.0 { return }
+    c.effect(made(DISSOLVE, "kit_dissolve"), r, [std.f64.max(k, 0.0), 0.0, 0.0, 1.0, soft, 0.0], pictures: [map]) { mut c => paint(mut c)? }?
+}

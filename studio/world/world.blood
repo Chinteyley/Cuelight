@@ -1,0 +1,187 @@
+/// 3D shots inside a 2D film. Describe a [[Scene]], and [[shot]] hands back a picture the canvas can
+/// draw, path traced on the GPU once per frame.
+///
+/// ```blood
+/// fn film(t: cues.Time, mut c: Canvas) needs { draw.Stage, world.World } {
+///     let picture = world.shot("desk", t, c.w, c.h) { t => desk(t) }
+///     c.image(picture, rect(0.0, 0.0, c.w, c.h))
+/// }
+/// ```
+///
+/// `main` provides it next to the 2D stage: `provide { draw.Live, world.Live }`.
+/// Nothing 3D is loaded until the first shot, so a film without one pays nothing.
+namespace world
+
+pub bundle Live = { Native, World.Metal }
+
+@derive(Copy, Eq)
+pub enum Quality { Draft, Final }
+
+@derive(Copy)
+pub struct Shot {
+    pub quality: Quality = .Final
+    /// How long the shutter stays open, as a share of the frame. Below 0 follows the film's.
+    pub shutter: f64 = -1.0
+    /// Rays per pixel, best as a power of two; 0 follows `quality`. Raise it for glass or strong blur.
+    pub samples: u32 = 0
+    /// How many times light may bounce before the rest is estimated. Glass needs more.
+    pub bounces: u32 = 3
+    /// 0 leaves the grain in. Open Image Denoise does the work when this Mac has it (Blender brings it
+    /// along), else the studio's own, which is a little rougher in dim light; `cue` says which one ran.
+    /// `LAUNCH_DENOISER=own` keeps to the studio's own, for the same pixels on every machine.
+    pub denoise: f64 = 1.0
+}
+
+/// The frame at `seconds` of a shot made with Bloodshot, for smoke and steam that need a real
+/// simulation: `bloodshot/smoke.blood` in the film's folder is `"smoke"`. `cue` makes the clip.
+pub fn bloodshot(name: str, seconds: f64) -> draw.Image needs { draw.Stage } {
+    draw.Stage.footage(".build/bloodshot/$name.mov", seconds)
+}
+
+/// Everything a scene may ask of the 3D engine. Each answer depends only on what was asked.
+pub service World {
+    /// This shot's picture, if this frame already has one.
+    fn held(name: str, frame: i64, w: u32, h: u32) -> Option<draw.Image>;
+    /// Renders. `keys` are the scene at even steps from shutter open to close.
+    fn render(name: str, frame: i64, w: u32, h: u32, keys: [Scene], how: Shot) -> draw.Image;
+    /// Draws a finished canvas now, as a picture.
+    fn paint(name: str, c: draw.Canvas) -> draw.Image;
+    /// Every shot from now on is quick and grainy, at half size: for finding the camera and the timing.
+    fn rough() -> ();
+    /// Every shot from now on is checked but not drawn: for walking a whole film's frames quickly.
+    fn blank() -> ();
+    /// The film's shutter, for every shot that doesn't choose its own. 0 turns blur off everywhere.
+    fn shutter(share: f64) -> ();
+    fn film_shutter() -> f64;
+    /// What took the grain out of the shots so far, or nothing if none was drawn. Open Image Denoise
+    /// when this Mac has it, else the studio's own.
+    fn denoiser() -> str;
+    /// Reads and checks a film's own material shader; 0 if it is wrong.
+    fn shader(path: str) -> u32;
+    /// Reads a picture of the surroundings; 0 if it can't.
+    fn around(path: str) -> u32;
+    fn letters(text: str, face: draw.Type) -> Outline;
+    fn trace(verbs: [u8], points: [f32], even_odd: bool, tolerance: f64) -> Outline;
+    fn model(path: str) -> Model;
+}
+
+/// One 3D shot at time `t`. `name` tells shots apart; within a frame, every call with the same name
+/// and size gets the same picture, and a world that didn't change keeps the last one. Anything that
+/// moves between shutter open and close is blurred.
+pub fn shot(name: str, t: cues.Time, w: f64, h: f64, how: Shot = Shot {}, scene: cues.Time -> Scene fails E) -> draw.Image needs { World } fails E {
+    let pw = std.num.max(w.to_u32(), 2)
+    let ph = std.num.max(h.to_u32(), 2)
+    if World.held(name, t.frame, pw, ph) is .Some(done) { return done }
+    let open = scene(cues.Time.at(t.frame))?
+    let keys: Vec<Scene> = []
+    let film = World.film_shutter()
+    let shutter = if how.shutter < 0.0 || film == 0.0 { film } else { how.shutter }
+    if shutter > 0.0 {
+        let close = scene(cues.Time.new(t.frame, shutter))?
+        if same_things(open, close) {
+            // A fast spin is not a straight line: add steps until each one is under 12 degrees.
+            let steps = std.num.clamp(std.f64.ceil(widest_turn(open, close) / 12.0).to_u64(), 1, 7)
+            keys.push(move open)
+            for k in 1..steps { keys.push(scene(cues.Time.new(t.frame, shutter * k.to_f64() / steps.to_f64()))?) }
+            keys.push(move close)
+            // Once more at the start, so a screen drawn along the way ends on the picture that shows.
+            keys[0] = scene(cues.Time.at(t.frame))?
+            // A step along the way may still hold other things than both ends do
+            if keys.all({ k => same_things(keys[0], k) }) { return World.render(name, t.frame, pw, ph, keys, how) }
+            keys = []
+        }
+    }
+    keys.push(scene(cues.Time.at(t.frame))?)
+    World.render(name, t.frame, pw, ph, keys, how)
+}
+
+priv fn same_things(a: Scene, b: Scene) -> bool {
+    if a.things.len() != b.things.len() || a.lamps.len() != b.lamps.len() { return false }
+    for i in 0..a.things.len() { if !a.things[i].shape.pairs_with(b.things[i].shape) || a.things[i].crowd.len() != b.things[i].crowd.len() { return false } }
+    true
+}
+
+/// Degrees the most turned thing turns between two scenes.
+priv fn widest_turn(a: Scene, b: Scene) -> f64 {
+    let worst = 1.0
+    for i in 0..a.things.len() {
+        worst = std.f64.min(worst, facing_apart(a.things[i].m, b.things[i].m))
+        for k in 0..a.things[i].crowd.len() { worst = std.f64.min(worst, facing_apart(a.things[i].crowd[k].m, b.things[i].crowd[k].m)) }
+    }
+    std.f64.acos(std.f64.clamp(worst, -1.0, 1.0)) * 180.0 / std.f64.PI
+}
+
+priv fn facing_apart(p: math.Transform, q: math.Transform) -> f64 {
+    let worst = 1.0
+    for c in [(p.x_axis, q.x_axis), (p.y_axis, q.y_axis), (p.z_axis, q.z_axis)] {
+        worst = std.f64.min(worst, c.0.normalize_or_zero().dot(c.1.normalize_or_zero()).to_f64())
+    }
+    worst
+}
+
+/// Draws a picture for a display inside the scene, right away: `screen("app", 1512.0, 982.0) { c => .. }`.
+/// (`Canvas.surface` pictures don't exist until the frame is drawn, which is too late for 3D.)
+pub fn screen(name: str, w: f64, h: f64, paint: (mut draw.Canvas) -> () fails E) -> draw.Image needs { World } fails E {
+    let c = draw.Canvas.new(w, h)
+    paint(mut c)?
+    World.paint(name, c)
+}
+
+/// A material shader of the film's own, for [[Material.shader]]. `path` starts at the film's folder, `t`
+/// is what it sees as seconds, `u` up to 32 numbers. The file is Metal and has one or both of these:
+///
+/// ```metal
+/// // scene/marble.metal
+/// void surface(thread Look &s, Spot p) {              // starts as the material is, changes what it likes
+///     float vein = fbm(p.p * 30 + fbm(p.p * 60, p.size * 60), p.size * 30);
+///     s.color = mix(s.color, hex(0x4A5568), smoothstep(0.1, 0.0, abs(vein)) * p.u[0]);
+/// }
+/// float bump(Spot p) { return 0.0002 * noise(p.p * 400); }   // metres
+/// ```
+///
+/// `Look` has `color` (linear light), `rough`, `metal`, `coat` and `glow`. `Spot` has `p` and `n` (place
+/// and facing in the thing's own space, metres), `world`, `uv`, `size` (a pixel's width there), `t` and
+/// `u`. Helpers: `hex`, `chance`, `noise`, `fbm`, `cells`, `stripe`. A mistake stops `cue check` with
+/// the file's own line. Something that glows only in its shader is noisy as a light: give the material
+/// about that much `glow` too.
+pub fn shader(path: str, t: f64 = 0.0, u: Vec<f64> = []) -> Shader needs { World } {
+    let s = Shader { id: World.shader(path), dials: NO_DIALS }
+    s.dials[0] = t.to_f32()
+    for i in 0..std.num.min(u.len(), 32) { s.dials[i + 1] = u[i].to_f32() }
+    s
+}
+priv const NO_DIALS: [f32; 33] = [
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+]
+
+/// Surroundings from a panorama twice as wide as high (`.hdr`, `.exr`, or a plain picture), for
+/// [[Sky.around]]. `path` starts at the film's folder. Its middle is what the camera sees looking along -z.
+pub fn environment(path: str) -> Environment needs { World } { Environment { id: World.around(path) } }
+
+/// Letters as a flat outline to extrude: `slab(letters("studio", face).tall(0.04), 0.012, 0.0008)`.
+/// The type's size only sets the units; most callers rescale with [[Outline.tall]].
+pub fn letters(text: str, face: draw.Type) -> Outline needs { World } { World.letters(text, face) }
+
+priv fn put(mut to: Vec<f32>, x: f64, y: f64) { to.push(x.to_f32()); to.push((-y).to_f32()) }
+
+/// The `d` of an SVG path as an outline, turned y up.
+pub fn logo(d: str, even_odd: bool = false) -> Outline needs { World } {
+    let buf = svg.path_buf_new(8)
+    svg.parse_path_d(d, svg.Span { start: 0, end: d.len() }, mut buf)
+    let verbs: Vec<u8> = []
+    let xy: Vec<f32> = []
+    let lo = 1e30
+    let hi = -1e30
+    for cmd in buf.cmds {
+        match cmd {
+            .Move { x, y } => { verbs.push('M'); put(mut xy, x, y) }
+            .Line { x, y } => { verbs.push('L'); put(mut xy, x, y) }
+            .Quad { cx, cy, x, y } => { verbs.push('Q'); put(mut xy, cx, cy); put(mut xy, x, y) }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => { verbs.push('C'); put(mut xy, c1x, c1y); put(mut xy, c2x, c2y); put(mut xy, x, y) }
+            .Close => verbs.push('Z')
+        }
+    }
+    for i in 0..(xy.len() / 2) { lo = std.f64.min(lo, xy[i * 2 + 1].to_f64()); hi = std.f64.max(hi, xy[i * 2 + 1].to_f64()) }
+    World.trace(verbs, xy, even_odd, std.f64.max(hi - lo, 1e-9) / 3000.0)
+}

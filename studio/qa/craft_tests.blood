@@ -1,0 +1,54 @@
+namespace studio.qa
+
+priv const W: u64 = 960
+priv const H: u64 = 960
+
+/// Uneven tiles that move 20 px a frame to the right at full size, drawn `w` pixels square, their
+/// edges spread over `blur` full-size pixels.
+priv fn tiles(frame: u64, blur: u64, w: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..w {
+        let r = y * (W / w) / 90
+        for x in 0..w {
+            let sum: u64 = 0
+            for b in 0..blur {
+                let k = (x * (W / w) + 4000 + b - 20 * frame) / 90
+                sum += 40 + (k * k * 7 + r * r * 5 + k * r) % 11 * 18
+            }
+            out.push((sum / blur).to_u8())
+        }
+    }
+    out
+}
+
+/// Five readings of those tiles.
+priv fn seen(blur: u64) -> Craft {
+    let c = Craft.new()
+    let l = Layout { w: W, h: H, motion_h: MOTION_W, cut_h: CUT_W }
+    for i in 1..6 {
+        let at = i * TRAVEL_EVERY
+        c.see(at, l, tiles(at - 1, blur, W), tiles(at, blur, W), tiles(at - 1, 1, MOTION_W), tiles(at, 1, MOTION_W), 0.05, false)
+    }
+    c
+}
+
+test "a fast move reads sharp without a shutter and soft with one" {
+    let sharp = seen(1)
+    assert sharp.travel().0 == 5 && sharp.travel().2 > 5.0
+    let blurred = seen(10)
+    assert blurred.travel().0 == 5 && blurred.travel().2 < 3.0
+}
+
+priv fn speckled(seed: u64) -> Vec<u8> { [(88 + (x * 7919 + x / 960 * 104729 + seed * 31) % 1009 % 5).to_u8() for x in 0..W * H] }
+
+test "grain over a still frame warns; a clean one does not" {
+    let l = Layout { w: W, h: H, motion_h: MOTION_W, cut_h: CUT_W }
+    let flat = Vec.filled<u8>(W * H, 90)
+    let small = Vec.filled<u8>(MOTION_W * MOTION_W, 90)
+    let noisy = Craft.new()
+    noisy.see(GRAIN_EVERY, l, speckled(1), speckled(2), small, small, 0.0, false)
+    assert [f.check.clone() for f in noisy.findings()] == ["look.grain"]
+    let clean = Craft.new()
+    clean.see(GRAIN_EVERY, l, flat, flat, small, small, 0.0, false)
+    assert clean.findings().len() == 0
+}

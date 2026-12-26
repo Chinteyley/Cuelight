@@ -1,0 +1,223 @@
+/// A film's own shaders, and pictures bent out of shape.
+///
+/// ```blood
+/// let melt = draw.Stage.program("""
+/// float4 melt(Spot s) {
+///     float2 off = fx::curl(s.p / 260, s.t * 0.4) * s.num(0);
+///     return fx::straight(s.mirror(0, s.uv + off / s.size));
+/// }
+/// """, "melt")
+/// c.shade(melt, card, [24.0], t: t, pictures: [photo])            // over a rectangle
+/// c.effect(melt, frame, [24.0], t: t) { c => scene(mut c) }       // over anything drawn
+/// ```
+///
+/// A shader is Metal: `float4 name(Spot s)` returns plain sRGB and alpha for one pixel. It must be a
+/// pure function of what it is given. In `s`:
+///
+/// - `s.p` and `s.size`: the place and the rectangle, in canvas units from its top left. `s.uv` is
+///   the same place from 0 to 1, `s.px` one pixel of the film in canvas units.
+/// - `s.t`: the seconds passed as `t:`. `s.num(k)`: number `k` of the list, or `s.u[0]` by fours, up
+///   to 32. `s.data[k]`: number `k` of `data:`, any amount, `s.count` of them.
+/// - `s.at(k, uv)`: picture `k`, its edge going on outside it. `s.mirror(k, uv)` mirrors instead and
+///   `s.cut(k, uv)` stops there with a smooth edge. All take a last `lod`: 1 halves the detail. These
+///   have colour already scaled by alpha, so add and mix them as they are and return
+///   `fx::straight(sum)`.
+/// - `s.light(k, uv)` is the picture as light, for blurs. Average those and return `Spot::unlight(sum)`.
+///   `s.along(k, uv, step)` is the light along a line `step` long, for streaks without gaps.
+///   `s.size_of(k)` is a picture's size.
+/// - `s.behind(k, off)`: a picture from [[Canvas.behind]] at this pixel, moved by `off` canvas units.
+///
+/// `fx` has what most shaders need (all in `studio/draw/host/prelude.metal`):
+///
+/// - Chance: `hash(cell)`, `hash2(cell)`.
+/// - Noise: `noise` 0..1, `simplex` and `fbm` -1..1 (add a z for time), `curl(p, t)` for flow,
+///   `voronoi(p)` with `.d .edge .id`, `front(...)` for the time a dissolve reaches a place.
+/// - Shapes, negative inside: `circle box segment ellipse polygon star`, joined by `join(a, b, melt)`,
+///   `both`, `without`, and turned into alpha by `fill(d)` and `line(d, width)`.
+/// - Colour: `mix_ok(a, b, t)`, `to_oklab`, `from_oklab`, `oklch`, `hsv`, `luma`, `linear`, `srgb`,
+///   `over(top, under)`, `straight`.
+/// - The rest: `turn(p, angle)`, `ramp`, `ease`, `bayer(cell)`, `grain(s.pixel)`, `dither(s.pixel)`,
+///   `PI`, `TAU`.
+///
+/// `cue check` compiles every shader a scene uses and prints mistakes with the scene's own file and
+/// line. Write the source as a `"""` string on lines of its own, or it can't find them.
+namespace draw
+
+const RECORD_PROGRAM: u32 = 5
+const RECORD_MESH: u32 = 6
+const RECORD_SWARM: u32 = 7
+
+/// What a shader is given besides its numbers, by name: `t: t, pictures: [photo, mask]`.
+pub struct Shade {
+    /// Seconds, read as `s.t`.
+    pub t: f64 = 0.0
+    /// Read with `s.at(0, uv)`, `s.at(1, uv)` and so on. In an effect the layer is 0 and these follow.
+    pub pictures: Vec<Image> = []
+    /// Any amount of numbers, read as `s.data[k]`.
+    pub data: Vec<f64> = []
+    /// How far things have moved inside the shader by now, in canvas units. Motion blur can't look
+    /// into a shader: the change of this over the open shutter tells it how many instants to average.
+    pub moved: f64 = 0.0
+}
+
+/// Fills `r` with a shader made by `draw.Stage.program(source, name)`. `u` is up to 32 numbers.
+pub fn Canvas.shade(mut c: Canvas, program: Program, r: Rect, u: [f64], how: Shade = Shade {}) {
+    if program.id == 0 { return }
+    let col = ZERO32
+    for i in 0..std.num.min(u.len(), 32) { col[i] = u[i].to_f32() }
+    let first = if how.pictures.is_empty() { 0u32 } else { how.pictures[0].texture }
+    let fill = c.record(Fill {
+        geo: v4(how.t, how.moved, how.data.len().to_f64(), how.pictures.len().to_f64()), meta: u4(RECORD_PROGRAM, 0, first, 0), pos: ZERO8, col
+    }, how.pictures, how.data)
+    if c.alone(r, fill) is .Some(inst) { c.cmd([CMD_SHADER, program.id, inst, 1]) }
+}
+
+/// Draws something, then runs a shader over it as one picture. Whatever is drawn keeps its
+/// coordinates; only what lies in `r` is seen, so leave room around a thing that will blur or bend.
+/// The shader reads it as picture 0. Effects nest: the inner one runs first.
+pub fn Canvas.effect(mut c: Canvas, program: Program, r: Rect, u: [f64], move how: Shade = Shade {}, draw: (mut Canvas) -> () fails E) fails E {
+    let pictures: Vec<Image> = [c.capture(r, draw)?]
+    for p in how.pictures { pictures.push(p) }
+    c.shade(program, r, u, Shade { pictures: move pictures, t: how.t, data: how.data, moved: how.moved })
+}
+
+/// Draws what lies in `r` onto a sheet of its own, as sharp as the film shows it, and hands it back
+/// as a picture. Coordinates stay the same. For shaders, bends and particles; `c.image(it, r)` puts
+/// it back exactly where it was.
+pub fn Canvas.capture(mut c: Canvas, r: Rect, draw: (mut Canvas) -> () fails E) -> Image fails E {
+    // By doubles, so a slow zoom doesn't need a new sheet on every frame.
+    let zoom = std.f64.exp2(std.f64.ceil(std.f64.log2(std.f64.max(c.reach() / c.scale, 1e-3)) - 0.02))
+    let most = 8192.0 / std.f64.max(std.f64.max(r.w, r.h), 1.0)
+    c.onto(r, std.f64.min(most, c.scale * std.f64.clamp(zoom, 0.25, 2.0)), draw)?
+}
+
+/// Everything drawn so far, as a picture for `s.behind(k, off)` in a shader: glass, heat, a lens.
+/// Inside a layer it holds only what that layer has.
+pub fn Canvas.behind(mut c: Canvas, blur: f64 = 0.0) -> Image {
+    let slot = c.slot()
+    c.cmd([CMD_BACKDROP, slot, bits(blur * c.reach())])
+    Image { texture: slot, w: c.w, h: c.h }
+}
+
+/// Where one point of a picture goes. Of two parts that overlap, the one with the higher `z` is on
+/// top. `light` 0.8 is shaded, 1 as it was, 1.2 catches the light.
+@derive(Copy)
+pub struct Pin { pub x: f64, pub y: f64, pub z: f64 = 0.0, pub light: f64 = 1.0 }
+
+@derive(Copy)
+pub struct Mesh {
+    /// How finely it bends. More for tight curls.
+    pub cols: u64 = 32
+    pub rows: u64 = 32
+    /// What is on the other side; without one the picture shows through.
+    pub back: Option<Image> = .None
+    /// How much white lies over the other side: 0.8 for paper.
+    pub pale: f64 = 0.0
+}
+
+/// Bends a picture any way you can write down. `at` gets a point of it, 0 to 1 across and down, and
+/// answers where it goes:
+///
+/// ```blood
+/// c.mesh(card) { u, v => draw.Pin { x: 90.0 + 900.0 * u, y: 300.0 + 500.0 * v + 40.0 * std.f64.sin(u * 5.0 + t) } }
+/// ```
+pub fn Canvas.mesh(mut c: Canvas, image: Image, how: Mesh = Mesh {}, at: (f64, f64) -> Pin) {
+    let cols = std.num.clamp(how.cols, 1, 200)
+    let rows = std.num.clamp(how.rows, 1, 200)
+    let wide = cols + 1
+    let grid: Vec<f64> = Vec.with_capacity<f64>((cols + 1) * (rows + 1) * 4 + cols * rows)
+    let (x0, y0, x1, y1, flat) = (1e30f64, 1e30f64, -1e30f64, -1e30f64, true)
+    for j in 0..rows + 1 { for i in 0..wide {
+        let p = at(i.to_f64() / cols.to_f64(), j.to_f64() / rows.to_f64())
+        x0 = std.f64.min(x0, p.x); y0 = std.f64.min(y0, p.y); x1 = std.f64.max(x1, p.x); y1 = std.f64.max(y1, p.y)
+        if p.z != 0.0 { flat = false }
+        grid.push(p.x); grid.push(p.y); grid.push(p.z); grid.push(p.light)
+    } }
+    let cells: Vec<(f64, u64)> = Vec.with_capacity<(f64, u64)>(cols * rows)
+    for j in 0..rows { for i in 0..cols {
+        let k = (j * wide + i) * 4
+        cells.push((if flat { 0.0 } else { grid[k + 2] + grid[k + 6] + grid[k + wide * 4 + 2] + grid[k + wide * 4 + 6] }, j * cols + i))
+    } }
+    // Farthest first; cells just as far keep their order.
+    if !flat { cells.sort_by({ (a: (f64, u64), b: (f64, u64)) -> std.Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { a.1.cmp(b.1) } }) }
+    for x in cells { grid.push(x.1.to_f64()) }
+    let back = how.back ?? image
+    let fill = c.record(Fill {
+        geo: v4(cols.to_f64(), rows.to_f64(), how.pale, c.reach()), meta: u4(RECORD_MESH, image.texture, back.texture, 0), pos: ZERO8, col: ZERO32
+    }, [], grid)
+    // New pixels in either picture make a new frame.
+    c.fills[fill.to_u64()].pos[0] = (image.stamp ^ (back.stamp << 1)).to_f32()
+    let .Some(inst) = c.alone(rect(x0, y0, std.f64.max(x1 - x0, 1.0), std.f64.max(y1 - y0, 1.0)), fill) else { return }
+    let slot = c.slot()
+    c.cmd([CMD_MESH, slot, inst, fill])
+    let pen = c.pen
+    c.pen.m = IDENTITY
+    c.whole(slot)
+    c.pen = pen
+}
+
+/// Adds a record to the paints: its head, then pictures and numbers in as many more as they need.
+fn Canvas.record(mut c: Canvas, move head: Fill, pictures: [Image], numbers: [f64]) -> u32 {
+    let all: Vec<f32> = Vec.with_capacity<f32>(pictures.len() * 4 + numbers.len())
+    for p in pictures { all.push(p.texture.to_f32()); all.push(std.f32.from_bits(p.stamp)); all.push(p.w.to_f32()); all.push(p.h.to_f32()) }
+    for x in numbers { all.push(x.to_f32()) }
+    let more = (all.len() + ROOM - 1) / ROOM
+    let m = std.simd.u32x4.to_array(head.meta)
+    head.meta = u4(m[0], m[1], m[2], more.to_u32())
+    c.fills.push(head)
+    let id = c.fills.len().to_u32() - 1
+    while all.len() < more * ROOM { all.push(0.0) }
+    for k in 0..more {
+        let q = all.view_of()[k * ROOM..(k + 1) * ROOM]
+        let f = Fill {
+            geo: std.simd.f32x4.from_array([q[0], q[1], q[2], q[3]]), meta: u4(q[4].to_bits(), q[5].to_bits(), q[6].to_bits(), q[7].to_bits()), pos: ZERO8, col: ZERO32
+        }
+        for i in 0..8 { f.pos[i] = q[8 + i] }
+        for i in 0..32 { f.col[i] = q[16 + i] }
+        c.fills.push(f)
+    }
+    id
+}
+
+/// Numbers in one [[Fill]].
+priv const ROOM: u64 = 48
+
+/// Adds a rectangle that a command of its own will draw, and returns its place in the list. `.None`
+/// when it can't be seen.
+fn Canvas.alone(mut c: Canvas, r: Rect, fill: u32) -> Option<u32> {
+    let before = c.insts.len()
+    c.open = false
+    c.rect(r, Paint { color: WHITE, fill })
+    if c.insts.len() == before { return .None }
+    c.cmds.truncate(c.cmds.len() - 3)
+    c.open = false
+    .Some(before.to_u32())
+}
+
+priv fn number(f: Fill, k: u64) -> f64 {
+    if k < 4 { std.simd.f32x4.to_array(f.geo)[k].to_f64() } else if k < 8 { std.f32.from_bits(std.simd.u32x4.to_array(f.meta)[k - 4]).to_f64() } else if k < 16 { f.pos[k - 8].to_f64() } else { f.col[k - 16].to_f64() }
+}
+
+/// How far things move inside shaders and bent pictures, in device pixels. Particles are left out:
+/// each one is drawn as the streak it makes.
+fn motion_inside(a: Canvas, b: Canvas) -> f64 {
+    if a.fills.len() != b.fills.len() { return 0.0 }
+    let worst = 0.0
+    let i: u64 = 1
+    while i < a.fills.len() {
+        let kind = std.simd.u32x4.to_array(a.fills[i].meta)
+        if kind[0] < RECORD_PROGRAM { i += 1; continue }
+        let (p, q) = (std.simd.f32x4.to_array(a.fills[i].geo), std.simd.f32x4.to_array(b.fills[i].geo))
+        if kind[0] == RECORD_PROGRAM { worst = std.f64.max(worst, std.f64.abs(p[1].to_f64() - q[1].to_f64()) * a.scale) }
+        if kind[0] == RECORD_MESH && p[0] == q[0] && p[1] == q[1] {
+            for n in 0..(p[0].to_u64() + 1) * (p[1].to_u64() + 1) {
+                let (f, k) = (i + 1 + n * 4 / ROOM, n * 4 % ROOM)
+                let dx = number(a.fills[f], k) - number(b.fills[f], k)
+                let dy = number(a.fills[f], k + 1) - number(b.fills[f], k + 1)
+                worst = std.f64.max(worst, std.f64.hypot(dx, dy) * p[3].to_f64())
+            }
+        }
+        i += 1 + kind[3].to_u64()
+    }
+    worst
+}

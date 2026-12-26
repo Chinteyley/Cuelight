@@ -1,0 +1,221 @@
+/// Written inside the kit's namespace so its parts go by their bare names.
+namespace kit
+
+pub struct Loaf {
+    cue: cues.Cue
+    circle: cues.Event, slip: cues.Event, chat: cues.Event, ask: cues.Event, reply: cues.Event
+    thanks: cues.Event, tap: cues.Event, row: cues.Event, lean: cues.Event, bake: cues.Event
+    back: cues.Event, clock: cues.Event, sheet: cues.Event, end: cues.Event
+    paper_text: str, chat_text: str, row_text: str, clock_text: str, end_text: str
+    talk: Vec<Message>
+}
+
+pub fn loaf_setup(move f: film.Film) -> Loaf fails { cues.Error } {
+    let (ask, reply, thanks) = (f.cue.event("ask")?, f.cue.event("reply")?, f.cue.event("thanks")?)
+    Loaf {
+        circle: f.cue.event("circle")?, slip: f.cue.event("slip")?, chat: f.cue.event("chat")?, tap: f.cue.event("tap")?
+        row: f.cue.event("row")?, lean: f.cue.event("lean")?, bake: f.cue.event("bake")?, back: f.cue.event("back")?
+        clock: f.cue.event("clock")?, sheet: f.cue.event("sheet")?, end: f.cue.event("end")?
+        paper_text: f.words("paper")?, chat_text: f.words("chat")?, row_text: f.words("row")?, clock_text: f.words("clock")?, end_text: f.words("end")?
+        talk: [
+            Message { text: f.words("ask")?, at: f.cue.t(ask) }
+            Message { text: f.words("reply")?, at: f.cue.t(reply), mine: true }
+            Message { text: f.words("thanks")?, at: f.cue.t(thanks) }
+        ]
+        ask, reply, thanks, cue: f.cue
+    }
+}
+
+const FRAME: draw.Rect = draw.Rect { x: 0.0, y: 0.0, w: 1080.0, h: 1920.0 }
+const CRUST: draw.Color = draw.Color { r: 0.78, g: 0.36, b: 0.13, a: 1.0 }
+const CREAM: draw.Color = draw.Color { r: 0.97, g: 0.945, b: 0.90, a: 1.0 }
+const COCOA: draw.Color = draw.Color { r: 0.13, g: 0.095, b: 0.075, a: 1.0 }
+const BOARD: draw.Color = draw.Color { r: 0.20, g: 0.31, b: 0.27, a: 1.0 }
+const BLUE_INK: draw.Color = draw.Color { r: 0.12, g: 0.18, b: 0.40, a: 1.0 }
+
+pub fn loaf(s: Loaf, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    if !s.cue.reached(at, s.tap) {
+        push(mut c, FRAME, s.cue.since(at, s.chat), .Below, { c => on_paper(s, at, mut c) }, { c => in_chat(s, at, mut c) })
+    } else if s.cue.since(at, s.tap) < 1.0 {
+        let b = add_button()
+        iris(mut c, FRAME, b.cx(), b.cy(), s.cue.since(at, s.tap) - 0.12, { c => in_chat(s, at, mut c) }, { c => on_screen(s, at, mut c) })
+    } else {
+        match_cut(mut c, FRAME, s.cue.since(at, s.clock), small_clock(), around(280.0, 440.0, 380.0, 380.0), { c => on_screen(s, at, mut c) }, { c => compared(s, at, mut c) })
+        ending(s, at, mut c)
+    }
+}
+
+fn headline(mut c: draw.Canvas, text: str, color: draw.Color, t: f64) needs { draw.Stage } {
+    reveal(mut c, lay(text, rect(90.0, 210.0, 810.0, 290.0), font("system", 128.0, weight: 750.0, tracking: -0.02), leading: 1.05), ink(color), t)
+}
+
+// --- 1: the order pad -------------------------------------------------------------------------
+
+fn on_paper(s: Loaf, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    let t = at.sec(60)
+    c.fill(ink(BOARD))
+    // Already half in on the first frame, which is also the thumbnail.
+    headline(mut c, s.paper_text, CREAM, crisp(at).sec(60) + 0.6)
+    sheet(mut c, rect(110.0, 640.0, 720.0, 860.0), torn: .Bottom)
+    tape(mut c, around(470.0, 642.0, 220.0, 58.0), -0.04)
+    let hand_face = font("Noteworthy", 66.0, weight: 700.0)
+    let lines = ["3 sourdough, Dara", "2 rye, Friday?", "1 brioche, call back"]
+    for i in 0..lines.len() {
+        let y = 740.0 + 150.0 * i.to_f64()
+        let l = lay(lines[i], rect(170.0, y, 620.0, 110.0), hand_face)
+        reveal(mut c, l, ink(BLUE_INK), t - 0.1 - 0.55 * i.to_f64(), by: .Letter, style: .Cut, gap: 0.028)
+        pen(mut c, [(170.0, y + 118.0), (780.0, y + 118.0)], 1.0, BLUE_INK.fade(0.22), width: 3.0, seed: i.to_u32() + 4)
+        if i == 1 {
+            let around_it = l.find("Friday?")
+            if around_it.len() > 0 { pen(mut c, loop_around(around_it[0], 9.0), leave(s.cue.since(at, s.circle), 700.0, weight: .Light), hex(0xC93A28), width: 7.0) }
+        }
+    }
+    // One order hangs by a single piece of tape, swings when the other lets go, and falls.
+    let u = s.cue.since(at, s.slip)
+    let swing = if u > 0.0 { 0.95 * (1.0 - std.f64.exp(-4.0 * u) * std.f64.cos(10.0 * u)) } else { 0.0 }
+    let down = fall(u - 0.75, 4000.0, per_meter: 2600.0)
+    let slip = rect(560.0, 1130.0, 350.0, 300.0)
+    c.save()
+    c.shift(slip.x + 30.0, slip.y + 20.0 + down)
+    c.turn(0.05 + swing + (if u > 0.75 { (u - 0.75) * 1.1 } else { 0.0 }))
+    c.shift(-slip.x - 30.0, -slip.y - 20.0)
+    sheet(mut c, slip, color: hex(0xF3E3A6), torn: .Bottom, tear: 12.0, seed: 5)
+    show(mut c, lay("6 rolls for Maly, 7 AM!", slip.inset(36.0), font("Noteworthy", 58.0, weight: 700.0)), ink(BLUE_INK))
+    c.restore()
+    if u < 0.75 { tape(mut c, around(slip.x + 34.0, slip.y + 16.0, 120.0, 44.0), -0.7) }
+}
+
+// --- 2: the chat ------------------------------------------------------------------------------
+
+const PHONE: draw.Rect = draw.Rect { x: 62.0, y: 540.0, w: 956.0, h: 1996.0 }
+const ADD: draw.Rect = draw.Rect { x: 86.0, y: 366.0, w: 230.0, h: 52.0 }
+fn add_button() -> draw.Rect { phone_screen(PHONE).rect(ADD) }
+
+fn in_chat(s: Loaf, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    let now = crisp(at)
+    c.fill(ink(CREAM))
+    headline(mut c, s.chat_text, COCOA, s.cue.since(now, s.chat) - 0.45)
+    let b = add_button()
+    let h = hand(s.cue.since(now, s.tap), [Reach { at: -1.0, x: b.cx(), y: b.cy() + 200.0 }, Reach { at: 0.0, x: b.cx() + 8.0, y: b.cy() + 5.0, act: .Click }])
+    phone(mut c, PHONE, time: "4:52", body: hex(0x3B3532)) { c, r =>
+        let k = skin()
+        c.rect(rect(0.0, 0.0, r.w, 112.0), ink(hex(0xF8F8FA)))
+        c.rect(rect(0.0, 111.5, r.w, 0.5), ink(k.line))
+        logo(mut c, around(40.0, 84.0, 34.0, 34.0))
+        let _ = c.text("Loaf Bakery", 68.0, 90.0, font("system", 18.0, weight: 650.0), ink(k.text))
+        // The talk moves up when the button needs room.
+        let offer = spring(s.cue.since(now, s.thanks) - 0.35, 60.0)
+        chat(mut c, rect(0.0, 112.0, r.w, 306.0 - 70.0 * offer), s.talk, now.sec(60), scale: 1.0, tint: CRUST, typing: 0.7, size: 19.0)
+        if offer > 0.0 {
+            c.fade(offer)
+            c.zoom(lerp(0.9, 1.0, offer) - 0.04 * h.press, ADD.cx(), ADD.cy())
+            c.round(ADD, 26.0, ink(COCOA.mix(BLACK, 0.4 * h.press)))
+            let _ = c.text("Add to Friday", ADD.cx(), ADD.cy() + 6.8, font("system", 19.0, weight: 650.0), ink(WHITE), .Center)
+        }
+    }
+    touch(mut c, h, 2.2)
+}
+
+/// A loaf on its app icon.
+fn logo(mut c: draw.Canvas, r: draw.Rect) needs { draw.Stage } {
+    c.save()
+    c.shift(r.x, r.y)
+    c.scale(r.w / 100.0)
+    c.smooth_corners()
+    c.round(rect(0.0, 0.0, 100.0, 100.0), 22.5, ink(CRUST))
+    c.smooth_corners(false)
+    let q = draw.Path.svg("M20 74 L20 50 C10 44 13 26 32 26 L68 26 C87 26 90 44 80 50 L80 74 C80 77 78 79 75 79 L25 79 C22 79 20 77 20 74 Z")
+    c.path(q, ink(CREAM))
+    for x in [38.0f64, 52.0, 66.0] { c.line(x + 4.0, 38.0, x - 4.0, 52.0, 5.0, ink(CRUST)) }
+    c.restore()
+}
+
+// --- 3: the list ------------------------------------------------------------------------------
+
+const WINDOW: draw.Rect = draw.Rect { x: 60.0, y: 560.0, w: 960.0, h: 900.0 }
+const BAKE: draw.Rect = draw.Rect { x: 18.0, y: 280.0, w: 146.0, h: 44.0 }
+const DIAL: draw.Rect = draw.Rect { x: 18.0, y: 278.0, w: 48.0, h: 48.0 }
+fn small_clock() -> draw.Rect { window_screen(WINDOW).rect(DIAL) }
+
+/// Half past three to ten past six while the oven runs.
+fn minutes(s: Loaf, at: cues.Time) -> f64 { pass(s.cue.since(at, s.bake) - 0.7, 210.0, 370.0, 2.2) }
+
+fn on_screen(s: Loaf, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    let now = crisp(at)
+    let button = window_screen(WINDOW).rect(BAKE)
+    let first = s.cue.t(s.tap)
+    let view = camera(at.sec(60) - first, FRAME, [Shot { on: FRAME }, Shot { at: s.cue.t(s.lean) - first, on: button }, Shot { at: s.cue.t(s.back) - first, on: FRAME }])
+    c.save()
+    look(mut c, view, FRAME)
+    daylight(mut c, FRAME, minutes(s, at) / 60.0)
+    headline(mut c, s.row_text, WHITE, s.cue.since(now, s.row) + 0.5)
+    let h = hand(s.cue.since(now, s.bake), [Reach { at: -3.0, x: 900.0, y: 1580.0 }, Reach { at: 0.0, x: button.cx() + 20.0, y: button.cy() + 8.0, act: .Click }, Reach { at: 1.1, x: 780.0, y: 1560.0 }], 4)
+    window(mut c, WINDOW, title: "Loaf") { c, r => orders(s, now, mut c, r, h.press) }
+    cursor(mut c, h, shape: if h.x < button.right() && h.y < button.bottom() + 4.0 { .Finger } else { .Arrow })
+    c.restore()
+}
+
+fn orders(s: Loaf, at: cues.Time, mut c: draw.Canvas, r: draw.Rect, press: f64) needs { draw.Stage } {
+    let k = skin()
+    let t = s.cue.since(at, s.row)
+    let room = spring(t, 110.0)
+    let _ = c.text("Friday", 18.0, 40.0, font("system", 27.0, weight: 700.0), ink(k.text))
+    let _ = counter(mut c, count_to(t - 0.7, 64.0, 82.0, 0.7), r.w - 18.0, 40.0, font("system", 23.0, weight: 650.0), ink(k.text), decimals: 2, prefix: "$$", align: .Right)
+    let names = [("Dara", "3 sourdough"), ("Lina", "2 rye"), ("Vuthy", "1 brioche"), ("Maly", "6 rolls")]
+    for i in 0..names.len() {
+        let y = if i == 0 { 58.0 } else { 58.0 + 50.0 * (i.to_f64() - 1.0 + room) }
+        c.save()
+        if i == 0 {
+            c.fade(ramp(t, 0.05, 0.25))
+            c.round(rect(8.0, y + 3.0, r.w - 16.0, 44.0), 9.0, ink(CRUST.fade(0.16 * (1.0 - ramp(t, 1.6, 2.4)))))
+        }
+        let _ = c.text(names[i].0, 18.0, y + 31.0, font("system", 18.0, weight: 600.0), ink(k.text))
+        let _ = c.text(names[i].1, r.w - 18.0, y + 31.0, font("system", 18.0), ink(k.dim), .Right)
+        c.rect(rect(18.0, y + 49.5, r.w - 36.0, 0.5), ink(k.line))
+        c.restore()
+    }
+    // The button folds into the clock that times what it started.
+    let u = s.cue.since(at, s.bake) - 0.16
+    let fold = spring(u, 100.0)
+    let b = BAKE.lerp(DIAL, fold)
+    if fold < 0.97 {
+        c.save()
+        c.zoom(1.0 - 0.04 * press, b.cx(), b.cy())
+        c.round(b, lerp(10.0, 24.0, fold), ink(CRUST.mix(BLACK, 0.18 * press)))
+        c.fade(1.0 - ramp(u, 0.0, 0.08))
+        let _ = c.text("Start baking", b.cx(), b.cy() + 6.2, font("system", 17.0, weight: 650.0), ink(WHITE), .Center)
+        c.restore()
+    }
+    if u > 0.1 {
+        let m = minutes(s, at)
+        let done = (m - 210.0) / 160.0
+        // One fade for the whole dial, or its dark rim would shine through its face.
+        c.layer(draw.Layer { opacity: ramp(u, 0.12, 0.3) }) { c => clock(mut c, DIAL.cx(), DIAL.cy(), DIAL.w * 0.5, m) }
+        c.save()
+        c.fade(ramp(u, 0.12, 0.3))
+        progress(mut c, rect(84.0, 311.0, r.w - 102.0, 8.0), done, label: if done < 1.0 { "Baking" } else { "Ready" }, note: time_text(m), size: 18.0, tint: CRUST)
+        c.restore()
+    }
+}
+
+// --- 4: what it saves -------------------------------------------------------------------------
+
+fn compared(s: Loaf, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    let now = crisp(at)
+    let t = s.cue.since(now, s.clock)
+    c.fill(ink(COCOA))
+    clock(mut c, 280.0, 440.0, 190.0, 370.0)
+    reveal(mut c, lay(s.clock_text, rect(90.0, 700.0, 810.0, 170.0), font("system", 76.0, weight: 700.0, tracking: -0.01)), ink(CREAM), t - 0.1)
+    versus(mut c, rect(90.0, 930.0, 810.0, 620.0), Bar { label: "On paper", value: 42.0 }, Bar { label: "With Loaf", value: 3.0 }, t - 0.5, suffix: " min", pick: 1, dark: true, tint: hex(0xE07A3C), size: 44.0, over: 1.1)
+}
+
+// --- 5: the end card --------------------------------------------------------------------------
+
+/// A sheet of baking paper pulled over the frame is what ends the last scene.
+fn ending(s: Loaf, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    let t = s.cue.since(at, s.sheet)
+    if t <= 0.0 { return }
+    let x = 1180.0 * (1.0 - leave(t, 1180.0))
+    sheet(mut c, rect(x - 60.0, -40.0, 1240.0, 2000.0), color: CREAM, torn: .Left, tear: 34.0, height: 30.0)
+    end_card(mut c, FRAME, s.cue.since(crisp(at), s.end) - 0.35, name: "Loaf", line: s.end_text.clone(), url: "loaf.example", text: COCOA) { c, r => logo(mut c, r) }
+}

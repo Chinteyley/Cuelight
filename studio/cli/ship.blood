@@ -1,0 +1,48 @@
+/// `cue ship`: the poster frame and the brief for the post, once the video has passed QA.
+namespace studio.cli
+
+pub fn ship(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let usage = "cue ship <film> [--video out.mp4] [--force]"
+    let w = Words { list: args }
+    let named = w.value("--video", usage)? ?? "out.mp4"
+    let force = w.has("--force")
+    let dir = w.film()?
+    w.done(usage)?
+    let video = if named.starts_with("/") { named.clone() } else { std.path.normalize("$dir/$named") }
+    if !std.sys.Fs.exists(video)? { fail Stop { why: "there is no $video: run `cue render` first" } }
+    let script = load_script(dir)?
+    let sheet = script.sheet
+    if !force {
+        let status = "$dir/.build/qa-status.json"
+        if !std.sys.Fs.exists(status)? { fail Stop { why: "SHIP BLOCKED: run `cue qa` on this video before shipping (or pass --force)." } }
+        if !passed_qa(json(read_text(status)?, status)?, sum_of(std.sys.Fs.read(video)?), sum_of(std.bytes.of_str(sheet.to_json())), script.raw) {
+            fail Stop { why: "SHIP BLOCKED: ${leaf(video)} or its cue sheet changed since last passing `cue qa`. Re-run `cue qa` first." }
+        }
+    }
+    let thumb = "$dir/thumb.jpg"
+    ffmpeg("save the first frame", ["-i", video.clone(), "-frames:v", "1", "-q:v", "2", thumb.clone()])?
+    let facts = text_or_empty("$dir/facts.md")?
+    if facts == "" { facts = "*(Run `cue intake <repo> --out <dir>` to populate sourced facts.)*" }
+    std.sys.write_text("$dir/post-brief.md", "# X Launch Post Brief — ${sheet.title}
+
+## Attachments
+- Video: `$video` (${plain(sheet.duration_sec)}s, ${sheet.fps}fps, ${plain(sheet.bpm)} BPM)
+- Thumbnail (Frame 0): `$thumb`
+- QA Strips: `$dir/qa-strip-hook.png`, `$dir/qa-strip.png`
+- AV-Sync Report: `$dir/av-report.png`
+
+## Next Step (pair with `x-post` skill)
+Pass the sourced facts below into `x-post` (`uv run ${home()?}/skills/x-post/scripts/write.py \"<spark>\" -n 5`) to draft the human-voice launch post. Never auto-publish.
+
+$facts")?
+    say("shipped bundle ->\n  mp4:   $video\n  thumb: $thumb\n  brief: $dir/post-brief.md")?
+}
+
+fn sum_of(bytes: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(bytes)) }
+
+/// Whether QA passed on exactly this video, against exactly this sheet. The compiled sheet leaves out
+/// the canvas size, so that is compared with what `raw` asks for.
+fn passed_qa(status: std.json.Value, video: str, sheet: str, raw: std.json.Value) -> bool {
+    for side in ["width", "height"] { if number_at(raw, side) is .Some(n) { if number_at(status, side) != .Some(n) { return false } } }
+    is_set(status, "videoQa") && is_set(status, "avSync") && text_at(status, "sha256") == video && text_at(status, "cuesSha256") == sheet
+}

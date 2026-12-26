@@ -1,0 +1,82 @@
+/// The report as data, for a machine to read.
+namespace studio.qa
+
+@derive(std.Json)
+pub struct Report {
+    pub video: str
+    /// False when a gating check failed.
+    pub passed: bool
+    pub gates: Report.Gates
+    pub fps: f64
+    pub frames: u64
+    /// Everything to look at, gating checks first.
+    pub findings: Vec<Finding>
+    pub cues: Vec<Report.Cue>
+    pub seams: Report.Seams
+    pub siblings: Vec<Sibling>
+}
+
+@derive(std.Json)
+pub struct Report.Gates { pub video: bool, pub sync: bool }
+
+@derive(std.Json)
+pub struct Report.Cue { pub id: str, pub frame: i64, pub audio: str, pub visual: str, pub tolerance: i64, pub status: str, pub notes: Vec<str> }
+
+/// The shape `seams.py --json` wrote.
+@derive(std.Json)
+pub struct Report.Seams {
+    @std.Json(rename_all: "camelCase") video: str,
+    fps: f64,
+    frames: u64,
+    bpm: f64,
+    grid: str,
+    cut_count: u64,
+    cuts: Vec<Report.Join>,
+    holds: Vec<Report.Hold>,
+    shot_seconds: Vec<f64>,
+}
+
+@derive(std.Json)
+pub struct Report.Hold { pub from: f64, pub to: f64 }
+
+@derive(std.Json)
+pub struct Report.Join {
+    @std.Json(rename_all: "camelCase") frame: u64,
+    t: f64,
+    kind: str,
+    before: u64,
+    after: u64,
+    beat_offset_frames: i64,
+    @std.Json(omit_empty: true) focal_shift_pct: Option<f64>,
+    pan_before: Option<f64>,
+    pan_after: Option<f64>,
+    @std.Json(omit_empty: true) sound_offset_frames: Option<i64>,
+    @std.Json(omit_empty: true) audio_dip_db: Option<f64>,
+    @std.Json(omit_empty: true) act: Option<str>,
+    tags: Vec<str>,
+    label: str,
+    detail: str,
+}
+
+/// `x` to `d` decimals, as a number.
+priv fn rounded(x: f64, d: u64) -> f64 { std.num.parse_f64(fix(x, d)) ?? x }
+priv fn rounded_opt(x: Option<f64>, d: u64) -> Option<f64> { match x { .Some(v) => .Some(rounded(v, d)), .None => .None } }
+
+pub fn Seams.report(s: Seams, video: str) -> Report.Seams {
+    Report.Seams {
+        video: video.clone(), fps: s.fps, frames: s.frames, bpm: s.bpm, grid: "cues", cut_count: s.cuts.len(),
+        cuts: [Report.Join {
+            frame: r.at, t: rounded(r.at.to_f64() / s.fps, 3), kind: if r.soft { "soft" } else { "cut" }, before: r.before, after: r.after,
+            beat_offset_frames: r.beat, focal_shift_pct: rounded_opt(r.focal, 1), pan_before: r.pan_before, pan_after: r.pan_after,
+            sound_offset_frames: r.sound, audio_dip_db: rounded_opt(r.dip_db, 1),
+            act: if r.act == "" { .None } else { .Some(r.act.clone()) },
+            tags: r.tags.clone(), label: r.label(), detail: std.text.join(r.detail, "  "),
+        } for r in s.rows],
+        holds: [Report.Hold { from: h.0.to_f64() / s.fps, to: h.1.to_f64() / s.fps } for h in s.holds],
+        shot_seconds: [rounded(x, 3) for x in s.shots()],
+    }
+}
+
+pub fn Sync.report(s: Sync) -> Vec<Report.Cue> {
+    [Report.Cue { id: r.id.clone(), frame: r.frame, audio: r.audio.clone(), visual: r.visual.clone(), tolerance: r.tolerance, status: r.status.word(), notes: r.notes.clone() } for r in s.rows]
+}
