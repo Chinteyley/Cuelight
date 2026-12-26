@@ -3,9 +3,9 @@
 namespace world
 
 /// Corner `c` of a cube is at (c & 1, c >> 1 & 1, c >> 2 & 1).
-struct Lattice {
+struct SoftLattice {
     cell: f64
-    points: Vec<D3>
+    points: Vec<SoftD3>
     cubes: Vec<[u32; 8]>
     /// How much of each cube is really inside the shape.
     full: Vec<f64>
@@ -14,12 +14,12 @@ struct Lattice {
 }
 
 @derive(Copy)
-priv struct Grid { low: D3, cell: f64, nx: u64, ny: u64, nz: u64 }
+priv struct Grid { low: SoftD3, cell: f64, nx: u64, ny: u64, nz: u64 }
 priv fn Grid.len(g: Grid) -> u64 { g.nx * g.ny * g.nz }
 priv fn Grid.index(g: Grid, x: u64, y: u64, z: u64) -> u64 { x + g.nx * (y + g.ny * z) }
 /// Which cube a point is in, and where in it.
 priv fn Grid.find(g: Grid, p: math.Vec3) -> (u64, u64, u64, math.Vec3) {
-    let q = D3.of(p).minus(g.low).times(1.0 / g.cell)
+    let q = SoftD3.of(p).minus(g.low).times(1.0 / g.cell)
     let x = std.num.min(std.f64.max(q.x, 0.0).to_u64(), g.nx - 1)
     let y = std.num.min(std.f64.max(q.y, 0.0).to_u64(), g.ny - 1)
     let z = std.num.min(std.f64.max(q.z, 0.0).to_u64(), g.nz - 1)
@@ -32,12 +32,12 @@ priv const LOOKS: u64 = 4
 /// The least a cube counts for, so that no corner weighs next to nothing.
 priv const LEAST: f64 = 0.12
 
-fn Lattice.around(skin: Mesh, cell: f64) -> Lattice {
-    let (low, high) = ends_of(skin)
+fn SoftLattice.around(skin: Mesh, cell: f64) -> SoftLattice {
+    let (low, high) = soft_ends(skin)
     let size = high.minus(low).times(1.0 / cell)
     let g = Grid { low, cell, nx: std.f64.max(std.f64.ceil(size.x - 0.02), 1.0).to_u64(), ny: std.f64.max(std.f64.ceil(size.y - 0.02), 1.0).to_u64(), nz: std.f64.max(std.f64.ceil(size.z - 0.02), 1.0).to_u64() }
     // The foot is where the lowest cubes start; sideways they stick out evenly
-    g.low = d3(low.x - 0.5 * cell * (g.nx.to_f64() - size.x), low.y, low.z - 0.5 * cell * (g.nz.to_f64() - size.z))
+    g.low = soft_d3(low.x - 0.5 * cell * (g.nx.to_f64() - size.x), low.y, low.z - 0.5 * cell * (g.nz.to_f64() - size.z))
     let full = how_full(skin, g)
     for v in skin.verts {
         let (x, y, z, _) = g.find(v.p)
@@ -46,7 +46,7 @@ fn Lattice.around(skin: Mesh, cell: f64) -> Lattice {
     }
     for i in 0..full.len() { if full[i] > 0.0 { full[i] = std.f64.max(full[i], LEAST) } }
     hold_islands(mut full, g)
-    let l = Lattice { cell, points: [], cubes: [], full: [], home: [], spot: [] }
+    let l = SoftLattice { cell, points: [], cubes: [], full: [], home: [], spot: [] }
     let which = Vec.filled<u32>(g.len(), NOWHERE)
     let corner = Vec.filled<u32>((g.nx + 1) * (g.ny + 1) * (g.nz + 1), NOWHERE)
     for z in 0..g.nz { for y in 0..g.ny { for x in 0..g.nx {
@@ -56,7 +56,7 @@ fn Lattice.around(skin: Mesh, cell: f64) -> Lattice {
         for k in 0..8u64 {
             let (px, py, pz) = (x + (k & 1), y + ((k >> 1) & 1), z + (k >> 2))
             let at_ = px + (g.nx + 1) * (py + (g.ny + 1) * pz)
-            if corner[at_] == NOWHERE { corner[at_] = l.points.len().to_u32(); l.points.push(g.low.plus(d3(px.to_f64(), py.to_f64(), pz.to_f64()).times(cell))) }
+            if corner[at_] == NOWHERE { corner[at_] = l.points.len().to_u32(); l.points.push(g.low.plus(soft_d3(px.to_f64(), py.to_f64(), pz.to_f64()).times(cell))) }
             c[k] = corner[at_]
         }
         which[i] = l.cubes.len().to_u32()
@@ -80,7 +80,7 @@ priv fn how_full(skin: Mesh, g: Grid) -> Vec<f64> {
     // Off the round numbers, so no line runs along an edge
     let (ox, oy) = (g.low.x + step * 0.50137, g.low.y + step * 0.49729)
     for t in 0..(skin.tris.len() / 3) {
-        let (a, b, c) = (D3.of(skin.verts[skin.tris[t * 3].to_u64()].p), D3.of(skin.verts[skin.tris[t * 3 + 1].to_u64()].p), D3.of(skin.verts[skin.tris[t * 3 + 2].to_u64()].p))
+        let (a, b, c) = (SoftD3.of(skin.verts[skin.tris[t * 3].to_u64()].p), SoftD3.of(skin.verts[skin.tris[t * 3 + 1].to_u64()].p), SoftD3.of(skin.verts[skin.tris[t * 3 + 2].to_u64()].p))
         let area_ = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
         if std.f64.abs(area_) < 1e-16 { continue }
         let (x0, x1) = (std.f64.min(a.x, std.f64.min(b.x, c.x)), std.f64.max(a.x, std.f64.max(b.x, c.x)))
@@ -148,9 +148,9 @@ priv fn hold_islands(mut full: Vec<f64>, g: Grid) {
 
 /// The skin with the lattice's points at `now`. Each point carries its surroundings along, stretched and
 /// turned as they are there, and between points these blend, so the skin has no kinks where cubes meet.
-fn Lattice.carry(l: Lattice, skin: Mesh, now: [D3]) -> Mesh {
+fn SoftLattice.carry(l: SoftLattice, skin: Mesh, now: [SoftD3]) -> Mesh {
     let n = l.points.len()
-    let (fx, fy, fz) = (Vec.filled(n, D0), Vec.filled(n, D0), Vec.filled(n, D0))
+    let (fx, fy, fz) = (Vec.filled(n, SOFT_D0), Vec.filled(n, SOFT_D0), Vec.filled(n, SOFT_D0))
     let share = Vec.filled<f64>(n, 0.0)
     for i in 0..l.cubes.len() {
         let c = l.cubes[i]
@@ -168,10 +168,10 @@ fn Lattice.carry(l: Lattice, skin: Mesh, now: [D3]) -> Mesh {
     let verts = Vec.with_capacity<Vertex>(skin.verts.len())
     for i in 0..skin.verts.len() {
         let c = l.cubes[l.home[i].to_u64()]
-        let s = D3.of(l.spot[i])
+        let s = SoftD3.of(l.spot[i])
         let (wx, wy, wz) = (std.f64.smoothstep(0.0, 1.0, s.x), std.f64.smoothstep(0.0, 1.0, s.y), std.f64.smoothstep(0.0, 1.0, s.z))
         let (gx, gy, gz) = (6.0 * s.x * (1.0 - s.x), 6.0 * s.y * (1.0 - s.y), 6.0 * s.z * (1.0 - s.z))
-        let (p, ax, ay, az) = (D0, D0, D0, D0)
+        let (p, ax, ay, az) = (SOFT_D0, SOFT_D0, SOFT_D0, SOFT_D0)
         for q in 0..8u64 {
             let at_ = c[q].to_u64()
             let (rx, ry, rz) = ((q & 1) == 1, (q & 2) == 2, (q & 4) == 4)
@@ -184,7 +184,7 @@ fn Lattice.carry(l: Lattice, skin: Mesh, now: [D3]) -> Mesh {
             az = az.with(fz[at_], w).with(to, (if rz { gz } else { -gz }) * ux * uy)
         }
         let v = skin.verts[i]
-        let m = D3.of(v.n)
+        let m = SoftD3.of(v.n)
         let turn = ay.cross(az).times(m.x).plus(az.cross(ax).times(m.y)).plus(ax.cross(ay).times(m.z)).unit()
         verts.push(Vertex { p: p.vec(), n: turn.vec(), uv: v.uv })
     }
