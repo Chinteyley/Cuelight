@@ -180,6 +180,10 @@ priv fn frame_rms(y: [f32], per_frame: u64, frames: u64) -> Vec<f64> {
     out
 }
 
+/// How loud every film frame is by itself, for [[Loop]]: nothing of its neighbours, which the first and the last
+/// have only on one side.
+pub fn loudness(y: [f32], rate: u64, fps: f64, frames: u64) -> Vec<f64> { frame_rms(y, std.num.max(1, std.f64.round(rate.to_f64() / fps).to_u64()), frames) }
+
 /// Loudness and attack strength on every film frame.
 pub fn Envelopes.of(y: [f32], rate: u64, fps: u64, frames: u64) -> Envelopes requires fps > 0 && rate >= fps {
     let hop = rate / fps
