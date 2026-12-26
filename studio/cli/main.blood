@@ -31,6 +31,7 @@ pub fn main() -> u8 {
                 "voice" => voice(move rest)?,
                 "voices" => voices(move rest)?,
                 "gen" => gen(move rest)?,
+                "act" => act(move rest)?,
                 "study" => study(move rest)?,
                 "baku" => baku(move rest)?,
                 "ship" => ship(move rest)?,
@@ -73,6 +74,7 @@ priv const HELP: str = "cue <command> <film folder>
   gen music <film> [--takes 2] [--prompt \"...\"] [--seed N] [--gain 0.8] [--layer] [--fresh]
   gen sfx  \"<what it sounds like>\" --out <file.wav> [--dur 1.2] [--influence 0.5] [--loop]
 
+  act      <dance.bvh|dance.mov> [--from s] [--to s] -o assets/dance.act   a real performance, for a mascot
   intake   <repo|video> [--out <folder>]
   study    <reference.mp4> [--out <folder>] [--bpm N] [--crop x,y,w,h]
   qa       <film> [--video out.mp4] [--long] [--silent]   every check on the finished video

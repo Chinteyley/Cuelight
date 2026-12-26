@@ -10,7 +10,8 @@
 /// ```
 ///
 /// The springs know what comes, so a hit stays on its beat. Hips, feet, hands that [[Pose.reach]] and faces
-/// are where the pose has them. `act.stiff()` says what still looks like a machine.
+/// are where the pose has them, and so is all of what somebody really danced ([[Actor.play]]): a real body has its
+/// own delays. Only what is loose still swings there. `act.stiff()` says what still looks like a machine.
 namespace world
 
 /// How a part follows: how often it would swing in a second, how soon that dies (1 never swings), and how
@@ -83,9 +84,14 @@ pub fn Actor.alive(a: Actor, from: f64, to: f64, each: f64 -> Pose) -> Alive {
         (a.hands.1.clone(), Feel { hz: 3.2, damp: 0.45, late: 7.0 }), (a.hands.0.clone(), Feel { hz: 3.0, damp: 0.45, late: 9.0 }),
     ]
     let out = [p.clone() for p in said]
+    // How much is left as it was danced. It comes and goes gently, so that acting can go over into a dance
+    let ease = spring3(3.0, 0.98, 1.0 / FINE)
+    let now: (f64, f64) = (said[0].kept, 0.0)
+    let kept = Vec.with_capacity<f64>(n)
+    for p in said { now = ease.on(now, p.kept); kept.push(std.f64.clamp(now.0, 0.0, 1.0)) }
     for (bone, feel) in feels {
-        if said.any({ p => found(p.held, bone).is_some() }) { swing_turns(mut out, said, bone, feel) }
-        if said.any({ p => found(p.aimed, bone).is_some() }) { swing_aims(mut out, said, bone, feel) }
+        if said.any({ p => found(p.held, bone).is_some() }) { swing_turns(mut out, said, kept, bone, feel) }
+        if said.any({ p => found(p.aimed, bone).is_some() }) { swing_aims(mut out, said, kept, bone, feel) }
     }
     for l in a.loose { swing_loose(mut out, a, l) }
     let poses = Vec.with_capacity<Pose>(n / 2 + 1)
@@ -110,7 +116,7 @@ priv fn sampled(l: [math.Vec3], i: u64, ahead: f64) -> math.Vec3 {
     l[k].lerp(l[k + 1], (u - k.to_f64()).to_f32())
 }
 
-priv fn swing_turns(mut out: Vec<Pose>, said: [Pose], bone: str, f: Feel) {
+priv fn swing_turns(mut out: Vec<Pose>, said: [Pose], kept: [f64], bone: str, f: Feel) {
     let turns: Vec<math.Vec3> = []
     let shifts: Vec<math.Vec3> = []
     for p in said {
@@ -122,12 +128,14 @@ priv fn swing_turns(mut out: Vec<Pose>, said: [Pose], bone: str, f: Feel) {
     let (turn, shift) = (still3(turns[0]), still3(shifts[0]))
     for i in 0..said.len() {
         turn = turn.on(q, sampled(turns, i, ahead)); shift = shift.on(q, sampled(shifts, i, ahead))
-        if found(out[i].held, bone) is .Some(k) { out[i].held[k].1.turn = turn.now(); out[i].held[k].1.shift = shift.now() }
-        else { out[i].held.push((bone.clone(), Held { turn: turn.now(), shift: shift.now() })) }
+        let own = kept[i].to_f32()
+        let (turned, shifted) = (turn.now().lerp(turns[i], own), shift.now().lerp(shifts[i], own))
+        if found(out[i].held, bone) is .Some(k) { out[i].held[k].1.turn = turned; out[i].held[k].1.shift = shifted }
+        else { out[i].held.push((bone.clone(), Held { turn: turned, shift: shifted })) }
     }
 }
 
-priv fn swing_aims(mut out: Vec<Pose>, said: [Pose], bone: str, f: Feel) {
+priv fn swing_aims(mut out: Vec<Pose>, said: [Pose], kept: [f64], bone: str, f: Feel) {
     // Before it is first aimed it waits where it will go
     let to: Vec<math.Vec3> = []
     let ks: Vec<math.Vec3> = []
@@ -146,7 +154,8 @@ priv fn swing_aims(mut out: Vec<Pose>, said: [Pose], bone: str, f: Feel) {
     let k: (f64, f64) = (ks[0].x.to_f64(), 0.0)
     for i in 0..said.len() {
         way = way.on(q, sampled(to, i, ahead)); k = firm.on(k, sampled(ks, i, ahead).x.to_f64())
-        let now = Aimed { to: way.now().normalize_or_zero(), k: std.f64.clamp(k.0, 0.0, 1.0) }
+        let own = kept[i]
+        let now = Aimed { to: way.now().lerp(to[i], own.to_f32()).normalize_or_zero(), k: std.f64.clamp(k.0 + (ks[i].x.to_f64() - k.0) * own, 0.0, 1.0) }
         if found(out[i].aimed, bone) is .Some(j) { out[i].aimed[j].1 = now } else { out[i].aimed.push((bone.clone(), now)) }
     }
 }
