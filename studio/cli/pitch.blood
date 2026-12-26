@@ -1,0 +1,315 @@
+/// `cue pitch`: the same three seconds of a product, directed six ways, moving side by side with
+/// numbers on them, so the owner can answer "4, with 2's sound" before anyone builds a film.
+///
+/// `<film>/pitch/` holds `pitch.json` and a scene. `pitch.json` is a cue sheet with `facts`, `seeds`
+/// and `cells`; each cell is a `direction`, and may have a `score` and sounds of its own. The scene
+/// draws any of them: `match f.direction.rules.name`. Cells can't move an event, so all six show the
+/// same moment.
+namespace studio.cli
+
+priv const PITCH_USAGE: str = "cue pitch <film> [--at T] [--only N] [--draft] [--out grid.mp4] | cue pitch <film> --take N [--sound M]"
+
+priv const SHOWN: u64 = 6
+
+/// One direction as it stands in `pitch.json`, and the sheet it makes.
+priv struct Cell { fit: f64, sheet: cues.Sheet, text: str, raw: std.json.Value }
+
+pub fn pitch(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    let w = Words { list: args }
+    let still = w.value("--at", PITCH_USAGE)?
+    let only = w.number("--only", PITCH_USAGE)?
+    let take = w.number("--take", PITCH_USAGE)?
+    let sound = w.number("--sound", PITCH_USAGE)?
+    let draft = w.has("--draft")
+    let out = w.value("--out", PITCH_USAGE)?
+    let dir = w.film()?
+    w.done(PITCH_USAGE)?
+    let here = "$dir/pitch"
+    if !std.sys.Fs.exists("$here/pitch.json")? { return start_pitch(dir, here)? }
+
+    let raw = json(read_text("$here/pitch.json")?, "$here/pitch.json")?
+    let cells = read_cells(raw)?
+    let recent = recent_directions(dir)?
+    let shown = farthest([c.sheet.direction.clone() for c in cells], [c.fit for c in cells], recent, SHOWN)
+    if take is .Some(n) { return take_cell(dir, cells, shown, n, sound)? }
+    ready(raw, cells, shown, recent)?
+
+    let program = build(here)?
+    let made: Vec<str> = []
+    // Drawn at the size it has on the board: a screen of dots must not be scaled after
+    let b = board_of(raw, cells, shown)?
+    let scale = plain(b.cells[0].w / (number_at(raw, "width") ?? 1280.0))
+    for slot in 0..shown.len() {
+        let i = shown[slot]
+        let cell = cell_folder(here, slot + 1, cells[i])?
+        let file = if still.is_some() { "cell.png" } else { "cell.mp4" }
+        made.push("$cell/$file")
+        if only is .Some(n) { if n.to_u64() != slot + 1 { continue } }
+        if still is .Some(t) { film(program, cell, ["still", file, t.clone(), "--scale", scale.clone()])?; continue }
+        fresh_soundtrack(cell)?
+        let words: Vec<str> = ["render", file.clone()]
+        if draft { words.push("--draft") }
+        words.push("--scale")
+        words.push(scale.clone())
+        film(program, cell, words)?
+    }
+    for path in made { if !std.sys.Fs.exists(path)? { fail Stop { why: "$path isn't drawn yet; run cue pitch without --only first" } } }
+
+    std.sys.write_text("$here/.build/board.json", std.json.encode(b))?
+    film(program, "$here/cells/1", ["board", "$here/.build/board.png", "$here/.build/board.json"])?
+    let grid = absolute(out ?? "$here/grid.${if still.is_some() { "png" } else { "mp4" }}")?
+    if still.is_some() { lay_still(b, here, made, grid)? } else {
+        lay_grid(b, here, made, cells[0].sheet.total_frames.to_f64() / cells[0].sheet.fps.to_f64(), cells[0].sheet.fps, grid)?
+        look_back(cells, shown, made)?
+    }
+    say("$grid")?
+}
+
+/// Everything in `pitch.json` that the cells share is a cue sheet; what a cell adds goes on top.
+priv fn read_cells(raw: std.json.Value) -> Vec<Cell> fails { Stop } {
+    let .Some(list) = at(raw, "cells") else { fail Stop { why: "pitch.json has no \"cells\": six of { \"direction\": { … } }" } }
+    let out: Vec<Cell> = []
+    for i in 0..list.len() {
+        let .Some(c) = list.at_view(i) else { continue }
+        let where_ = "pitch.json cells[$i]"
+        let .Object { keys, .. } = c else { fail Stop { why: "$where_ must be { \"direction\": { … } }" } }
+        for j in 0..keys.len() { let k = keys[j]; if !one_of(["direction", "score", "sounds", "audio", "fit"], k) { fail Stop { why: "$where_.$k: a cell has direction, score, sounds and fit; times and events belong to all six" } } }
+        let sheet = raw.clone()
+        for k in ["cells", "facts", "seeds", "moment"] { sheet = without(sheet, k) }
+        for k in ["direction", "score"] { if at(c, k) is .Some(v) { sheet = put(move sheet, k, v.to_owned()) } }
+        if at(c, "sounds") is .Some(s) { sheet = sounded(move sheet, s, where_)? }
+        let text = json_text(sheet)
+        let made = cues.compile(text) catch { cues.Error { at, message } => { fail Stop { why: "$where_ $at: $message" } } }
+        if !made.direction.declared || made.direction.name == "" { fail Stop { why: "$where_.direction needs a \"name\"; the scene draws by it" } }
+        if out.any({ o => o.sheet.direction.name == made.direction.name }) { fail Stop { why: "two cells are called \"${made.direction.name}\"" } }
+        out.push(Cell { fit: number_at(c, "fit") ?? 0.5, sheet: made, text, raw: c.to_owned() })
+    }
+    if out.is_empty() { fail Stop { why: "pitch.json has no cells" } }
+    out
+}
+
+/// The sheet with a cell's own sounds on the shared events: `{ "hit": { "sfx": "…" } }`.
+priv fn sounded(move sheet: std.json.Value, sounds: std.json.Value, where_: str) -> std.json.Value fails { Stop } {
+    let .Object { keys, .. } = sounds else { fail Stop { why: "$where_.sounds is { \"<event>\": { \"sfx\": \"…\" } }" } }
+    let events = std.buf.new<std.json.Value>()
+    let left = [keys[j].clone() for j in 0..keys.len()]
+    if at(sheet, "events") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(e) = list.at_view(i) else { continue }
+            let id = text_at(e, "id")
+            left.retain({ k => k != id })
+            events.push(if sounds.get_view(id) is .Some(a) { put(e.to_owned(), "audio", a.to_owned()) } else { e.to_owned() })
+        }
+    }
+    if !left.is_empty() { fail Stop { why: "$where_.sounds: there is no event \"${left[0]}\"" } }
+    put(move sheet, "events", .List { items: move events })
+}
+
+/// The directions of the last five films that declared one, newest first; not this film's.
+priv fn recent_directions(dir: str) -> Vec<cues.Direction> needs { std.sys.Fs, std.sys.Env } fails { Stop, std.sys.IoError } {
+    let films = "${home()?}/films"
+    let found: Vec<(i64, cues.Direction)> = []
+    if !std.sys.Fs.exists(films)? { return [] }
+    for f in std.sys.Fs.list(films)? {
+        let path = "$films/${f.name}/cues.json"
+        if "$films/${f.name}" == dir || !std.sys.Fs.exists(path)? { continue }
+        let sheet = cues.compile(std.sys.Fs.read_text(path) catch { _ => "" }) catch { _ => { continue } }
+        if sheet.direction.declared { found.push((std.sys.Fs.stat(path)?.modified.ns, sheet.direction.clone())) }
+    }
+    found.sort_by { a, b => b.0.cmp(a.0) }
+    [found[i].1.clone() for i in 0..std.num.min(found.len(), 5)]
+}
+
+/// Says what the pitch still lacks; six that are not six directions are not drawn at all.
+priv fn ready(raw: std.json.Value, cells: Vec<Cell>, shown: [u64], recent: Vec<cues.Direction>) needs { std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let (facts, seeds) = (length_of(raw, "facts"), length_of(raw, "seeds"))
+    if facts < 8 { say("PITCH WARN $facts facts: write 8 to 12 before any direction (treatment.md)")? }
+    if seeds < 30 { say("PITCH WARN $seeds seeds: write about 40, in one session, each with its \"chance\" (treatment.md)")? }
+    let all = [cells[i].sheet.direction.clone() for i in shown]
+    let wrong: Vec<str> = []
+    if all.len() < SHOWN { wrong.push("there are ${all.len()} directions; a pitch is $SHOWN") }
+    for k in 0..all.len() {
+        let d = all[k]
+        let gaps = unsaid(d)
+        if !gaps.is_empty() { wrong.push("${k + 1} \"${d.name}\" doesn't say its ${std.text.join(gaps, ", ")}") }
+        match number_at(d.raw, "chance") {
+            .None => say("PITCH WARN ${k + 1} \"${d.name}\" has no \"chance\": how likely is it that anyone asked would come up with this?")?
+            .Some(p) => if p > 0.10 { say("PITCH WARN ${k + 1} \"${d.name}\" has a chance of ${fixed(p, 2)}: over 0.10 is what everyone would make")? },
+        }
+        for r in recent { let far = apart(d, r); if far.by < TWINS { say("PITCH WARN ${k + 1} \"${d.name}\" is ${fixed(far.by, 2)} from the recent film \"${r.name}\"")? } }
+    }
+    for t in twins(all) { wrong.push(t.clone()) }
+    let out = [cells[i].sheet.direction.name.clone() for i in 0..cells.len() if !shown.any({ s => s == i })]
+    if !out.is_empty() { say("left out, being nearest to the others: ${std.text.join(out, ", ")}")? }
+    let near = 1.0
+    let sum = 0.0
+    let n = 0.0f64
+    for i in 0..all.len() { for j in i + 1..all.len() { let far = apart(all[i], all[j]).by; near = std.f64.min(near, far); sum += far; n += 1.0 } }
+    if n > 0.0 { say("the six are ${fixed(sum / n, 2)} apart on average, the closest two ${fixed(near, 2)}")? }
+    if !wrong.is_empty() { fail Stop { why: "PITCH FAIL ${std.text.join(wrong, "\nPITCH FAIL ")}" } }
+}
+
+priv fn length_of(raw: std.json.Value, key: str) -> u64 { if at(raw, key) is .Some(l) { if l.is_array() { return l.len() } }; 0 }
+
+/// A cell is a small film: its own sheet and sound, and the pitch's scene and assets.
+priv fn cell_folder(here: str, n: u64, c: Cell) -> str needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let dir = "$here/cells/$n"
+    std.sys.Fs.make_dir_all("$dir/assets")?
+    // Written only when it says something else, or its sound would be made again every time
+    let had = std.sys.Fs.read_text("$dir/cues.json") catch { _ => "" }
+    if had != c.text { std.sys.write_text("$dir/cues.json", c.text)? }
+    if std.sys.Fs.exists("$here/assets")? {
+        for f in std.sys.Fs.list("$here/assets")? { if !std.sys.Fs.exists("$dir/assets/${f.name}")? { if !quiet("ln", ["-s", "../../../assets/${f.name}", "$dir/assets/${f.name}"]).ok { fail Stop { why: "can't link $here/assets/${f.name} into $dir" } } } }
+    }
+    dir
+}
+
+@derive(std.Json)
+priv struct Board { w: f64, h: f64, cells: Vec<BoardCell> }
+@derive(std.Json)
+priv struct BoardCell { x: f64, y: f64, w: f64, h: f64, number: str, name: str, line: str }
+
+priv const GAP: f64 = 24.0
+priv const CAPTION: f64 = 84.0
+
+/// Three across and two down, 2400 wide.
+priv fn board_of(raw: std.json.Value, cells: Vec<Cell>, shown: [u64]) -> Board fails { Stop } {
+    let (w, h) = (number_at(raw, "width") ?? 0.0, number_at(raw, "height") ?? 0.0)
+    if w < 16.0 || h < 16.0 { fail Stop { why: "pitch.json needs \"width\" and \"height\", the size of the film" } }
+    let cw = 768.0
+    let ch = std.f64.round(cw * h / w / 2.0) * 2.0
+    let b = Board { w: 4.0 * GAP + 3.0 * cw, h: GAP + 2.0 * (ch + CAPTION + GAP), cells: [] }
+    for slot in 0..shown.len() {
+        let i = shown[slot]
+        let d = cells[i].sheet.direction
+        let (col, row) = ((slot % 3).to_f64(), (slot / 3).to_f64())
+        let every = if d.hand.hold == 1 { "every frame" } else { "${plain(60.0 / d.hand.hold.to_f64())} pictures a second" }
+        b.cells.push(BoardCell {
+            x: GAP + col * (cw + GAP), y: GAP + row * (ch + CAPTION + GAP), w: cw, h: ch
+            number: "${slot + 1}", name: d.name.clone(), line: "${d.hand.force.name()} · $every · ${d.camera}"
+        })
+    }
+    b
+}
+
+/// The cells on the board, one frame of each.
+priv fn lay_still(b: Board, here: str, made: [str], out: str) needs { std.sys.Process } fails { Stop } {
+    let words: Vec<str> = ["-i", "$here/.build/board.png"]
+    for m in made { words.push("-i"); words.push(m.clone()) }
+    words.push("-filter_complex")
+    words.push(laid(b, "", ""))
+    for x in ["-map", "[board]", "-frames:v", "1", out.clone()] { words.push(x.clone()) }
+    ffmpeg("lay the stills on the board", words)?
+}
+
+/// ffmpeg's graph that puts input 1 to 6 in its window. `first` goes on each cell, `last` on the whole.
+priv fn laid(b: Board, first: str, last: str) -> str {
+    let g = ""
+    for i in 0..b.cells.len() { let c = b.cells[i]; g.push("[${i + 1}:v]scale=${plain(c.w)}:${plain(c.h)}:flags=lanczos$first[c$i];") }
+    let under = "0:v"
+    for i in 0..b.cells.len() { let c = b.cells[i]; g.push("[$under][c$i]overlay=${plain(c.x)}:${plain(c.y)}[b$i];"); under = "b$i" }
+    g.push("[$under]${if last == "" { "null" } else { last.clone() }}[board]")
+    g
+}
+
+/// The moment six times over. All cells always move; on pass 1 cell 1 is framed and heard, and so on.
+priv fn lay_grid(b: Board, here: str, made: [str], sec: f64, fps: u64, out: str) needs { std.sys.Process, std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let n = made.len()
+    let words: Vec<str> = ["-loop", "1", "-framerate", "$fps", "-i", "$here/.build/board.png"]
+    for m in made { for x in ["-stream_loop", "${n - 1}", "-i", m.clone()] { words.push(x.clone()) } }
+    let frames: Vec<str> = []
+    let sounds = ""
+    for i in 0..b.cells.len() {
+        let c = b.cells[i]
+        let (from, to) = (i.to_f64() * sec, (i + 1).to_f64() * sec)
+        frames.push("drawbox=${plain(c.x - 8.0)}:${plain(c.y - 8.0)}:${plain(c.w + 16.0)}:${plain(c.h + 16.0)}:white:t=6:enable='gte(t,${plain(from)})*lt(t,${plain(to)})'")
+        words.push("-i")
+        words.push("$here/cells/${i + 1}/assets/soundtrack.wav")
+        sounds.push("[${n + 1 + i}:a]apad,atrim=0:${plain(sec)},afade=t=in:d=0.01,afade=t=out:st=${plain(sec - 0.06)}:d=0.06[s$i];")
+    }
+    for i in 0..n { sounds.push("[s$i]") }
+    words.push("-filter_complex")
+    words.push("${laid(b, "", "${std.text.join(frames, ",")},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p")};${sounds}concat=n=$n:v=0:a=1[sound]")
+    for x in ["-map", "[board]", "-map", "[sound]", "-t", plain(sec * n.to_f64()), "-r", "$fps", "-c:v", "libx264", "-crf", "17", "-preset", "medium", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"
+        "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", "$out.part.mp4"] { words.push(x.clone()) }
+    ffmpeg("lay the cells on the board", words)?
+    std.sys.Fs.rename("$out.part.mp4", out)?
+}
+
+/// Reads the cells back: whether each holds its pictures as it said, and whether two of them are one
+/// layout in two colours.
+priv fn look_back(cells: Vec<Cell>, shown: [u64], made: Vec<str>) needs { std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let (how, gaps) = studio.qa.report.compare_cells(made, cells[0].sheet.total_frames.to_u64()) catch { studio.qa.report.Problem { message } => { fail Stop { why: message } } }
+    for k in 0..shown.len() {
+        let i = shown[k]
+        let d = cells[i].sheet.direction
+        say("${k + 1} ${d.name}: ${how[k].line()}")?
+        if how[k].hold != 0 && how[k].hold.to_i64() != d.hand.hold { say("PITCH WARN ${k + 1} \"${d.name}\" declares a picture every ${d.hand.hold} frames and shows one every ${how[k].hold}")? }
+    }
+    for (i, j, far) in gaps { if far < 0.25 { say("PITCH WARN ${i + 1} and ${j + 1} fill the frame alike (${fixed(far, 2)} of 1 without colour): one layout in two skins")? } }
+}
+
+/// Writes the owner's answer into the film's own sheet.
+priv fn take_cell(dir: str, cells: Vec<Cell>, shown: [u64], n: f64, sound: Option<f64>) needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let picture = cells[nth(shown, n)?]
+    let heard = cells[nth(shown, sound ?? n)?]
+    let path = "$dir/cues.json"
+    if !std.sys.Fs.exists(path)? { fail Stop { why: "$dir has no cues.json yet; cue new makes it" } }
+    let film = json(read_text(path)?, path)?
+    let d = picture.sheet.direction.raw.clone()
+    if at(heard.sheet.direction.raw, "sound") is .Some(s) { d = put(move d, "sound", s.to_owned()) }
+    film = put(move film, "direction", move d)
+    if at(heard.raw, "score") is .Some(s) { film = put(move film, "score", s.to_owned()) }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(json_text(film)))?
+    say("$path now has the direction \"${picture.sheet.direction.name}\"${if sound.is_some() { ", with the sound of \"${heard.sheet.direction.name}\"" } else { "" }}")?
+    if picture.sheet.direction.broken.is_some() { say("its break names an event of the pitch: point it at the film's payoff")? }
+}
+
+priv fn nth(shown: [u64], n: f64) -> u64 fails { Stop } {
+    if n < 1.0 || n.to_u64() > shown.len() { fail Stop { why: "the pitch has cells 1 to ${shown.len()}", code: 2 } }
+    shown[n.to_u64() - 1]
+}
+
+/// An empty pitch at the film's own size and tempo, with what to fill in.
+priv fn start_pitch(dir: str, here: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let film = json(read_text("$dir/cues.json")?, "$dir/cues.json")?
+    let (w, h, fps, bpm) = (number_at(film, "width") ?? 1280.0, number_at(film, "height") ?? 720.0, number_at(film, "fps") ?? 60.0, number_at(film, "bpm") ?? 120.0)
+    std.sys.Fs.make_dir_all("$here/scene")?
+    std.sys.Fs.make_dir_all("$here/assets")?
+    let cells = [EMPTY_CELL.clone() for _ in 0..SHOWN]
+    std.sys.write_text("$here/pitch.json", "{
+  \"title\": \"pitch\", \"slug\": \"pitch\", \"width\": ${plain(w)}, \"height\": ${plain(h)}, \"fps\": ${plain(fps)}, \"bpm\": ${plain(bpm)}, \"durationSec\": 3,
+  \"moment\": \"\",
+  \"facts\": [],
+  \"seeds\": [],
+  \"acts\": [{ \"id\": \"moment\", \"from\": \"1:1\", \"to\": \"2:3\" }],
+  \"events\": [{ \"id\": \"hit\", \"at\": \"1:4\" }],
+  \"cells\": [
+    ${std.text.join(cells, ",\n    ")}
+  ]
+}
+")?
+    std.sys.write_text("$here/scene/package.blood", PACKAGE)?
+    std.sys.write_text("$here/scene/scene.blood", PITCH_SCENE)?
+    say("made $here
+Next: fill pitch.json by the method in treatment.md (facts, seeds, six directions), draw each in scene/scene.blood, look with \"cue pitch <film> --at hit\", then run cue pitch <film>.")?
+}
+
+priv const EMPTY_CELL: str = "{ \"direction\": { \"name\": \"\", \"because\": \"\", \"from\": \"\", \"limit\": \"\", \"chance\": 1, \"hold\": 1, \"force\": \"ease\", \"space\": \"\", \"camera\": \"\", \"light\": {}, \"materials\": [], \"inks\": [], \"type\": \"\", \"words\": \"\", \"cuts\": [], \"sound\": [], \"humour\": \"\" }, \"sounds\": {}, \"fit\": 0.5 }"
+
+priv const PITCH_SCENE: str = "/// The same moment, six ways. Give each direction a function and, soon, a file of its own.
+namespace scene
+
+struct Scene { cue: cues.Cue, d: kit.Direction, hit: cues.Event }
+
+fn setup(move f: film.Film) -> Scene fails { cues.Error } { Scene { hit: f.cue.event(\"hit\")?, d: f.direction, cue: f.cue } }
+
+fn paint(s: Scene, now: cues.Time, mut c: draw.Canvas) needs { draw.Stage, world.World } {
+    let at = s.d.at(now)
+    match s.d.rules.name {
+        _ => c.fill(draw.ink(draw.hex(0x808080))),
+    }
+}
+
+pub fn main() -> u8 { provide { film.Live } { film.run({ move f => try setup(move f) }, paint) } }
+"

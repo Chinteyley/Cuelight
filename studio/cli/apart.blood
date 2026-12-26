@@ -1,0 +1,128 @@
+/// How far two directions are from each other: twelve things a viewer can tell films apart by. Five
+/// weigh double, because a new colour on the same space, camera and movement is the same film.
+namespace studio.cli
+
+/// Under this two directions are one direction in two skins.
+priv const TWINS: f64 = 0.55
+
+struct Apart {
+    /// 0 the same film, 1 nothing in common.
+    by: f64
+    /// The heavy axes on which they agree.
+    shared: Vec<str>
+}
+
+fn apart(a: cues.Direction, b: cues.Direction) -> Apart {
+    let sum = 0.0
+    let all = 0.0
+    let shared: Vec<str> = []
+    for (name, weight, far) in [
+        ("space", 2.0f64, unlike(a.space, b.space))
+        ("camera", 2.0, unlike(a.camera, b.camera))
+        ("cadence", 2.0, std.f64.min(1.0, std.f64.abs(std.f64.log2(a.hand.hold.to_f64() / b.hand.hold.to_f64())) / 1.3))
+        ("force", 2.0, if a.hand.force.name() == b.hand.force.name() { 0.0 } else { 1.0 })
+        ("material", 2.0, unlike(std.text.join(a.materials, " "), std.text.join(b.materials, " ")))
+        ("light", 1.0, light_apart(a.light, b.light))
+        ("inks", 1.0, inks_apart(a.inks, b.inks))
+        ("type", 1.0, unlike(a.lettering, b.lettering))
+        ("words", 1.0, unlike(a.words, b.words))
+        ("cuts", 1.0, unlike(std.text.join(a.cuts, " "), std.text.join(b.cuts, " ")))
+        ("sound", 1.0, unlike(std.text.join(a.sound, " "), std.text.join(b.sound, " ")))
+        ("humour", 1.0, unlike(a.humour, b.humour)),
+    ] {
+        sum += weight * far
+        all += weight
+        if weight > 1.0 && far < 0.5 { shared.push(name.clone()) }
+    }
+    Apart { by: sum / all, shared }
+}
+
+/// What a direction leaves out of the twelve. Two silences can't be told apart.
+fn unsaid(d: cues.Direction) -> Vec<str> {
+    [name.clone() for (name, said) in [
+        ("space", d.space != ""), ("camera", d.camera != ""), ("materials", !d.materials.is_empty()), ("light", d.light.side.is_some() || d.light.kelvin.is_some() || d.light.sources.is_some())
+        ("type", d.lettering != ""), ("words", d.words != ""), ("cuts", !d.cuts.is_empty()), ("sound", !d.sound.is_empty()), ("humour", d.humour != ""), ("because", d.because != ""),
+    ] if !said]
+}
+
+/// The words that say something, each once.
+priv fn telling(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let low = "${std.text.lower(s)} "
+    for i in 0..low.len() {
+        let c = low.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c >= 128 { word.push(low[i..i + 1]); continue }
+        if word != "" && !one_of(["a", "an", "the", "of", "on", "in", "at", "to", "and", "or", "with", "by", "is", "it", "its", "for", "from", "no", "only"], word) && !out.contains(word) { out.push(word.clone()) }
+        word = ""
+    }
+    out
+}
+
+/// 0 when all of the shorter wording is in the longer, 1 when they share no word.
+priv fn unlike(a: str, b: str) -> f64 {
+    let (x, y) = (telling(a), telling(b))
+    let least = std.num.min(x.len(), y.len())
+    if least == 0 { return if x.len() == y.len() { 0.0 } else { 1.0 } }
+    1.0 - x.count({ w => y.contains(w) }).to_f64() / least.to_f64()
+}
+
+priv fn light_apart(a: cues.Direction.Light, b: cues.Direction.Light) -> f64 {
+    let gaps: Vec<f64> = []
+    for (x, y, whole) in [(a.side, b.side, 90.0f64), (a.kelvin, b.kelvin, 2500.0), (a.sources, b.sources, 1.0)] {
+        if x is .Some(x) { if y is .Some(y) { gaps.push(std.f64.min(1.0, std.f64.abs(x - y) / whole)) } }
+    }
+    if gaps.is_empty() { return if a.sources.is_some() == b.sources.is_some() && a.kelvin.is_some() == b.kelvin.is_some() { 0.5 } else { 1.0 } }
+    let sum = 0.0
+    for g in gaps { sum += g }
+    sum / gaps.len().to_f64()
+}
+
+/// How far each colour is from the nearest of the other film's, on the whole.
+priv fn inks_apart(a: [u32], b: [u32]) -> f64 {
+    if a.is_empty() || b.is_empty() { return if a.len() == b.len() { 0.0 } else { 1.0 } }
+    let sum = 0.0
+    for (from, to) in [(a, b), (b, a)] {
+        let part = 0.0
+        for x in from {
+            let near = 1e9
+            for y in to { near = std.f64.min(near, studio.qa.colour_gap(x, y)) }
+            part += near
+        }
+        sum += part / from.len().to_f64()
+    }
+    std.f64.min(1.0, sum / 2.0 / 0.18)
+}
+
+/// Which `n` of the directions to show: the best fit first, then always the one farthest from those
+/// already in and from `recent` films, with a little for how well it fits. In the order written.
+fn farthest(all: Vec<cues.Direction>, fit: [f64], recent: Vec<cues.Direction>, n: u64) -> Vec<u64> {
+    let picked: Vec<u64> = []
+    while picked.len() < std.num.min(n, all.len()) {
+        let best: Option<(u64, f64)> = .None
+        for i in 0..all.len() {
+            if picked.contains(i) { continue }
+            let near = 1.0
+            for k in picked { near = std.f64.min(near, apart(all[i], all[k]).by) }
+            for r in recent { near = std.f64.min(near, apart(all[i], r).by) }
+            let worth = near + 0.3 * fit[i]
+            if best is .Some(b) { if b.1 >= worth { continue } }
+            best = .Some((i, worth))
+        }
+        if best is .Some(b) { picked.push(b.0) }
+    }
+    picked.sort()
+    picked
+}
+
+/// The pairs that a viewer would take for the same film.
+fn twins(all: Vec<cues.Direction>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..all.len() { for j in i + 1..all.len() {
+        let d = apart(all[i], all[j])
+        let pair = "${i + 1} \"${all[i].name}\" and ${j + 1} \"${all[j].name}\""
+        if d.by < TWINS { out.push("$pair are ${fixed(d.by, 2)} apart (wants ${fixed(TWINS, 2)}); they share ${if d.shared.is_empty() { "a little of everything" } else { std.text.join(d.shared, ", ") }}") }
+        else if d.shared.contains("camera") && d.shared.contains("force") { out.push("$pair share both camera and force, so they will move the same") }
+    } }
+    out
+}

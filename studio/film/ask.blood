@@ -2,7 +2,7 @@
 namespace film
 
 @derive(Copy)
-enum Job { Render, Still, Sheet, Check }
+enum Job { Render, Still, Sheet, Check, Board }
 
 struct Ask {
     job: Job
@@ -34,7 +34,7 @@ T is an event id (win.1, win.1+0.4, win.1-6f), 3:1, 2.5s, 90f or end"
 
 pub fn Ask.read(args: Vec<str>) -> Ask fails { Wrong } {
     if args.len() < 2 { fail oops(USAGE) }
-    let job: Job = match args[0] { "render" => .Render, "still" => .Still, "sheet" => .Sheet, "check" => .Check, _ => fail oops(USAGE) }
+    let job: Job = match args[0] { "render" => .Render, "still" => .Still, "sheet" => .Sheet, "check" => .Check, "board" => .Board, _ => fail oops(USAGE) }
     let ask = Ask { job, out: args[1].clone(), times: [], from: "", to: "", cols: 6, tile: 320, how: draw.Options {}, shuttered: false, draft: false, fresh: false, hold: "" }
     let i: u64 = 2
     while i < args.len() {
@@ -62,7 +62,7 @@ pub fn Ask.read(args: Vec<str>) -> Ask fails { Wrong } {
             _ => fail oops("$flag is not an option\n$USAGE"),
         }
     }
-    if (ask.job is .Still || ask.job is .Sheet) && ask.times.is_empty() { fail oops(USAGE) }
+    if (ask.job is .Still || ask.job is .Sheet || ask.job is .Board) && ask.times.is_empty() { fail oops(USAGE) }
     ask
 }
 
@@ -121,6 +121,12 @@ pub fn Ask.run<S>(a: Ask, f: draw.Format, m: Marks, s: S, paint: (S, cues.Time, 
             let n = m.frame(a.times[0])?
             f.still(n, a.out, { at, mut c => paint(s, at, mut c) }, a.how)?
             std.sys.Stdio.write_out("${a.out}: ${m.name(n)}${cleaned()}\n")?
+        }
+        // For `cue pitch`, which has no drawing of its own
+        .Board => {
+            let b = read_board(std.sys.Fs.read_text(a.times[0]) catch { _ => "" })?
+            let sheet = draw.Format { w: b.w.to_u32(), h: b.h.to_u32(), fps: f.fps, frames: 1 }
+            sheet.still(0, a.out, { _, mut c => b.paint(mut c) }, draw.Options { shutter: 0.0 })?
         }
         .Sheet => {
             let frames: Vec<i64> = []
