@@ -85,6 +85,13 @@ static id<MTLCommandBuffer> last;
 static uint32_t stamps;
 static bool blank;
 static _Atomic double gpu_seconds;
+// Where the GPU's time goes, shown at the end when LAUNCH_TIMES is set.
+static _Atomic double spent_tracing, spent_before, spent_denoising, spent_after;
+static _Atomic long traced;
+static void show_times(void) {
+    double n = MAX(traced, 1);
+    fprintf(stderr, "3D: %ld shots; each %.0f ms tracing, %.0f ms ready to denoise, %.0f ms denoising, %.0f ms finishing\n", (long)traced, spent_tracing / n * 1e3, spent_before / n * 1e3, spent_denoising / n * 1e3, spent_after / n * 1e3);
+}
 static NSString *denoiser = @"";
 
 static void fail(NSString *m) { studio_fail(m.UTF8String); }
@@ -148,6 +155,7 @@ static bool wake(void) {
     files = [NSMutableDictionary new];
     last = nil;
     if (device) { forget_files(); return true; }
+    if (getenv("LAUNCH_TIMES")) atexit(show_times);
     device = (__bridge id<MTLDevice>)studio_device();
     if (!device.supportsRaytracing) { fail(@"this Mac's GPU has no ray tracing"); return false; }
     pipes = [NSMutableDictionary new];
@@ -873,6 +881,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
             [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
                 (void)used; (void)b_frame; (void)top; (void)b_lamps; (void)now_glows; (void)now_picks; (void)b_dials;
                 atomic_fetch_add(&gpu_seconds, done.GPUEndTime - done.GPUStartTime);
+                atomic_fetch_add(&spent_tracing, done.GPUEndTime - done.GPUStartTime);
                 if (done.error) fail([NSString stringWithFormat:@"3D: %@", done.error.localizedDescription]);
             }];
             [cb commit];
@@ -912,7 +921,12 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
             if (wrong) fail(wrong);
             cb = [queue commandBuffer];
             // What it spends between the two is ours to count.
-            [cb addCompletedHandler:^(id<MTLCommandBuffer> done) { atomic_fetch_add(&gpu_seconds, before.GPUEndTime - before.GPUStartTime + MAX(done.GPUStartTime - before.GPUEndTime, 0)); }];
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+                double ready = before.GPUEndTime - before.GPUStartTime, own = MAX(done.GPUStartTime - before.GPUEndTime, 0);
+                atomic_fetch_add(&gpu_seconds, ready + own);
+                atomic_fetch_add(&spent_before, ready);
+                atomic_fetch_add(&spent_denoising, own);
+            }];
             run_buffers(cb, @"take_back", @[ lit ], @[ b[0] ], NULL, 0, w, h);
         } else run(cb, @"mend", @[ dp[turn], sp[turn], albedo, gloss, normal, clean, lit_albedo, lit_gloss, lit ], &p, sizeof p, NULL, 0, w, h);
         if (foggy && !trained) {
@@ -933,7 +947,11 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
         [b generateMipmapsForTexture:out];
         [b endEncoding];
-        [cb addCompletedHandler:^(id<MTLCommandBuffer> done) { atomic_fetch_add(&gpu_seconds, done.GPUEndTime - done.GPUStartTime); }];
+        [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            atomic_fetch_add(&gpu_seconds, done.GPUEndTime - done.GPUStartTime);
+            atomic_fetch_add(&spent_after, done.GPUEndTime - done.GPUStartTime);
+            atomic_fetch_add(&traced, 1);
+        }];
         [cb commit];
         last = cb;
 
@@ -954,6 +972,12 @@ uint32_t studio_world_rough(uint32_t set) {
     static bool rough;
     if (set) rough = true;
     return rough;
+}
+
+// How many samples a shot gets: as many as it asks for, or LAUNCH_SAMPLES, for judging a picture against a slow, clean one.
+uint32_t studio_world_samples(uint32_t asked) {
+    const char *all = getenv("LAUNCH_SAMPLES");
+    return all && atoi(all) > 0 ? (uint32_t)atoi(all) : asked;
 }
 
 // The film's shutter. Below 0 only asks for it.
