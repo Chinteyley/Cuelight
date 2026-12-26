@@ -43,3 +43,26 @@ pub fn Moves.Meter.read(m: Moves.Meter) -> Moves {
 }
 
 pub fn Moves.line(m: Moves) -> str { "${if m.hold == 0 { "too still to tell" } else { "a new picture every ${m.hold}f (${percent(m.sure)})" }} · camera stands ${percent(m.stands)}" }
+
+/// Small RGB frames without their colour, one after another.
+pub fn grays_of(frames: Vec<Vec<u8>>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for f in frames { for i in 0..f.len() / 3 { out.push(0.2126 * f[i * 3].to_f64() + 0.7152 * f[i * 3 + 1].to_f64() + 0.0722 * f[i * 3 + 2].to_f64()) } }
+    out
+}
+
+/// How differently two films fill the frame, whatever their colours and contrast: 0 is the same
+/// picture, light for dark included, and 1 has nothing to do with it. `size` is the pixels of a frame.
+pub fn gray_gap(a: [f64], b: [f64], size: u64) -> f64 requires a.len() == b.len() && size > 0 {
+    let sum = 0.0
+    let n: u64 = 0
+    for f in 0..a.len() / size {
+        let (ma, mb) = (0.0f64, 0.0f64)
+        for i in f * size..(f + 1) * size { ma += a[i] / size.to_f64(); mb += b[i] / size.to_f64() }
+        let (ab, aa, bb) = (0.0f64, 1e-9f64, 1e-9f64)
+        for i in f * size..(f + 1) * size { let (x, y) = (a[i] - ma, b[i] - mb); ab += x * y; aa += x * x; bb += y * y }
+        sum += 1.0 - std.f64.abs(ab) / std.f64.sqrt(aa * bb)
+        n += 1
+    }
+    if n == 0 { 0.0 } else { sum / n.to_f64() }
+}

@@ -1,0 +1,40 @@
+namespace studio.cli
+
+/// A pitch.json with these cells.
+priv fn pitched(cells: Vec<str>) -> Vec<Cell> fails { Stop } {
+    let text = "{\"title\": \"T\", \"width\": 1280, \"height\": 720, \"bpm\": 120, \"durationSec\": 3, \"facts\": [\"a\"], \"moment\": \"m\", \"events\": [{ \"id\": \"ask\", \"at\": \"1:2\", \"audio\": { \"sfx\": \"ui.pop\" } }, { \"id\": \"hit\", \"at\": \"1:4\" }], \"cells\": [${std.text.join(cells, ",")}]}"
+    read_cells(json(text, "test")?)?
+}
+
+priv fn cell(name: str, hold: i64, force: str, space: str, camera: str, matter: str, more: str = "") -> str {
+    "{ \"direction\": { \"name\": \"$name\", \"because\": \"b\", \"frameTell\": \"f\", \"secondTell\": \"s\", \"hold\": $hold, \"force\": \"$force\", \"space\": \"$space\", \"camera\": \"$camera\", \"materials\": [\"$matter\"] }$more }"
+}
+
+test "a new colour on the same space, camera and movement is the same film" {
+    let c = pitched([
+        cell("Paper", 5, "pose", "a flat table", "locked", "card")
+        cell("Blue paper", 5, "pose", "the flat table", "locked off", "blue card", ", \"fit\": 0.9")
+        cell("Lift", 1, "clockwork", "a house cut open", "rail down", "painted wood"),
+    ])?
+    let all = [x.sheet.direction.clone() for x in c]
+    let near = apart(all[0], all[1])
+    assert near.by < TWINS && near.shared == ["space", "camera", "cadence", "force", "material"]
+    assert apart(all[0], all[2]).shared == []
+    let said = twins(all)
+    assert said.len() == 1 && said[0].contains("\"Paper\" and 2 \"Blue paper\"")
+    // The better fit goes in, then the one unlike it, not its twin
+    assert farthest(all, [x.fit for x in c], [], 2) == [1, 2]
+    // A film just made pushes its like out
+    assert farthest(all, [0.5, 0.5, 0.5], [all[2].clone()], 1) == [0]
+}
+
+test "a cell may bring its own sounds but not its own times" {
+    let c = pitched([cell("Paper", 5, "pose", "table", "locked", "card", ", \"sounds\": { \"hit\": { \"sfx\": \"foley.knock\" } }")])?
+    assert c[0].text.contains("foley.knock") && c[0].text.contains("ui.pop") && !c[0].text.contains("facts")
+    for (more, why) in [(", \"events\": []", "belong to all six"), (", \"sounds\": { \"nope\": {} }", "no event \"nope\"")] {
+        match try pitched([cell("Paper", 5, "pose", "table", "locked", "card", more)]) {
+            .Ok(_) => std.r#test.fail_msg("took $more"),
+            .Err(e) => assert e.why.contains(why),
+        }
+    }
+}

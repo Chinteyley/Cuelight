@@ -212,3 +212,18 @@ priv fn run_moves(args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Stdio
     }
     true
 }
+
+/// What [[Direction]]s look like once drawn: how each of `videos` moves, and how alike the two that
+/// look most alike are without their colours (0 is the same picture).
+pub fn compare_cells(videos: Vec<str>, frames: u64) -> (Vec<studio.qa.Moves>, Vec<(u64, u64, f64)>) needs { std.sys.Process } fails { Problem } {
+    let how: Vec<studio.qa.Moves> = []
+    let grays: Vec<Vec<f64>> = []
+    for v in videos {
+        how.push(moves(v)?)
+        grays.push(studio.qa.grays_of(small_frames(v, studio.qa.look_frames(frames))?))
+    }
+    let near: Vec<(u64, u64, f64)> = []
+    let size = studio.qa.LOOK_W * studio.qa.LOOK_H
+    for i in 0..grays.len() { for j in i + 1..grays.len() { near.push((i, j, studio.qa.gray_gap(grays[i], grays[j], size))) } }
+    (how, near)
+}
