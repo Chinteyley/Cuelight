@@ -16,7 +16,7 @@ cue render <film>
 
 A still takes under a second after an edit, so look at every change. Use `sheet` over the start and end of a move to judge motion; a single still can't show it. Read each picture before going on.
 
-A second render only draws the frames that changed and takes the rest from the last one, so a new sound or word costs seconds, not minutes; its last line says how many it reused. It compares what is really in a frame (pictures, footage, fonts, shaders, models, settings, the engine) and draws whatever it isn't sure of. `--fresh` draws everything.
+A second render draws the frames that changed, plus the unchanged ones after them up to the next key frame (about half a second of film), and takes the rest from the last one. A new sound redraws nothing, a new word only its own stretch; the last line says how many it reused. It compares what is really in a frame (pictures, footage, fonts, shaders, models, settings, the engine) and draws whatever it isn't sure of. `--fresh` draws everything.
 
 A moment is an event id (`win.1`, `win.1+0.4`, `win.1-6f`), a bar and beat (`3:1`), `0`, `2.5s`, `90f` or `end`. `--out` is relative to the film. `<film>` is a folder, or the name of one in `films/`.
 

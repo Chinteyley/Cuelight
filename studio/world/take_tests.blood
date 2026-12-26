@@ -36,6 +36,22 @@ test "a subject fills the share of the frame it was given" {
     }
 }
 
+test "a table shot from straight above holds a long subject however it is turned" {
+    let o = subject(0.8, 0.02, 0.12)
+    for film in FILMS { for turn in [0.0f64, 45.0, 90.0] {
+        assert outermost(o, o.framed(film.0, film.1, turn: turn, above: 90.0, fill: 0.8).camera(), film.0, film.1) < 0.81
+    } }
+}
+
+test "a crane never starts below what the subject stands on" {
+    let o = subject(0.32, 0.22, 0.24, at(0.0, 0.5, 0.0))
+    for film in FILMS { for above in [0.0f64, 12.0, 30.0] { for y in [-0.3f64, 0.0, 0.3] { for by in [0.4f64, 1.2] {
+        let k = o.framed(film.0, film.1, above: above, y: y)
+        // A framing may itself look up from lower down; then the crane has nowhere to come from
+        assert k.crane(0.0, 4.0, by).camera().at.1 >= std.f64.min(0.5, k.camera().at.1) - 0.000001
+    } } } }
+}
+
 /// How fast the picture moves at `t`, in frames a second: the quickest of points on and around the subject.
 priv fn pace(t: f64, o: Subject, film: f64 -> Camera) -> f64 {
     let (a, b) = (film(t - 0.0005), film(t + 0.0005))

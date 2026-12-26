@@ -206,7 +206,10 @@ priv fn sound_or_stop(dir: str) needs { std.sys.Fs, std.sys.Process, std.sys.Std
 priv fn draw_checked(program: str, dir: str, words: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
     let c = std.sys.command(program)
     for w in words { std.sys.arg(mut c, w) }
+    let (pid, nonce) = std.sys.Fs.temp_seed("render")
+    let half = "${words[1]}.part-$pid-$nonce"
     std.sys.arg(mut c, "--hold")
+    std.sys.arg(mut c, half)
     std.sys.in_dir(mut c, dir)
     // In this command's own group, so stopping it stops the render. Its words are kept for after the
     // check, which finds the same mistakes.
@@ -214,10 +217,7 @@ priv fn draw_checked(program: str, dir: str, words: [str]) needs { std.sys.Fs, s
     let checked = try run(program, ["check", "-"], dir)
     if !(checked is .Ok(true)) {
         std.sys.IoChild.abort(move drawing)
-        // The half-made film, and the encoder's own scratch file beside it
-        let folder = std.path.parent(words[1]) ?? "/"
-        let half = "${leaf(words[1])}.part"
-        for f in std.sys.Fs.list(folder) ?? [] { if f.name == half || f.name.starts_with("$half.sb-") { delete("$folder/${f.name}") } }
+        clear_half(half)
         checked?
         fail Stop { why: "lint failed (1 issue(s))" }
     }
@@ -227,7 +227,13 @@ priv fn draw_checked(program: str, dir: str, words: [str]) needs { std.sys.Fs, s
     let done = std.sys.IoChild.close(move drawing)?
     told?
     if done.stderr != "" { std.sys.Stdio.eprintln(done.stderr.trim()) }
-    if !(done.status is .Code { code: 0 }) { fail Stop { why: "" } }
+    if !(done.status is .Code { code: 0 }) { clear_half(half); fail Stop { why: "" } }
+}
+
+/// Deletes a half-made film, and the encoder's own scratch file beside it.
+priv fn clear_half(half: str) needs { std.sys.Fs } {
+    let folder = std.path.parent(half) ?? "/"
+    for f in std.sys.Fs.list(folder) ?? [] { if f.name == leaf(half) || f.name.starts_with("${leaf(half)}.sb-") { delete("$folder/${f.name}") } }
 }
 
 /// Why a film has no native scene: it was made for the browser, or it has no picture yet.

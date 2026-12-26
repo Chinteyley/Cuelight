@@ -33,7 +33,29 @@ fn write_notes(sum: str, prints: [str]) -> str {
     out
 }
 
-/// Notes what was just written to `video`.
-fn note(video: str, prints: [str]) needs { std.sys.Fs, draw.Host } fails { std.sys.IoError } {
-    std.sys.write_text(notes(video), write_notes(draw.sum_of(video), prints))?
+/// Notes what a film was made of; `sum` is the file's. A film without notes is only drawn again, so
+/// not being able to write them is no reason to fail.
+fn note(video: str, sum: str, prints: [str]) needs { std.sys.Fs } {
+    std.sys.write_text(notes(video), write_notes(sum, prints)) catch { std.sys.IoError { .. } => {} }
+}
+
+/// Held by the one render that may write `video`.
+fn turn_at(video: str) -> str { "${notes(video)}.lock" }
+
+/// Deletes what renders of `video` that were killed left beside it. Only while holding [[turn_at]].
+fn sweep(video: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parts = video.split("/")
+    let name = parts[parts.len() - 1].clone()
+    let folder = video[0..video.len() - name.len()].clone()
+    for f in std.sys.Fs.list(if folder == "" { "." } else { folder.clone() }) ?? [] {
+        if left_over(f.name, name) { std.sys.Fs.remove("$folder${f.name}")? }
+    }
+}
+
+/// `<name>.part-<process>-<number>`, the way `cue render` names it, or the system's scratch file for it.
+fn left_over(file: str, name: str) -> bool {
+    let head = "$name.part-"
+    if !file.starts_with(head) { return false }
+    let own = file[head.len()..file.len()].clone().split(".sb-")[0].clone().split("-")
+    own.len() == 2 && own.all({ n => try { let _ = std.num.parse_u64(n)?; true } catch { _ => false } })
 }

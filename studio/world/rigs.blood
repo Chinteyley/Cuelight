@@ -152,7 +152,7 @@ pub fn Scene.rig(mut s: Scene, rig: Rig, on: Subject, how: Rigging = Rigging {})
 /// leading light, up, and toward the camera.
 priv struct Hang { on: Subject, k: f64, side: f64, turn: f64, level: f64, back: f64 }
 
-/// As far back as asked for, or just in front of the wall.
+/// How far behind the subject light may land: as asked for, or just short of the wall.
 priv fn Hang.behind(r: Hang, k: f64) -> f64 { std.f64.min(k, 0.88 * r.back / r.k) }
 
 priv fn Hang.place(r: Hang, x: f64, y: f64, z: f64) -> (f64, f64, f64) {
@@ -162,19 +162,31 @@ priv fn Hang.place(r: Hang, x: f64, y: f64, z: f64) -> (f64, f64, f64) {
     (m.0 + u * cos + w * sin, m.1 + y * r.k, m.2 - u * sin + w * cos)
 }
 
+/// Brings a light `wide` metres across in front of the wall, which stays put however the rig is turned.
+/// With the wall close behind, it goes up instead of back.
+priv fn Hang.clear(r: Hang, p: (f64, f64, f64), wide: f64) -> (f64, f64, f64) {
+    let m = r.on.middle()
+    let (x, from) = (p.0 - m.0, p.2 - m.2)
+    let z = std.f64.max(from, -0.88 * r.back)
+    // It faces the subject, so from the side its near edge reaches further back than its middle, and the
+    // more so the nearer it comes
+    for _i in 0..8u64 {
+        let edge = 0.5 * wide * std.f64.abs(x) / std.f64.max(std.f64.hypot(x, z), 1e-9)
+        z = std.f64.max(z, edge - 0.96 * r.back)
+    }
+    (p.0, p.1 + (z - from) * 0.6, m.2 + z)
+}
+
 /// A softbox `size` big at `from`, both in subject sizes, that fades all the way to its edges.
 priv fn Scene.soft_light(mut s: Scene, r: Hang, from: (f64, f64, f64), size: (f64, f64), level: f64, k: f64) {
     if level * r.level <= 0.0 { return }
-    let z = if from.2 < 0.0 { -r.behind(-from.2) } else { from.2 }
-    // With a wall close behind, the light goes up instead of back
-    let y = from.1 + (z - from.2) * 0.6
-    s.softbox(size.0 * r.k, size.1 * r.k, r.place(from.0, y, z), r.on.middle(), Light { level: level * r.level, color: kelvin(k), soft: 1.0 })
+    s.softbox(size.0 * r.k, size.1 * r.k, r.clear(r.place(from.0, from.1, from.2), size.0 * r.k), r.on.middle(), Light { level: level * r.level, color: kelvin(k), soft: 1.0 })
 }
 
 /// Light on the wall behind the subject, strongest `x` subject sizes toward the leading light.
 priv fn Scene.pool(mut s: Scene, r: Hang, x: f64, level: f64, k: f64) {
     let far = r.behind(1.9)
-    s.spot(66.0, r.place(x * 1.2, 2.5, -far * 0.4), r.place(x, 0.75, -far), Light { level: level * r.level, color: kelvin(k) }, 0.3 * r.k)
+    s.spot(66.0, r.clear(r.place(x * 1.2, 2.5, -far * 0.4), 0.3 * r.k), r.place(x, 0.75, -far), Light { level: level * r.level, color: kelvin(k) }, 0.3 * r.k)
 }
 
 /// A dark room, a little lighter above.
