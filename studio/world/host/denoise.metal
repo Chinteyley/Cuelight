@@ -193,7 +193,7 @@ kernel void finish(uint2 px [[thread_position_in_grid]], constant Frame &f [[buf
 kernel void hand_over(uint2 px [[thread_position_in_grid]], constant Pass &p [[buffer(0)]], constant uint2 &size [[buffer(1)]],
                       device half4 *color [[buffer(2)]], device half4 *albedo [[buffer(3)]], device half4 *normal [[buffer(4)]],
                       texture2d<float> diff [[texture(0)]], texture2d<float> spec [[texture(1)]], texture2d<float> seen [[texture(2)]],
-                      texture2d<float> shine [[texture(3)]], texture2d<float> lit_albedo [[texture(4)]], texture2d<float> lit_gloss [[texture(5)]], texture2d<float> facing [[texture(6)]]) {
+                      texture2d<float> shine [[texture(3)]], texture2d<float> lit_albedo [[texture(4)]], texture2d<float> lit_gloss [[texture(5)]], texture2d<float> facing [[texture(6)]], texture2d<float> fog [[texture(7)]]) {
     float3 a = seen.read(px).rgb / p.samples, g = shine.read(px).rgb / p.samples, n = facing.read(px).xyz;
     // Few samples gather light and all of them look, so the light is spread over what all of them saw.
     // A pixel none of the gathering ones landed on borrows from around it.
@@ -207,12 +207,32 @@ kernel void hand_over(uint2 px [[thread_position_in_grid]], constant Pass &p [[b
     }
     if (whole > 0) { d /= whole; s /= whole; }
     uint at = px.y * size.x + px.x;
-    color[at] = half4(half3(clamp(d * a + s * g, 0.0, 65000.0)), 1);
+    color[at] = half4(half3(clamp(d * a + s * g + (p.which ? fog.read(px).rgb / p.lit : 0), 0.0, 65000.0)), 1);
     albedo[at] = half4(half3(saturate(a + g)), 0);
     normal[at] = half4(half3(n / max(length(n), 1e-3) * (any(n != 0) ? 1.0 : 0.0)), 0);
 }
 kernel void take_back(uint2 px [[thread_position_in_grid]], constant uint2 &size [[buffer(1)]], device const half4 *color [[buffer(2)]], texture2d<float, access::write> out [[texture(0)]]) {
     out.write(float4(max(float3(color[px.y * size.x + px.x].rgb), 0.0), 0), px);
+}
+
+// Lit fog, for the studio's own denoiser. It has no edges of its own, so it is only kept from
+// spreading across jumps the noise can't explain.
+kernel void settle(uint2 px [[thread_position_in_grid]], constant Pass &p [[buffer(0)]], texture2d<float> in [[texture(0)]], texture2d<float, access::write> out [[texture(1)]]) {
+    const float K[3] = {0.375, 0.25, 0.0625};
+    int2 size = int2(in.get_width(), in.get_height());
+    #define FOG_AT(q) ({ float4 c_ = in.read(q); if (p.step == 1) { c_.rgb /= p.lit; float m_ = luma(c_.rgb); c_.a = max(c_.a / p.lit - m_ * m_, 0.0) / p.lit; } c_; })
+    float4 c = FOG_AT(px), sum = 0;
+    float whole = 0, var = 0;
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) var += (x ? 0.25 : 0.5) * (y ? 0.25 : 0.5) * FOG_AT(uint2(clamp(int2(px) + int2(x, y) * 2, 0, size - 1))).a;
+    for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+        float4 q = FOG_AT(uint2(clamp(int2(px) + int2(x, y) * int(p.step), 0, size - 1)));
+        float w = K[abs(x)] * K[abs(y)] * exp(-abs(luma(q.rgb) - luma(c.rgb)) / (5 * sqrt(var) + 1e-4));
+        sum += q * float4(float3(w), w * w); whole += w;
+    }
+    out.write(float4(sum.rgb / whole, sum.a / (whole * whole)), px);
+}
+kernel void add_fog(uint2 px [[thread_position_in_grid]], constant Pass &p [[buffer(0)]], texture2d<float, access::read_write> lit [[texture(0)]], texture2d<float> fog [[texture(1)]]) {
+    lit.write(float4(lit.read(px).rgb + fog.read(px).rgb / (p.strength > 0 ? 1 : p.lit), 0), px);
 }
 
 // Outlines come from a limited number of samples too, so they arrive slightly frayed. Where a pixel

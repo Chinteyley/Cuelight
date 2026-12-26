@@ -197,9 +197,9 @@ test "nothing 3D is loaded until a shot asks, and the same shot is the same pict
     }
 }
 
-/// How bright each column of a small noisy shot is, 0 to 255.
-priv fn columns(samples: u32, scene: () -> Scene) -> Vec<f64> needs { std.sys.Fs, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
-    let path = "/tmp/studio-world-test-columns.png"
+/// How bright each column of a small noisy shot is, 0 to 255, in red (0), green or blue.
+priv fn columns(samples: u32, channel: u64 = 0, scene: () -> Scene) -> Vec<f64> needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
+    let path = "/tmp/studio-world-test-${std.sys.Clock.now()}.png" // tests run side by side
     let f = draw.Format { w: 64, h: 64, fps: 30, frames: 1 }
     f.still(0, path, { t, c =>
         let p = shot("columns", t, c.w, c.h, samples: samples, denoise: 0.0) { _ => scene() }
@@ -208,7 +208,7 @@ priv fn columns(samples: u32, scene: () -> Scene) -> Vec<f64> needs { std.sys.Fs
     let got = image.decode(std.sys.Fs.read(path)?.view_of(), image.Caps {})?
     std.sys.Fs.remove(path)?
     let sums = Vec.filled<f64>(64, 0.0)
-    for i in 0u64..4096 { sums[i % 64] += got.pixels[i * 4].to_f64() / 64.0 }
+    for i in 0u64..4096 { sums[i % 64] += got.pixels[i * 4 + channel].to_f64() / 64.0 }
     sums
 }
 
@@ -228,8 +228,8 @@ priv fn lit_by_a_glow() -> Scene {
 
 test "few samples are enough to find the light of something small that glows" {
     provide { std.sys.Host, draw.Live, Live } {
-        let few = mean(columns(64, lit_by_a_glow)?)
-        let many = mean(columns(512, lit_by_a_glow)?)
+        let few = mean(columns(64) { => lit_by_a_glow() }?)
+        let many = mean(columns(512) { => lit_by_a_glow() }?)
         assert many > 40.0 && many < 220.0
         assert std.f64.abs(few - many) < 3.0
     }
@@ -273,5 +273,78 @@ test "a film's own shader paints a thing in metres, and a mistake in it is repor
         }
         std.sys.Fs.remove(bad)?
         assert said.starts_with("$bad:2:")
+    }
+}
+
+priv fn beam(density: f64) -> Scene {
+    let s = Scene.new(Camera { at: (0.0, 0.0, 2.0), to: (0.0, 0.0, 0.0), lens: 36.0 }, Sky { level: 0.0 })
+    s.behind = .Flat { color: draw.BLACK }
+    s.spot(12.0, (0.0, 2.0, 0.0), (0.0, 0.0, 0.0), Light { level: 8.0 })
+    s.fog = .Some(Fog { density })
+    s
+}
+
+test "a spot's beam shows in fog and nowhere else" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let clear = columns(64) { => beam(0.0) }?
+        let foggy = columns(64) { => beam(0.2) }?
+        assert mean(clear) < 0.5
+        assert foggy[32] > 20.0 && foggy[4] < 1.0 && foggy[60] < 1.0
+    }
+}
+
+priv fn in_a_room(turn: f64) -> Scene {
+    let s = Scene.new(Camera { at: (0.0, 0.0, 0.5), to: (0.0, 0.0, 0.0), lens: 180.0 }, Sky { level: 0.5, around: .Some(WINDOW), turn })
+    s.add(ball(0.05), backdrop())
+    s
+}
+
+test "surroundings light a thing from their bright side, and turn" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let left = columns(64) { => in_a_room(0.0) }? // the window's own side
+        let right = columns(64) { => in_a_room(204.0) }?
+        assert left[14] > left[50] + 25.0
+        assert right[50] > right[14] + 25.0
+    }
+}
+
+priv fn lit_from_behind(deep: f64) -> Scene {
+    let s = Scene.new(Camera { at: (0.0, 0.0, 0.5), to: (0.0, 0.0, 0.0), lens: 500.0 }, Sky { level: 0.0 })
+    s.add(block(0.08, 0.08, 0.006, 0.0), Material { deep, ..wax() })
+    s.softbox(0.1, 0.1, (0.0, 0.0, -0.3), (0.0, 0.0, 0.0))
+    s
+}
+
+test "light comes through wax, and not through the same thing in plastic" {
+    provide { std.sys.Host, draw.Live, Live } {
+        assert mean(columns(64) { => lit_from_behind(0.0) }?) < 1.0
+        assert mean(columns(64) { => lit_from_behind(0.007) }?) > 60.0
+    }
+}
+
+priv fn sheet(film: f64) -> Scene {
+    let s = Scene.new(Camera { at: (0.0, 0.0, 0.5), to: (0.0, 0.0, 0.0), lens: 500.0 }, Sky { level: 0.5, top: draw.WHITE, horizon: draw.WHITE, ground: draw.WHITE })
+    s.add(block(0.2, 0.2, 0.002, 0.0), Material { film, color: draw.hex(0xBBBBBB), ..steel() })
+    s
+}
+
+/// A wedge of glass in front of a dark edge.
+priv fn wedge(prism: f64) -> Scene {
+    let s = Scene.new(Camera { at: (0.0, 0.0, 0.5), to: (0.0, 0.0, 0.0), lens: 300.0 }, Sky { level: 0.8, top: draw.WHITE, horizon: draw.WHITE, ground: draw.WHITE })
+    s.add(block(2.0, 2.0, 0.02, 0.0), light(0.5), at(0.0, 0.0, -0.4))
+    s.add(block(1.0, 2.0, 0.02, 0.0), light(0.0), at(-0.43, 0.0, -0.37))
+    s.add(slab(polygon([(-0.05, 0.0), (0.05, 0.0), (0.05, 0.04)]), 0.2, 0.0), Material { prism, absorb: math.Vec3.ZERO, rough: 0.0, ..glass() }, at(0.0, 0.0, 0.0).pitch(90.0))
+    s
+}
+priv fn apart(prism: f64) -> f64 needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
+    mean(columns(256, 2) { => wedge(prism) }?) - mean(columns(256, 0) { => wedge(prism) }?)
+}
+
+test "a thin film colours a reflection, and a prism pulls red and blue apart" {
+    provide { std.sys.Host, draw.Live, Live } {
+        assert std.f64.abs(mean(columns(16, 0) { => sheet(0.0) }?) - mean(columns(16, 2) { => sheet(0.0) }?)) < 1.0
+        assert std.f64.abs(mean(columns(16, 0) { => sheet(340.0) }?) - mean(columns(16, 2) { => sheet(340.0) }?)) > 15.0
+        assert std.f64.abs(apart(0.0)?) < 1.0
+        assert std.f64.abs(apart(0.06)?) > 3.0
     }
 }

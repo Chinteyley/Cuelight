@@ -3,13 +3,13 @@ namespace world
 
 /// Mirrors `struct Item` in `host/world_abi.h`: refs, then `struct Matter`.
 @repr(C) @derive(Copy)
-struct GpuItem { refs: [u32; 4], f: [f32; 36], maps: [u32; 4], more: [u32; 4], live: [u32; 4] }
+struct GpuItem { refs: [u32; 4], f: [f32; 36], maps: [u32; 4], more: [u32; 4], live: [u32; 4], deep: [f32; 4], prism: [f32; 4] }
 @repr(C) @derive(Copy)
 struct GpuLamp { at: [f32; 4], ex: [f32; 4], ey: [f32; 4], color: [f32; 4], more: [u32; 4] }
 @repr(C) @derive(Copy)
 struct GpuEye { at: [f32; 4], right: [f32; 4], up: [f32; 4], back: [f32; 4] }
 @repr(C) @derive(Copy)
-struct GpuFrame { size: [f32; 4], count: [u32; 4], seed: [u32; 4], sky: [f32; 4], horizon: [f32; 4], ground: [f32; 4], back: [f32; 4], pace: [u32; 4] }
+struct GpuFrame { size: [f32; 4], count: [u32; 4], seed: [u32; 4], sky: [f32; 4], horizon: [f32; 4], ground: [f32; 4], back: [f32; 4], pace: [u32; 4], fog: [f32; 4], mist: [f32; 4], cloud: [f32; 4], around: [f32; 4], place: [u32; 4] }
 
 extern service Native {
     fn mesh(key: u64) -> u32 = "studio_world_mesh"
@@ -20,6 +20,7 @@ extern service Native {
     fn render(name: [u8], frame: i64, items: [GpuItem], moves: [f32], dials: [f32], lamps: [GpuLamp], eyes: [GpuEye], f: GpuFrame, strength: f32, mut picture: u32, mut stamp: u32) = "studio_world_render"
     fn paint(name: [u8], w: u32, h: u32, cmds: [u32], insts: [draw.Inst], fills: [draw.Fill], clips: [draw.Clip], mut stamp: u32) -> u32 = "studio_world_paint"
     fn shader(path: [u8]) -> u32 = "studio_world_shader"
+    fn around(path: [u8]) -> u32 = "studio_world_around"
     fn letters(spec: [u8], text: [u8], size: f32, tolerance: f32, mut points: u32, mut ends: u32) = "studio_world_letters"
     fn trace(verbs: [u8], points: [f32], even_odd: u32, tolerance: f32, mut points_out: u32, mut ends: u32) = "studio_world_trace"
     fn loops(mut points: [f32], mut ends: [u32]) = "studio_world_loops"
@@ -62,6 +63,7 @@ pub layer World.Metal: World needs { Native } {
     }
     fn paint(name: str, c: draw.Canvas) -> draw.Image { native_paint(name, c) }
     fn shader(path: str) -> u32 { Native.shader(path) }
+    fn around(path: str) -> u32 { Native.around(path) }
     fn letters(text: str, face: draw.Type) -> Outline { native_letters(text, face) }
     fn trace(verbs: [u8], points: [f32], even_odd: bool, tolerance: f64) -> Outline { native_trace(verbs, points, even_odd, tolerance) }
     fn model(path: str) -> Model { native_model(path) }
@@ -99,7 +101,9 @@ const SEE_CAMERA: u32 = 1
 const SEE_LIGHT: u32 = 2
 const SEE_SHADOW: u32 = 4
 const SEE_GLASS: u32 = 8
+const SEE_DEEP: u32 = 16
 
+priv const NONE: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
 priv const NOTHING: [f32; 36] = [
     0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
     0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
@@ -123,6 +127,8 @@ priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h
         let m = t.matter
         let clear = m.clear > 0.5
         let see = if t.catcher { SEE_CAMERA | SEE_LIGHT } else if clear { SEE_CAMERA | SEE_GLASS } else { SEE_CAMERA | SEE_LIGHT | (if t.casts { SEE_SHADOW } else { 0 }) }
+        let deep = m.deep > 0.0 && !clear && m.metal < 0.5
+        if deep { see = see | SEE_DEEP }
         let bits: u32 = (if t.catcher { 1u32 } else { 0u32 }) | (if m.thin { 2u32 } else { 0u32 })
         if t.catcher { flags = flags | 4 }
         if clear { flags = flags | 8 }
@@ -160,6 +166,8 @@ priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h
             maps: [color.0, grain, picture_of(m.surface).0, picture_of(m.normals).0]
             more: [screen_.0, color.1, t.lamp, screen_.1]
             live: [if m.shader is .Some(x) { x.id } else { 0 }, (dials.len() / keys.len()).to_u32(), 0, 0]
+            deep: f3(if deep { linear(m.deep_color, m.deep) } else { math.Vec3.ZERO }, m.film)
+            prism: [if clear { m.prism.to_f32() } else { 0.0 }, 0.0, 0.0, 0.0]
         })
         if m.shader.is_some() { for k in keys { if k.things[i].matter.shader is .Some(x) { for q in x.dials { dials.push(q) } } } }
         for k in keys {
@@ -172,13 +180,13 @@ priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h
         let speck = ball(0.001)
         let mesh = Native.mesh(speck.key)
         if mesh == 0 { let m = speck.mesh(); mesh = Native.mesh_add(speck.key, m.verts, m.tris) }
-        items.push(GpuItem { refs: [mesh, 0, 0, 0], f: NOTHING, maps: [0, 0, 0, 0], more: [0, 0, 0, 0], live: [0, 0, 0, 0] })
+        items.push(GpuItem { refs: [mesh, 0, 0, 0], f: NOTHING, maps: [0, 0, 0, 0], more: [0, 0, 0, 0], live: [0, 0, 0, 0], deep: NONE, prism: NONE })
         for _ in keys { for x in [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] { moves.push(x) } }
     }
     let lamps: Vec<GpuLamp> = []
     for key in keys { for l in key.lamps {
         let p = picture_of(l.screen)
-        lamps.push(GpuLamp { at: f3(l.at, l.kind.to_f64()), ex: f3(l.ex, l.extra), ey: f3(l.ey, 0.0), color: f3(l.color, l.level), more: [p.0, l.thing, if l.seen { 1 } else { 0 }, p.1] })
+        lamps.push(GpuLamp { at: f3(l.at, l.kind.to_f64()), ex: f3(l.ex, l.extra), ey: f3(l.ey, l.edge), color: f3(l.color, l.level), more: [p.0, l.thing, if l.seen { 1 } else { 0 }, p.1] })
     } }
     let eyes: Vec<GpuEye> = []
     let wide = full_w.to_f64()
@@ -200,6 +208,7 @@ priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h
     let k = s.sky.level
     // Bounced light brighter than this is cut: only there against the freak sample, not for looks.
     let limit = 1000.0
+    let fog = if s.fog is .Some(x) { x } else { Fog { density: 0.0 } }
     let f = GpuFrame {
         size: [w.to_f32(), h.to_f32(), (wide / tall).to_f32(), std.f64.exp2(s.camera.exposure).to_f32()]
         count: [s.lamps.len().to_u32(), keys.len().to_u32(), samples, bounces]
@@ -209,6 +218,11 @@ priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h
         ground: f3(linear(s.sky.ground, k), 0.0)
         back: f3(back, 0.0)
         pace: [stride, (samples + stride - 1) / stride, 0, 0]
+        fog: f3(linear(fog.color, 1.0), fog.density)
+        mist: [fog.top.to_f32(), fog.thins.to_f32(), std.f64.clamp(fog.forward, -0.95, 0.95).to_f32(), std.f64.clamp(fog.clouds, 0.0, 1.0).to_f32()]
+        cloud: f3(fog.drift, 1.0 / std.f64.max(fog.size, 1e-4))
+        around: [(-s.sky.turn * std.f64.PI / 180.0).to_f32(), k.to_f32(), fog.reach.to_f32(), 0.0]
+        place: [if s.sky.around is .Some(a) { a.id } else { 0 }, 0, 0, 0]
     }
     let picture: u32 = 0
     let stamp: u32 = 0

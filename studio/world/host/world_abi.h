@@ -25,6 +25,8 @@ struct Matter {
     u4 maps;   // colour picture, recipe (0: none), roughness+metal picture, normal picture
     u4 more;   // glow picture, flags, light index + 1, _
     u4 live;   // the film's own shader, its first number, _, _
+    v4 deep;   // how far each colour of light wanders inside in metres (0: not at all), thin film in nanometres
+    v4 prism;  // how much more blue bends than red, _, _, _
 };
 
 struct Item {
@@ -34,8 +36,8 @@ struct Item {
 
 struct Lamp {
     v4 at;    // centre (sun: direction to it), kind
-    v4 ex;    // half edge, softness of the border (sun: cosine of its radius; sphere: radius)
-    v4 ey;    // half edge, _
+    v4 ex;    // half edge, softness of the border (sun: cosine of its radius; ball and spot: radius)
+    v4 ey;    // half edge (spot: where it points), cosine of the spot's edge
     v4 color; // radiance, strength of its picture
     u4 more;  // picture, item + 1, seen by the camera, _
 };
@@ -56,6 +58,11 @@ struct Frame {
     v4 ground;  // rgb, when this dispatch starts within the shutter
     v4 back;    // backdrop colour as it should look on screen, how much of the shutter it covers
     u4 pace;    // one sample in this many gathers light, the others only look; how many do; glowing things to look for, bounces in a hundred aimed at them
+    v4 fog;     // colour, density per metre
+    v4 mist;    // height it is full up to, how much it thins per metre above, how much light keeps going forward, how cloudy
+    v4 cloud;   // how far the clouds have drifted, one over their size
+    v4 around;  // picture of the surroundings: turn in radians, multiplier; how far the fog reaches, _
+    u4 place;   // which picture that is, _, _, _
 };
 
 // A thing that gives off light without being a lamp, at one place it stands.
@@ -71,9 +78,10 @@ struct Vertex { float px, py, pz, nx, ny, nz, u, v; };
 
 enum { ITEM_CATCHER = 1, ITEM_THIN = 2, ITEM_PRINTED = 4 };
 enum { FRAME_OPAQUE = 1, FRAME_SKY = 2, FRAME_CATCHER = 4, FRAME_GLASS = 8 };
-enum { LAMP_RECT = 0, LAMP_SUN = 1, LAMP_SPHERE = 2 };
-enum { SEE_CAMERA = 1, SEE_LIGHT = 2, SEE_SHADOW = 4, SEE_GLASS = 8 };
+enum { LAMP_RECT = 0, LAMP_SUN = 1, LAMP_SPHERE = 2, LAMP_SPOT = 3 };
+enum { SEE_CAMERA = 1, SEE_LIGHT = 2, SEE_SHADOW = 4, SEE_GLASS = 8, SEE_DEEP = 16 };
 enum { GLOW_BOTH = 1, GLOW_FLIP = 2, GLOW_MOST = 8 };
 // Parts of the tracer few shots need. Each set is compiled by itself, so the others don't pay for it.
-enum { WITH_GLOW = 1, WITH_AIM = 2, WITH_SHADER = 4 };
+enum { WITH_GLOW = 1, WITH_AIM = 2, WITH_SHADER = 4, WITH_FOG = 8, WITH_AROUND = 16, WITH_DEEP = 32, WITH_RAINBOW = 64, WITH_SPOT = 128 };
+enum { AROUND_W = 256, AROUND_H = 128 }; // cells the surroundings are divided into, to look for light in the brightest
 enum { DIALS = 33 }; // what a film's shader is given: seconds, then its 32 numbers
