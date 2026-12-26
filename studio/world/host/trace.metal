@@ -98,7 +98,7 @@ static float noise3(float3 p) {
 // --- surfaces -------------------------------------------------------------------------------
 
 struct Surf {
-    float3 p, ng, n, nc, t, b; // position (pushed off curved facets), true, shading and coat normals, tangents
+    float3 p, on, ng, n, nc, t, b; // position (pushed off curved facets, and on the triangle), true, shading and coat normals, tangents
     float3 base, f0, fuzz, glow, absorb;
     float metal, ax, ay, rough, diffuse, coat, ca, coat_rough, coat_f0, fuzz_w, fuzz_r, trans, sss, ior;
     float2 uv;
@@ -444,7 +444,8 @@ static Surf surface(constant World &w, thread const Hit &h, float3 o, float3 d, 
     float3 ka = po - pa, kb = po - pb, kc = po - pc;
     ka -= min(0.0, dot(ka, na) * side) * side * na; kb -= min(0.0, dot(kb, nb) * side) * side * nb; kc -= min(0.0, dot(kc, nc) * side) * side * nc;
     float3 pushed = po + bz * ka + bc.x * kb + bc.y * kc;
-    s.p = out * float4(mix(po, pushed, 1.0), 1);
+    s.p = out * float4(pushed, 1);
+    s.on = out * float4(po, 1);
 
     float3 e1 = pb - pa, e2 = pc - pa;
     float2 d1 = tb - ta, d2 = tc - ta;
@@ -759,18 +760,18 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
             if (s.thin) F = 2 * F / (1 + F);
             float3 color = 1;
             bool bounce = uc.y < F;
+            float3 t = bounce || s.thin ? d : refract(d, mw, eta);
+            if (dot(t, t) < 0.5) bounce = true;
             if (bounce) d = reflect(d, mw);
             else {
-                if (!s.thin) {
-                    float3 t = refract(d, mw, eta);
-                    if (dot(t, t) < 0.5) { t = reflect(d, mw); bounce = true; }
-                    d = normalize(t);
-                    inside = s.back || bounce ? float3(0) : s.absorb;
-                }
+                d = normalize(t);
+                if (!s.thin) inside = s.back ? float3(0) : s.absorb;
                 color = s.thin ? s.base : sqrt(s.base);
             }
+            // Going through starts on the triangle itself: from the curve it stands for, the ray would
+            // meet the same triangle again and count as having gone in twice.
             bool up = dot(d, s.ng) > 0;
-            o = lift(s.p, up ? s.ng : -s.ng);
+            o = up ? lift(s.p, s.ng) : lift(s.on, -s.ng);
             thr *= color;
             if (first) { thr_s = 1; thr_d = 0; first = false; }
             last = -1;
