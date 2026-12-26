@@ -35,7 +35,7 @@ priv enum Make {
     Fine { from: Vec<Shape>, step: f64 }
     Changed { from: Vec<Shape>, how: Change }
     /// Already on the GPU, from a file. `like` names the pose it shares its triangles with.
-    Loaded { like: u64 }
+    Loaded { like: u64, from: Source }
 }
 
 /// What a thing is shaped like. `key` names its content, so equal shapes share one copy on the GPU.
@@ -702,9 +702,14 @@ pub fn Mesh.displace(move m: Mesh, f: (math.Vec3, math.Vec2) -> f64) -> Mesh {
 }
 
 /// New normals: faces that meet at less than `degrees` blend into one surface.
-pub fn Mesh.smooth(move m: Mesh, degrees: f64) -> Mesh {
+pub fn Mesh.smooth(move m: Mesh, degrees: f64) -> Mesh { let at_ = m.verts.clone(); m.smooth_at(degrees, at_) }
+
+/// The same with the corners somewhere else by now. Which faces blend was settled where they came from,
+/// so an edge doesn't turn soft or hard on the way.
+fn Mesh.smooth_at(m: Mesh, degrees: f64, now: [Vertex]) -> Mesh {
     let limit = std.f64.cos(degrees * std.f64.PI / 180.0).to_f32()
     let faces: Vec<math.Vec3> = []
+    let faces_now: Vec<math.Vec3> = []
     let around_: Map<(u32, u32, u32), Vec<u64>> = Map.new()
     let n = m.tris.len() / 3
     for t in 0..n {
@@ -712,6 +717,8 @@ pub fn Mesh.smooth(move m: Mesh, degrees: f64) -> Mesh {
         let b = m.verts[m.tris[t * 3 + 1].to_u64()].p
         let c = m.verts[m.tris[t * 3 + 2].to_u64()].p
         faces.push(b.sub(a).cross(c.sub(a)))
+        let to = now[m.tris[t * 3].to_u64()].p
+        faces_now.push(now[m.tris[t * 3 + 1].to_u64()].p.sub(to).cross(now[m.tris[t * 3 + 2].to_u64()].p.sub(to)))
         for p in [a, b, c] {
             let k = (p.x.to_bits(), p.y.to_bits(), p.z.to_bits())
             let list = around_.remove(k) ?? []
@@ -726,9 +733,9 @@ pub fn Mesh.smooth(move m: Mesh, degrees: f64) -> Mesh {
             let v = m.verts[m.tris[t * 3 + c].to_u64()]
             let sum = math.Vec3.ZERO
             if around_.get_view((v.p.x.to_bits(), v.p.y.to_bits(), v.p.z.to_bits())) is .Some(list) {
-                for o in list.view_of() { if faces[o].normalize_or_zero().dot(mine) >= limit { sum = sum.add(faces[o]) } }
+                for o in list.view_of() { if faces[o].normalize_or_zero().dot(mine) >= limit { sum = sum.add(faces_now[o]) } }
             }
-            let i = out.put(v.p, sum.normalize_or_zero(), v.uv)
+            let i = out.put(now[m.tris[t * 3 + c].to_u64()].p, sum.normalize_or_zero(), v.uv)
             out.tris.push(i)
         }
     }

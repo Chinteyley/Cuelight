@@ -61,7 +61,7 @@ fn Shape.pairs_with(a: Shape, b: Shape) -> bool {
     if a.make is .Changed { from, .. } { return from[0].pairs_with(b) }
     if b.make is .Changed { from, .. } { return a.pairs_with(from[0]) }
     if a.make is .Built { mesh: p } && b.make is .Built { mesh: q } { return p.verts.len() == q.verts.len() && p.tris.len() == q.tris.len() }
-    if a.make is .Loaded { like: p } && b.make is .Loaded { like: q } { return p == q }
+    if a.make is .Loaded { like: p, .. } && b.make is .Loaded { like: q, .. } { return p == q }
     a.key == b.key
 }
 
