@@ -22,6 +22,8 @@ struct Stance {
     s: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
     fixed: Option<math.Transform> = .None
     weights: Vec<f64> = []
+    /// What a stretched bone does to the skin on it, and not to the bones after it.
+    drawn: Option<math.Transform> = .None
 }
 
 fn Stance.place(s: Stance) -> math.Transform {

@@ -322,6 +322,7 @@ fn native_model(path: str, t: f64, play: Option<Play>) -> Model needs { Native }
         pose = d.h
     }
     let (moved, places_now) = pieces(g, now)
+    let skin_now = [places_now[i].mul(now[i].drawn ?? math.Transform {}) for i in 0..places_now.len()]
     let box_ = Bounds {}
     let parts: Vec<Part> = []
     for i in 0..all.len() {
@@ -358,7 +359,7 @@ fn native_model(path: str, t: f64, play: Option<Play>) -> Model needs { Native }
             d.word(pose)
             if Native.mesh(d.h) == 0 {
                 if bin.is_empty() { bin = native_read(path, start, 1 << 40) }
-                let _ = Native.mesh_moved(d.h, posed(g, prim, bin, now[p.node].weights, bones(g, p, bin, places_now)).verts, base)
+                let _ = Native.mesh_moved(d.h, posed(g, prim, bin, now[p.node].weights, bones(g, p, bin, skin_now)).verts, base)
             }
         }
         parts.push(Part { key: d.h, like, matter, m: then })
