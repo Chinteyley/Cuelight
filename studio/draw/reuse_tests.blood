@@ -58,6 +58,35 @@ test "a second render only draws what changed, and draws everything when in doub
     }
 }
 
+/// Four different frames as a master, graded with a LUT, rendered after `former`.
+priv fn graded(out: str, cube: str, codec: Codec, hdr: Hdr, k: Look = PRINT, former: Option<Former> = .None) -> Stats needs { Host, Stage } fails { Error } {
+    Format { w: 256, h: 256, fps: 30, frames: 4 }.record(out, { t, mut c =>
+        c.look(t, Look { lut: .Some(Stage.lut(cube)), ..k }) { mut c =>
+            c.fill(ink(hex(0x336699)))
+            c.rect(rect(t.frame.to_f64() * 20.0, 8.0, 40.0, 40.0), ink(WHITE))
+        }
+    }, codec: codec, hdr: hdr, former: former.clone())?
+}
+
+priv fn cube(top: str) -> Vec<u8> { std.bytes.of_str("LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n$top\n") }
+
+test "a master is taken from the last render until its format, its curve, its look or the LUT's numbers change" {
+    provide { std.sys.Host, Live } {
+        let dir = std.r#test.TempDir.with_prefix("graded")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (one, two, lut) = (dir.join("one.mp4")?, dir.join("two.mp4")?, dir.join("a.cube")?)
+        std.sys.Fs.write(lut, cube("1 1 1"))?
+        let first = graded(one, lut, .Hevc, .Pq)?
+        assert !first.prints.any({ p => p == "" })
+        let old = Former { path: one.clone(), sum: sum_of(one), prints: first.prints.clone() }
+        assert graded(two, lut, .Hevc, .Pq, PRINT, .Some(old.clone()))?.reused == 4
+        for (codec, hdr) in [(Codec.Hevc, Hdr.Off), (Codec.Hevc, Hdr.Hlg), (Codec.H264, Hdr.Off), (Codec.ProResHq, Hdr.Pq)] { assert graded(two, lut, codec, hdr, PRINT, .Some(old.clone()))?.reused == 0 }
+        for k in [GOLDEN, Look { grain: 0.02, ..PRINT }] { assert graded(two, lut, .Hevc, .Pq, k, .Some(old.clone()))?.reused == 0 }
+        std.sys.Fs.write(lut, cube("1 1 0.9"))?
+        assert graded(two, lut, .Hevc, .Pq, PRINT, .Some(old))?.reused == 0
+    }
+}
+
 test "every file of the engine is part of its print" {
     provide { std.sys.Host } {
         let host = "${std.sys.Env.var("LAUNCH_ROOT") ?? ".."}/studio/draw/host"

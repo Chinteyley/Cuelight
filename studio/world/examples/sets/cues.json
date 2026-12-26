@@ -1,0 +1,62 @@
+{
+  "title": "sets",
+  "slug": "sets",
+  "product": "cuelight",
+  "width": 1080,
+  "height": 1350,
+  "fps": 30,
+  "sampleRate": 48000,
+  "bpm": 120,
+  "beatsPerBar": 4,
+  "durationSec": 28,
+  "seed": 7,
+  "acts": [
+    {
+      "id": "film",
+      "from": "0s",
+      "to": "28s",
+      "label": "Every rig, move and set",
+      "energy": 0.4
+    }
+  ],
+  "score": {
+    "sections": [],
+    "chords": [],
+    "bassline": [],
+    "melody": []
+  },
+  "events": [
+    {
+      "id": "plain",
+      "at": "0s"
+    },
+    {
+      "id": "product",
+      "at": "2s"
+    },
+    {
+      "id": "detail",
+      "at": "5s"
+    },
+    {
+      "id": "reveal",
+      "at": "8s"
+    },
+    {
+      "id": "window",
+      "at": "12s"
+    },
+    {
+      "id": "table",
+      "at": "16s"
+    },
+    {
+      "id": "evening",
+      "at": "20s"
+    },
+    {
+      "id": "night",
+      "at": "24s"
+    }
+  ]
+}

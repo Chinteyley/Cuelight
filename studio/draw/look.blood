@@ -1,0 +1,98 @@
+/// The grade: one look over a whole film, or over one shot, so its parts belong together.
+///
+/// ```blood
+/// fn paint(s: Scene, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage, world.World } {
+///     c.look(at, draw.PRINT) { mut c => everything(s, at, mut c) }
+/// }
+/// c.look(at, draw.Look { exposure: 0.2, warmth: 0.1, grain: 0.02 }) { mut c => c.image(shot, box) }
+/// ```
+///
+/// It keeps the light above white that an HDR file shows. For CSS-like changes to a layer there is
+/// [[Layer]]; for a photograph inside a design, `kit.grade`.
+namespace draw
+
+const CMD_LOOK: u32 = 10
+
+/// A `.cube` file, read with [[Stage.lut]].
+@derive(Copy, Eq)
+pub struct Lut { priv id: u32 }
+
+/// An amount for each colour: `gain: draw.each(1.02, 1.0, 0.98)`.
+@derive(Copy, Eq)
+pub struct Each { pub r: f64, pub g: f64, pub b: f64 }
+pub fn each(r: f64, g: f64, b: f64) -> Each { Each { r, g, b } }
+
+@derive(Copy)
+pub struct Look {
+    /// Stops of light: 1 is twice as bright.
+    pub exposure: f64 = 0.0
+    /// White balance. Above 0 toward tungsten, below toward shade: within 0.3 either way.
+    pub warmth: f64 = 0.0
+    /// The other half of white balance: above 0 toward green, below toward magenta.
+    pub green: f64 = 0.0
+    /// The darks, the middle and the lights, red, green and blue by themselves. 0.02 is a lot of lift.
+    pub lift: Each = Each { r: 0.0, g: 0.0, b: 0.0 }
+    pub gamma: Each = Each { r: 1.0, g: 1.0, b: 1.0 }
+    pub gain: Each = Each { r: 1.0, g: 1.0, b: 1.0 }
+    /// Steeper in the middle; black and white stay where they are. 0.1 to 0.3, below 0 flatter.
+    pub contrast: f64 = 0.0
+    pub saturation: f64 = 1.0
+    /// Saturation again, for the darks and the lights alone.
+    pub dark_saturation: f64 = 1.0
+    pub light_saturation: f64 = 1.0
+    /// Tints the darks and the lights, by its alpha. Pure white, black and strong colours stay out of it.
+    pub darks: Color = Color { r: 0.0, g: 0.2, b: 0.3, a: 0.0 }
+    pub lights: Color = Color { r: 1.0, g: 0.8, b: 0.6, a: 0.0 }
+    pub lut: Option<Lut> = .None
+    pub lut_by: f64 = 1.0
+    /// How much of all the above.
+    pub by: f64 = 1.0
+    /// Film grain, a new pattern each frame and weakest in the lights. 0.015 can just be felt, 0.03 is
+    /// seen. A held frame then has to be drawn and stored again, so files grow.
+    pub grain: f64 = 0.0
+}
+
+/// A cinema print: a little steeper, cool darks, warm lights.
+pub const PRINT: Look = Look { contrast: 0.16, dark_saturation: 0.88, darks: Color { r: 0.10, g: 0.28, b: 0.36, a: 0.10 }, lights: Color { r: 1.0, g: 0.80, b: 0.55, a: 0.06 } }
+/// Late sun: warm in the middle and the lights, whites still white.
+pub const GOLDEN: Look = Look { contrast: 0.10, darks: Color { r: 0.35, g: 0.18, b: 0.12, a: 0.04 }, lights: Color { r: 1.0, g: 0.74, b: 0.42, a: 0.10 } }
+/// Overcast and calm: flatter, cooler, less colour in the darks.
+pub const OVERCAST: Look = Look { contrast: -0.12, saturation: 0.90, dark_saturation: 0.80, darks: Color { r: 0.20, g: 0.30, b: 0.42, a: 0.08 }, lights: Color { r: 0.80, g: 0.90, b: 1.0, a: 0.12 } }
+
+/// Whether it changes anything at all.
+priv fn Look.idle(k: Look) -> bool {
+    let one = each(1.0, 1.0, 1.0)
+    let still = k.exposure == 0.0 && k.warmth == 0.0 && k.green == 0.0 && k.lift == each(0.0, 0.0, 0.0) && k.gamma == one && k.gain == one && k.contrast == 0.0
+        && k.saturation == 1.0 && k.dark_saturation == 1.0 && k.light_saturation == 1.0 && k.darks.a == 0.0 && k.lights.a == 0.0 && (k.lut is .None || k.lut_by == 0.0)
+    (still || k.by == 0.0) && k.grain <= 0.0
+}
+
+/// Draws a group as one picture and puts it down with a look over it.
+pub fn Canvas.look(mut c: Canvas, t: cues.Time, k: Look, draw: (mut Canvas) -> () fails E) fails E {
+    if k.idle() { return draw(mut c)? }
+    let slot = c.slot()
+    let pen = c.pen
+    c.cmd([CMD_LAYER_BEGIN, slot])
+    c.pen.alpha = 1.0
+    c.pen.blend = 0
+    c.pen.clip = 0
+    draw(mut c)?
+    // White balance moves colours, not brightness.
+    let (r, g, b) = (1.0 + 0.32 * k.warmth, 1.0 + 0.25 * k.green, 1.0 - 0.42 * k.warmth)
+    let light = std.f64.exp2(k.exposure) / (0.2126 * r + 0.7152 * g + 0.0722 * b)
+    let lut = if k.lut is .Some(x) { x.id } else { 0 }
+    c.cmd([CMD_LOOK, slot, lut])
+    for x in [
+        r * light, g * light, b * light, k.by
+        k.lift.r, k.lift.g, k.lift.b, k.contrast
+        1.0 / std.f64.max(k.gamma.r, 0.05), 1.0 / std.f64.max(k.gamma.g, 0.05), 1.0 / std.f64.max(k.gamma.b, 0.05), k.saturation
+        k.gain.r, k.gain.g, k.gain.b, k.dark_saturation
+        k.darks.r, k.darks.g, k.darks.b, k.darks.a
+        k.lights.r, k.lights.g, k.lights.b, k.lights.a
+        // Without grain a frame that shows the same stays the same.
+        k.light_saturation, k.grain, if lut == 0 { 0.0 } else { k.lut_by }, if k.grain > 0.0 { (t.frame % 65536).to_f64() } else { 0.0 }
+    ] { c.cmds.push(bits(x)) }
+    c.pen = Pen { m: IDENTITY, alpha: pen.alpha, clip: pen.clip, blend: pen.blend, smooth: false }
+    c.whole(slot)
+    c.pen = pen
+}

@@ -10,6 +10,9 @@ static const char engine[] = {
 #embed "footage.m" prefix(, )
 #embed "host.h" prefix(, )
 #embed "host.m" prefix(, )
+#embed "look.metal" prefix(, )
+#embed "lut.m" prefix(, )
+#embed "master.metal" prefix(, )
 #embed "motes.metal" prefix(, )
 #embed "outlines.m" prefix(, )
 #embed "prelude.metal" prefix(, )
@@ -46,13 +49,17 @@ Print engine_print(id<MTLDevice> device) {
 void hash_list(Hash *h, Studio *studio, const uint32_t *cmds, size_t nc, const struct Inst *insts, size_t ni, const struct Paint *paints, size_t np, const struct Clip *clips, size_t nk) {
     size_t sizes[4] = {nc, ni, np, nk};
     hash_add(h, sizes, sizeof sizes);
-    static const uint8_t length[] = {[CMD_DRAW] = 3, [CMD_LAYER_BEGIN] = 2, [CMD_LAYER_END] = 10, [CMD_BACKDROP] = 3, [CMD_SURFACE_BEGIN] = 4, [CMD_SURFACE_END] = 2, [CMD_SHADER] = 4, [CMD_MESH] = 4, [CMD_SWARM] = 3};
+    static const uint8_t length[] = {[CMD_DRAW] = 3, [CMD_LAYER_BEGIN] = 2, [CMD_LAYER_END] = 10, [CMD_BACKDROP] = 3, [CMD_SURFACE_BEGIN] = 4, [CMD_SURFACE_END] = 2, [CMD_SHADER] = 4, [CMD_MESH] = 4, [CMD_SWARM] = 3, [CMD_LOOK] = 31};
     for (size_t at = 0; at < nc; at += length[cmds[at]]) {
         if (cmds[at] == 0 || cmds[at] >= sizeof length || at + length[cmds[at]] > nc) { h->sure = false; return; }
         if (cmds[at] == CMD_SHADER) {
             hash_add(h, cmds + at, 4);
             hash_print(h, [studio programPrint:cmds[at + 1]]);
             hash_add(h, cmds + at + 2, 8);
+        } else if (cmds[at] == CMD_LOOK) {
+            hash_add(h, cmds + at, 8);
+            hash_print(h, [studio lutPrint:cmds[at + 2]]);
+            hash_add(h, cmds + at + 3, 28 * 4);
         } else hash_add(h, cmds + at, length[cmds[at]] * 4ul);
     }
     for (size_t k = 0; k < ni; k++) {

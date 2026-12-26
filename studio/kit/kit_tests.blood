@@ -56,7 +56,7 @@ test "letters go in the order asked for, each one once" {
 
 test "a word keeps its mark on the side its line reads to" {
     provide { std.sys.Host, draw.Live } {
-        let _ = draw.Host.open(64, 64, 1.0)
+        let _ = draw.Host.open(64, 64, 1.0, 0)
         defer draw.Host.close()
         let l = lay("استخدم API! الآن", rect(0.0, 0.0, 900.0, 100.0), font("system", 50.0))
         assert l.rtl && l.words[1].text == "API!" && l.words[0].x > l.words[1].x

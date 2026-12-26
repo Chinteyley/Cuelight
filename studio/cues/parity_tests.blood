@@ -55,6 +55,8 @@ test "every film compiles to the same bytes as the TypeScript compiler" {
         for entry in std.sys.Fs.list(films)? {
             let film = std.path.join(films, entry.name)
             if !std.sys.Fs.exists("$film/cues.json")? { continue }
+            // A native film may use settings the old compiler never had, such as `bassGain`
+            if std.sys.Fs.exists("$film/scene/package.blood")? { continue }
             let copy = scratch.join(entry.name)?
             let source = std.sys.Fs.read_text("$film/cues.json")?
             let manifest = read_or_empty("$film/$VOICE_MANIFEST")?

@@ -3,7 +3,7 @@
 namespace draw
 
 extern service Host {
-    fn open(w: u32, h: u32, scale: f32) -> u32 = "studio_open"
+    fn open(w: u32, h: u32, scale: f32, hdr: u32) -> u32 = "studio_open"
     fn close() = "studio_close"
     fn width() -> u32 = "studio_width"
     fn height() -> u32 = "studio_height"
@@ -17,6 +17,7 @@ extern service Host {
     fn path(verbs: [u8], points: [f32], width: f32, cap: u32, join: u32, dash: [f32], phase: f32, tolerance: f32, even_odd: u32, mut bounds: [f32]) -> u32 = "studio_path"
     fn image(path: [u8], mut w: u32, mut h: u32) -> u32 = "studio_image"
     fn footage(path: [u8], seconds: f64, mut w: u32, mut h: u32, mut stamp: u32) -> u32 = "studio_footage"
+    fn lut(path: [u8]) -> u32 = "studio_lut"
     fn program(source: [u8], name: [u8]) -> u32 = "studio_program"
 
     fn turn() = "studio_turn"

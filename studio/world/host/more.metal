@@ -2,9 +2,9 @@
 // the pixels that are still unsure, so the rest of the time goes where the picture needs it: outlines,
 // type, glass, dim corners. Everything is judged as it will look on screen, after the tone curve.
 
-struct More { float samples, lit, exposure, sure, light; uint steps, foggy, catches; };
+struct More { float samples, lit, exposure, sure, light; uint steps, foggy, catches, hdr; };
 
-static float shown(float l) { return srgb_encode(view_transform(float3(l))).g; }
+static float shown(float l, constant More &m) { l *= m.exposure; return srgb_encode(m.hdr ? view_hdr(float3(l)) : view_transform(float3(l))).g; }
 
 // How far off this pixel may be on screen: x from too little light gathered (squared, times 100), y from what it shows (outlines).
 kernel void doubt(uint2 px [[thread_position_in_grid]], constant More &m [[buffer(0)]],
@@ -16,10 +16,10 @@ kernel void doubt(uint2 px [[thread_position_in_grid]], constant More &m [[buffe
     float var = 0;
     for (float4 k : {d, s, f}) { float mean = luma(k.rgb) / N; var += max(k.a / N - mean * mean, 0.0) / N; }
     float light = luma(d.rgb + s.rgb + f.rgb) / N + luma(c.rgb) / M, off = sqrt(var);
-    float x = (shown((light + off) * m.exposure) - shown(max(light - off, 0.0) * m.exposure)) * 0.5;
+    float x = (shown(light + off, m) - shown(max(light - off, 0.0), m)) * 0.5;
     // An outline: the samples saw different things. That share of the light is unsure too.
     float mean = looks(a, g, c, n) / M, rel = sqrt(max(a.a / M - mean * mean, 0.0) / M) / (abs(mean) + 0.05);
-    float y = (shown(light * (1 + rel) * m.exposure) - shown(light * max(1 - rel, 0.0) * m.exposure)) * 0.5;
+    float y = (shown(light * (1 + rel), m) - shown(light * max(1 - rel, 0.0), m)) * 0.5;
     out.write(float4(100 * x * x, y, 0, 0), px);
 }
 

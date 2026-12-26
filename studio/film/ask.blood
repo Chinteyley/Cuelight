@@ -17,11 +17,14 @@ struct Ask {
     draft: bool
     /// Draw every frame, whatever the last render left
     fresh: bool
+    /// Where `cue render` wants the file kept until it says something on stdin; it checks the scene
+    /// meanwhile. Nothing said means the check failed or `cue` was stopped.
+    hold: str
 }
 
 priv const SOUND: str = "assets/soundtrack.wav"
 priv const USAGE: str = "usage:
-  render <out.mp4> [--from T] [--to T] [--draft] [--quality 0.78] [--codec h264|hevc|prores] [--alpha] [--shutter 0.5] [--fresh]
+  render <out.mp4> [--from T] [--to T] [--draft] [--quality 0.78] [--codec h264|hevc|prores|prores-hq] [--hdr hlg|pq] [--scale 2] [--alpha] [--shutter 0.5] [--fresh]
   still  <out.png> <T> [--scale 1]
   check  -
   sheet  <out.png> <T or T..T/n>... [--cols 6] [--tile 320]
@@ -30,7 +33,7 @@ T is an event id (win.1, win.1+0.4, win.1-6f), 3:1, 2.5s, 90f or end"
 pub fn Ask.read(args: Vec<str>) -> Ask fails { Wrong } {
     if args.len() < 2 { fail oops(USAGE) }
     let job: Job = match args[0] { "render" => .Render, "still" => .Still, "sheet" => .Sheet, "check" => .Check, _ => fail oops(USAGE) }
-    let ask = Ask { job, out: args[1].clone(), times: [], from: "", to: "", cols: 6, tile: 320, how: draw.Options {}, draft: false, fresh: false }
+    let ask = Ask { job, out: args[1].clone(), times: [], from: "", to: "", cols: 6, tile: 320, how: draw.Options {}, draft: false, fresh: false, hold: "" }
     let i: u64 = 2
     while i < args.len() {
         let flag = args[i].clone()
@@ -44,6 +47,7 @@ pub fn Ask.read(args: Vec<str>) -> Ask fails { Wrong } {
         let v = args[i].clone()
         i += 1
         match flag {
+            "--hold" => ask.hold = v,
             "--from" => ask.from = v,
             "--to" => ask.to = v,
             "--quality" => ask.how.quality = number(v)?,
@@ -51,7 +55,8 @@ pub fn Ask.read(args: Vec<str>) -> Ask fails { Wrong } {
             "--shutter" => ask.how.shutter = std.num.clamp(number(v)?, 0.0, 1.0),
             "--cols" => ask.cols = std.num.clamp(number(v)?, 1.0, 40.0).to_u32(),
             "--tile" => ask.tile = std.num.clamp(number(v)?, 32.0, 2160.0).to_u32(),
-            "--codec" => ask.how.codec = match v { "h264" => .H264, "hevc" => .Hevc, "prores" => .ProRes, _ => fail oops("--codec is h264, hevc or prores") },
+            "--codec" => ask.how.codec = match v { "h264" => .H264, "hevc" => .Hevc, "prores" => .ProRes, "prores-hq" => .ProResHq, _ => fail oops("--codec is h264, hevc, prores or prores-hq") },
+            "--hdr" => ask.how.hdr = match v { "hlg" => .Hlg, "pq" => .Pq, _ => fail oops("--hdr is hlg or pq") },
             _ => fail oops("$flag is not an option\n$USAGE"),
         }
     }
@@ -71,13 +76,23 @@ pub fn Ask.run<S>(a: Ask, f: draw.Format, m: Marks, s: S, paint: (S, cues.Time, 
             if end <= how.from { fail oops("nothing to render: --from is frame ${how.from} and the end is frame $end") }
             let began = std.sys.Clock.now()
             // A render that fails or is stopped leaves the last good film alone.
-            let part = "${a.out}.part"
+            let part = if a.hold == "" { "${a.out}.part" } else { a.hold.clone() }
+            std.sys.Fs.make_dir_all(".build")?
+            // One render of a film at a time: the next may take frames from what this one leaves.
+            let turn = std.sys.Fs.open(turn_at(a.out), .ReadWriteCreateNoFollow)?
+            defer std.sys.Fs.close_quiet(move turn)
+            std.sys.Fs.lock(turn, .Exclusive)?
+            sweep(a.out)?
             if !a.fresh { how.former = former(a.out) }
             let got = f.record(part, { at, mut c => paint(s, at, mut c) }, how)?
+            if a.hold != "" && std.sys.Stdio.read_all_bytes(16)?.is_empty() {
+                std.sys.Fs.remove(part)?
+                fail oops("the scene's check didn't pass, so ${a.out} was not replaced")
+            }
+            let sum = draw.sum_of(part)
             std.sys.Fs.rename(part, a.out)?
+            note(a.out, sum, got.prints)
             let ms = (std.sys.Clock.now() - began) / 1000000
-            std.sys.Fs.make_dir_all(".build")?
-            note(a.out, got.prints)?
             let o = cues.Out.new(false)
             o.open('{')
             o.str("out", a.out)

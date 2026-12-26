@@ -21,6 +21,12 @@ static const char shader_draw[] = {
 static const char shader_motes[] = {
 #embed "motes.metal"
     , 0};
+static const char shader_look[] = {
+#embed "look.metal"
+    , 0};
+static const char shader_master[] = {
+#embed "master.metal"
+    , 0};
 
 typedef struct { id<MTLBuffer> buffer; NSUInteger offset; } Slice;
 
@@ -32,12 +38,14 @@ typedef struct { id<MTLBuffer> buffer; NSUInteger offset; } Slice;
     id<MTLRenderPipelineState> _draw, _meshes, _swarms;
     NSMutableArray<id<MTLRenderPipelineState>> *_programs;
     NSMutableDictionary<NSString *, NSNumber *> *_programByText;
-    NSMutableData *_programPrints, *_prints; // of each program and each picture
+    NSMutableData *_programPrints, *_prints, *_lutPrints; // of each program, picture and LUT
     NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *_kernels;
     id<MTLLibrary> _library;
     NSMutableArray<id<MTLTexture>> *_images;
-    NSMutableDictionary<NSString *, NSNumber *> *_imageByPath;
+    NSMutableDictionary<NSString *, NSNumber *> *_imageByPath, *_lutByPath;
+    NSMutableArray<id<MTLTexture>> *_luts;
     id<MTLTexture> _blank, _base, _sum, _final;
+    id<MTLTexture> _plain;     // stands in for a LUT where there is none
     id<MTLTexture> _edges;     // four samples a pixel, only ever on the GPU's own tiles
     id<MTLBuffer> _motes;
     NSMutableDictionary<NSString *, NSMutableArray<id<MTLTexture>> *> *_free;
@@ -55,6 +63,7 @@ typedef struct { id<MTLBuffer> buffer; NSUInteger offset; } Slice;
     CVMetalTextureCacheRef _cache;
     CVPixelBufferRef _last;
     dispatch_queue_t _serial;
+    uint32_t _codec, _hdr;
     // What the frame being described is made of, on top of `_ground`: the engine and how it is asked to draw.
     Hash _frame;
     Print _ground;
@@ -75,8 +84,9 @@ static Studio *shared;
     return [_device newTextureWithDescriptor:d];
 }
 
-- (instancetype)initWithWidth:(uint32_t)w height:(uint32_t)h scale:(float)scale {
+- (instancetype)initWithWidth:(uint32_t)w height:(uint32_t)h scale:(float)scale hdr:(uint32_t)hdr {
     self = [super init];
+    _hdr = hdr;
     _device = MTLCreateSystemDefaultDevice();
     if (!_device) { _error = @"this Mac has no Metal device"; return self; }
     _queue = [_device newCommandQueue];
@@ -87,6 +97,9 @@ static Studio *shared;
     _outlines = [[Outlines alloc] initWithDevice:_device];
     _images = [NSMutableArray new];
     _imageByPath = [NSMutableDictionary new];
+    _lutByPath = [NSMutableDictionary new];
+    _lutPrints = [NSMutableData new];
+    _luts = [NSMutableArray new];
     _kernels = [NSMutableDictionary new];
     _programs = [NSMutableArray new];
     _programByText = [NSMutableDictionary new];
@@ -115,10 +128,11 @@ static Studio *shared;
     NSString *abi = [[NSString stringWithUTF8String:shader_abi] stringByReplacingOccurrencesOfString:@"#pragma once" withString:@""];
     // `fx` leans on two colour curves that the canvas's own shaders define first.
     NSString *source = [NSString stringWithFormat:@"%@\n#line 1 \"draw.metal\"\n%s\n#line 1 \"%@\"\n%@", abi, shader_draw, film ? @"film" : @"motes.metal",
-        film ?: [NSString stringWithUTF8String:shader_motes]];
+        film ?: [NSString stringWithFormat:@"%s\n#line 1 \"look.metal\"\n%s\n#line 1 \"master.metal\"\n%s", shader_motes, shader_look, shader_master]];
     source = [source stringByReplacingOccurrencesOfString:@"#include \"prelude.metal\"" withString:[NSString stringWithFormat:@"#line 1 \"prelude.metal\"\n%s\n#line 1 \"draw.metal\"", shader_prelude]];
     MTLCompileOptions *o = [MTLCompileOptions new];
     o.languageVersion = MTLLanguageVersion3_2;
+    if (_hdr) o.preprocessorMacros = @{@"HDR" : @1};
     NSError *e = nil;
     id<MTLLibrary> lib = [_device newLibraryWithSource:source options:o error:&e];
     if (!lib) *error = e.localizedDescription;
@@ -215,7 +229,7 @@ static Studio *shared;
     id<MTLRenderPipelineState> p = lib ? [self pipeline:lib vertex:@"draw_vs" fragment:[name stringByAppendingString:@"_fs"] samples:1] : nil;
     if (p) {
         [_programs addObject:p];
-        Print print = print_of(key.UTF8String, strlen(key.UTF8String));
+        Print print = shader_print(source, name);
         [_programPrints appendBytes:&print length:sizeof print];
     }
     _programByText[key] = @(p ? _programs.count : 0);
@@ -244,6 +258,11 @@ static Studio *shared;
     // A layer of this frame is told by its number: the same list draws it.
     if (texture < SLOTS) return (Print){texture, 1};
     return texture - SLOTS < _images.count ? ((const Print *)_prints.bytes)[texture - SLOTS] : (Print){0, 0};
+}
+
+- (Print)lutPrint:(uint32_t)lut {
+    if (!lut) return (Print){0, 1}; // none
+    return lut <= _luts.count ? ((const Print *)_lutPrints.bytes)[lut - 1] : (Print){0, 0};
 }
 
 - (Print)programPrint:(uint32_t)program {
@@ -519,6 +538,28 @@ typedef struct { id<MTLTexture> target; float w, h; } Target;
                 at += 10;
                 break;
             }
+            case CMD_LOOK: { // slot, LUT, the 28 numbers of `Develop`
+                SHUT();
+                id<MTLTexture> t = stack[depth--].target, b = [self borrow:t.width height:t.height mips:false];
+                uint32_t lut = cmds[at + 2];
+                if (!_plain) {
+                    MTLTextureDescriptor *d = [MTLTextureDescriptor new];
+                    d.textureType = MTLTextureType3D;
+                    _plain = [_device newTextureWithDescriptor:d];
+                }
+                id<MTLComputeCommandEncoder> c = [_cb computeCommandEncoder];
+                [c setBytes:f + at + 3 length:28 * 4 atIndex:0];
+                float scale = globals.size.z;
+                [c setBytes:&scale length:4 atIndex:1];
+                [c setTexture:t atIndex:0];
+                [c setTexture:b atIndex:1];
+                [c setTexture:lut ? _luts[lut - 1] : _plain atIndex:2];
+                [self kernel:@"look" on:c grid:MTLSizeMake(t.width, t.height, 1)];
+                [c endEncoding];
+                slot[cmds[at + 1]] = b;
+                at += 31;
+                break;
+            }
             case CMD_SURFACE_END: {
                 SHUT();
                 id<MTLTexture> t = stack[depth--].target;
@@ -666,12 +707,13 @@ typedef struct { id<MTLTexture> target; float w, h; } Target;
     Hash h = hash_new();
     hash_print(&h, engine_print(_device));
     // Every output setting belongs in here: frames exported another way are other frames.
-    struct { uint32_t codec; float quality; int64_t num, den; uint32_t w, h; } how = {codec, quality, step.timescale, step.value, _w, _h};
+    struct { uint32_t codec; float quality; int64_t num, den; uint32_t w, h, curve; float scale; } how = {codec, quality, step.timescale, step.value, _w, _h, _hdr, _scale};
     hash_add(&h, &how, sizeof how);
     _ground = hash_end(h);
     _dry = !path;
+    _codec = codec;
     if (_dry) return true;
-    _reel = [[Reel alloc] initWithPath:path codec:codec quality:quality width:_w height:_h step:step];
+    _reel = [[Reel alloc] initWithPath:path codec:codec curve:_hdr quality:quality width:_w height:_h step:step];
     _reel.former = former;
     if (sound.length) [_reel listen:sound from:from length:length];
     CVMetalTextureCacheCreate(NULL, NULL, _device, (__bridge CFDictionaryRef)@{(id)kCVMetalTextureUsage : @(MTLTextureUsageShaderWrite)}, &_cache);
@@ -686,18 +728,21 @@ typedef struct { id<MTLTexture> target; float w, h; } Target;
     CVMetalTextureRef a = NULL, b = NULL;
     id<MTLComputeCommandEncoder> c = [_cb computeCommandEncoder];
     [c setTexture:_final atIndex:0];
-    if (_reel.bgra) {
-        CVMetalTextureCacheCreateTextureFromImage(NULL, _cache, px, NULL, MTLPixelFormatBGRA8Unorm, _w, _h, 0, &a);
+    // Twelve bits is the most ProRes 4444 keeps.
+    struct { uint32_t curve, rows; float step; } m = {_hdr, _codec == PRORES_422HQ ? 1 : 2, _codec == PRORES_4444 ? 16 : 64};
+    [c setBytes:&m length:sizeof m atIndex:0];
+    if (_codec == PRORES_4444) {
+        CVMetalTextureCacheCreateTextureFromImage(NULL, _cache, px, NULL, MTLPixelFormatRGBA16Unorm, _w, _h, 0, &a);
         [c setTexture:CVMetalTextureGetTexture(a) atIndex:1];
-        simd_uint2 o = 0;
-        [c setBytes:&o length:sizeof o atIndex:0];
-        [self kernel:@"to_rgba8" on:c grid:MTLSizeMake(_w, _h, 1)];
+        [self kernel:@"to_ayuv" on:c grid:MTLSizeMake(_w, _h, 1)];
     } else {
-        CVMetalTextureCacheCreateTextureFromImage(NULL, _cache, px, NULL, MTLPixelFormatR8Unorm, _w, _h, 0, &a);
-        CVMetalTextureCacheCreateTextureFromImage(NULL, _cache, px, NULL, MTLPixelFormatRG8Unorm, _w / 2, _h / 2, 1, &b);
+        bool eight = _codec == H264;
+        NSUInteger ch = _h / m.rows;
+        CVMetalTextureCacheCreateTextureFromImage(NULL, _cache, px, NULL, eight ? MTLPixelFormatR8Unorm : MTLPixelFormatR16Unorm, _w, _h, 0, &a);
+        CVMetalTextureCacheCreateTextureFromImage(NULL, _cache, px, NULL, eight ? MTLPixelFormatRG8Unorm : MTLPixelFormatRG16Unorm, _w / 2, ch, 1, &b);
         [c setTexture:CVMetalTextureGetTexture(a) atIndex:1];
         [c setTexture:CVMetalTextureGetTexture(b) atIndex:2];
-        [self kernel:@"to_nv12" on:c grid:MTLSizeMake(_w / 2, _h / 2, 1)];
+        [self kernel:eight ? @"to_nv12" : @"to_planes" on:c grid:MTLSizeMake(_w / 2, ch, 1)];
     }
     [c endEncoding];
     if (_last) CVPixelBufferRelease(_last);
@@ -773,9 +818,10 @@ static NSString *text(const uint8_t *p, size_t n) {
     return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] ?: @"";
 }
 
-uint32_t studio_open(uint32_t w, uint32_t h, float scale) {
+// `hdr` is the curve of the file to come: 1 HLG, 2 PQ. Only then is light above white kept.
+uint32_t studio_open(uint32_t w, uint32_t h, float scale, uint32_t hdr) {
     @autoreleasepool {
-        shared = [[Studio alloc] initWithWidth:w height:h scale:scale];
+        shared = [[Studio alloc] initWithWidth:w height:h scale:scale hdr:hdr];
         return shared->_error == nil;
     }
 }
@@ -791,6 +837,8 @@ void studio_close(void) {
 
 uint32_t studio_width(void) { return shared->_w; }
 uint32_t studio_height(void) { return shared->_h; }
+float studio_scale(void) { return shared ? shared->_scale : 1; }
+uint32_t studio_hdr(void) { return shared ? shared->_hdr : 0; }
 
 // Copies the first failure, if any. Later calls keep running so one bad asset reports once.
 size_t studio_error(uint8_t *out, size_t room) {
@@ -819,6 +867,24 @@ uint32_t studio_image(const uint8_t *path, size_t n, uint32_t *w, uint32_t *h) {
         *w = (uint32_t)t.width;
         *h = (uint32_t)t.height;
         return hit.unsignedIntValue;
+    }
+}
+
+// A `.cube` file's number, or 0 after a failure.
+id<MTLTexture> lut_read(NSString *path, id<MTLDevice> device, NSString **wrong);
+uint32_t studio_lut(const uint8_t *path, size_t n) {
+    @autoreleasepool {
+        NSString *p = text(path, n), *wrong = nil;
+        if (shared->_lutByPath[p]) return shared->_lutByPath[p].unsignedIntValue;
+        id<MTLTexture> t = lut_read(p, shared.device, &wrong);
+        if (t) {
+            [shared->_luts addObject:t];
+            NSData *all = [NSData dataWithContentsOfFile:p];
+            Print print = print_of(all.bytes, all.length);
+            [shared->_lutPrints appendBytes:&print length:sizeof print];
+        } else [shared fail:wrong];
+        shared->_lutByPath[p] = @(t ? shared->_luts.count : 0);
+        return shared->_lutByPath[p].unsignedIntValue;
     }
 }
 
@@ -870,7 +936,7 @@ uint32_t studio_bake(uint32_t into, uint32_t w, uint32_t h, const uint32_t *cmds
         Slice i = [shared put:insts length:ni * sizeof *insts];
         Slice p = [shared put:paints length:np * sizeof *paints];
         Slice c = [shared put:clips length:nc * sizeof *clips];
-        struct Globals g = {{w, h, 1, 0}, {0, 0, 1, 0}};
+        struct Globals g = {{w, h, MAX(shared->_scale, 1), 0}, {0, 0, 1, 0}}; // `world.screen` draws them finer too
         [shared drawInto:t cmds:cmds count:ncmds insts:i paints:p clips:c globals:g opaque:true];
         if (t.mipmapLevelCount > 1) {
             id<MTLBlitCommandEncoder> b = [shared->_cb blitCommandEncoder];

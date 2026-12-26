@@ -105,7 +105,7 @@ static bool begins(CMSampleBufferRef b) {
 
 @implementation Reel {
     NSString *_path;
-    uint32_t _codec, _w, _h;
+    uint32_t _codec, _curve, _w, _h;
     float _quality;
     CMTime _step;
     int64_t _frames; // handed over so far
@@ -121,17 +121,16 @@ static bool begins(CMSampleBufferRef b) {
 
 - (void)fail:(NSString *)message { @synchronized(self) { if (!_wrong) _wrong = message; } }
 
-- (instancetype)initWithPath:(NSString *)path codec:(uint32_t)codec quality:(float)quality width:(uint32_t)w height:(uint32_t)h step:(CMTime)step {
+- (instancetype)initWithPath:(NSString *)path codec:(uint32_t)codec curve:(uint32_t)curve quality:(float)quality width:(uint32_t)w height:(uint32_t)h step:(CMTime)step {
     self = [super init];
-    _path = path; _codec = codec; _quality = quality; _w = w; _h = h; _step = step;
-    _bgra = codec >= 2;
+    _path = path; _codec = codec; _curve = curve; _quality = quality; _w = w; _h = h; _step = step;
     _cut = true;
     NSURL *url = [NSURL fileURLWithPath:path];
     [NSFileManager.defaultManager removeItemAtURL:url error:nil];
     NSError *e = nil;
-    _writer = [AVAssetWriter assetWriterWithURL:url fileType:_bgra ? AVFileTypeQuickTimeMovie : AVFileTypeMPEG4 error:&e];
+    _writer = [AVAssetWriter assetWriterWithURL:url fileType:codec >= PRORES_4444 ? AVFileTypeQuickTimeMovie : AVFileTypeMPEG4 error:&e];
     if (!_writer) [self fail:[NSString stringWithFormat:@"can't write %@: %@", path, e.localizedDescription]];
-    _writer.shouldOptimizeForNetworkUse = !_bgra;
+    _writer.shouldOptimizeForNetworkUse = codec < PRORES_4444;
     return self;
 }
 
@@ -142,12 +141,30 @@ static bool begins(CMSampleBufferRef b) {
 
 // --- pictures -------------------------------------------------------------------------------
 
+// 24 and 4 bytes, big-endian (HEVC annex D): a 1000-nit P3 screen, and how bright the brightest pixel may be.
+// How bright a whole frame gets isn't known before the film is drawn, and 0 says so.
+static NSData *mastering(void) {
+    uint16_t xy[8] = {13250, 34500, 7500, 3000, 34000, 16000, 15635, 16450}; // green, blue, red, white; in 1/50000
+    uint32_t nits[2] = {1000 * 10000, 1};                                    // most and least, in 1/10000
+    for (int k = 0; k < 8; k++) xy[k] = CFSwapInt16HostToBig(xy[k]);
+    for (int k = 0; k < 2; k++) nits[k] = CFSwapInt32HostToBig(nits[k]);
+    NSMutableData *d = [NSMutableData dataWithBytes:xy length:sizeof xy];
+    [d appendBytes:nits length:sizeof nits];
+    return d;
+}
+static NSData *brightest(void) {
+    uint16_t v[2] = {CFSwapInt16HostToBig(1000), 0};
+    return [NSData dataWithBytes:v length:sizeof v];
+}
+
 - (bool)wake {
     if (_encoder) return true;
-    CMVideoCodecType kind = _codec == 1 ? kCMVideoCodecType_HEVC : _codec == 2 ? kCMVideoCodecType_AppleProRes4444 : kCMVideoCodecType_H264;
+    const CMVideoCodecType kinds[] = {kCMVideoCodecType_H264, kCMVideoCodecType_HEVC, kCMVideoCodecType_AppleProRes4444, kCMVideoCodecType_AppleProRes422HQ};
+    const OSType pixels[] = {kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, kCVPixelFormatType_4444AYpCbCr16, kCVPixelFormatType_422YpCbCr16BiPlanarVideoRange};
+    bool prores = _codec >= PRORES_4444;
     VTCompressionSessionRef made = NULL;
-    OSStatus e = VTCompressionSessionCreate(NULL, (int32_t)_w, (int32_t)_h, kind, NULL, (__bridge CFDictionaryRef)@{
-        (id)kCVPixelBufferPixelFormatTypeKey : @(_bgra ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+    OSStatus e = VTCompressionSessionCreate(NULL, (int32_t)_w, (int32_t)_h, kinds[_codec], NULL, (__bridge CFDictionaryRef)@{
+        (id)kCVPixelBufferPixelFormatTypeKey : @(pixels[_codec]),
         (id)kCVPixelBufferWidthKey : @(_w), (id)kCVPixelBufferHeightKey : @(_h),
         (id)kCVPixelBufferMetalCompatibilityKey : @YES, (id)kCVPixelBufferIOSurfacePropertiesKey : @{},
     }, NULL, NULL, NULL, &made);
@@ -155,11 +172,11 @@ static bool begins(CMSampleBufferRef b) {
     NSMutableDictionary *how = [@{
         (id)kVTCompressionPropertyKey_RealTime : @NO,
         (id)kVTCompressionPropertyKey_ExpectedFrameRate : @(1 / CMTimeGetSeconds(_step)),
-        (id)kVTCompressionPropertyKey_ColorPrimaries : (id)kCVImageBufferColorPrimaries_ITU_R_709_2,
-        (id)kVTCompressionPropertyKey_TransferFunction : (id)kCVImageBufferTransferFunction_ITU_R_709_2,
-        (id)kVTCompressionPropertyKey_YCbCrMatrix : (id)kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+        (id)kVTCompressionPropertyKey_ColorPrimaries : (id)(_curve ? kCVImageBufferColorPrimaries_ITU_R_2020 : kCVImageBufferColorPrimaries_ITU_R_709_2),
+        (id)kVTCompressionPropertyKey_TransferFunction : (id)(_curve == HLG ? kCVImageBufferTransferFunction_ITU_R_2100_HLG : _curve == PQ ? kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ : kCVImageBufferTransferFunction_ITU_R_709_2),
+        (id)kVTCompressionPropertyKey_YCbCrMatrix : (id)(_curve ? kCVImageBufferYCbCrMatrix_ITU_R_2020 : kCVImageBufferYCbCrMatrix_ITU_R_709_2),
     } mutableCopy];
-    if (!_bgra) [how addEntriesFromDictionary:@{
+    if (!prores) [how addEntriesFromDictionary:@{
         (id)kVTCompressionPropertyKey_Quality : @(_quality),
         // A later render can only take over from a key frame on, so what follows a change is drawn again up
         // to the next one. Twice a second costs 1 to 6% in size.
@@ -168,15 +185,24 @@ static bool begins(CMSampleBufferRef b) {
         // quality it takes no more room.
         (id)kVTCompressionPropertyKey_AllowFrameReordering : @NO,
     }];
-    if (_codec == 0) {
+    if (_codec == H264) {
         how[(id)kVTCompressionPropertyKey_ProfileLevel] = (id)kVTProfileLevel_H264_High_AutoLevel;
         how[(id)kVTCompressionPropertyKey_H264EntropyMode] = (id)kVTH264EntropyMode_CABAC;
     }
-    if (_codec == 1) how[(id)kVTCompressionPropertyKey_AllowOpenGOP] = @NO;
+    if (_codec == HEVC) {
+        how[(id)kVTCompressionPropertyKey_AllowOpenGOP] = @NO;
+        how[(id)kVTCompressionPropertyKey_ProfileLevel] = (id)kVTProfileLevel_HEVC_Main10_AutoLevel;
+        // Or the encoder adds Dolby Vision data of its own to HLG, and screens that know it change the picture.
+        if (_curve == HLG) how[(id)kVTCompressionPropertyKey_HDRMetadataInsertionMode] = (id)kVTHDRMetadataInsertionMode_None;
+    }
+    if (_curve == PQ) {
+        how[(id)kVTCompressionPropertyKey_MasteringDisplayColorVolume] = mastering();
+        how[(id)kVTCompressionPropertyKey_ContentLightLevelInfo] = brightest();
+    }
     for (NSString *key in how) {
         e = VTSessionSetProperty(made, (__bridge CFStringRef)key, (__bridge CFTypeRef)how[key]);
         // A setting an encoder doesn't know is one it doesn't need, but it has to do as asked about these.
-        if (e && !_bgra) { [self fail:[NSString stringWithFormat:@"the encoder won't take %@ (%d)", key, (int)e]]; CFRelease(made); return false; }
+        if (e && !prores) { [self fail:[NSString stringWithFormat:@"the encoder won't take %@ (%d)", key, (int)e]]; CFRelease(made); return false; }
     }
     _encoder = made; // only now: frames may be on their way to the file on another thread
     return true;
