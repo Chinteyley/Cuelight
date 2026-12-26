@@ -8,7 +8,7 @@
 
 // The first ids belong to layers and surfaces drawn inside a frame; pictures follow.
 enum { SLOTS = 128 };
-enum { CMD_DRAW = 1, CMD_LAYER_BEGIN, CMD_LAYER_END, CMD_BACKDROP, CMD_SURFACE_BEGIN, CMD_SURFACE_END, CMD_SHADER, CMD_MESH, CMD_SWARM };
+enum { CMD_DRAW = 1, CMD_LAYER_BEGIN, CMD_LAYER_END, CMD_BACKDROP, CMD_SURFACE_BEGIN, CMD_SURFACE_END, CMD_SHADER, CMD_MESH, CMD_SWARM, CMD_LOOK };
 
 typedef struct { simd_float2 a, b; } Seg;
 
@@ -38,6 +38,7 @@ typedef struct { simd_float2 a, b; } Seg;
 - (void)picture:(uint32_t)texture is:(Print)print;
 - (Print)picturePrint:(uint32_t)texture;
 - (Print)programPrint:(uint32_t)program;
+- (Print)lutPrint:(uint32_t)lut;
 - (void)fail:(NSString *)message;
 - (void)kernel:(NSString *)name on:(id<MTLComputeCommandEncoder>)enc grid:(MTLSize)grid;
 // Goes up with every frame described. A picture handed out in this one may still be waiting to be drawn.

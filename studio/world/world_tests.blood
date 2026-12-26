@@ -217,6 +217,46 @@ priv fn blurred(samples: u32, channel: u64 = 0, denoise: f64 = 0.0, scene: f64 -
     sums
 }
 
+/// A lamp in the dark or, without one, an evenly lit wall: how bright each column is, seen through a lens.
+/// With `display`, one with a black line down the middle of its white fills the frame.
+priv fn seen_through(optics: Optics, lamp: bool, display: bool = false) -> Vec<f64> needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
+    let path = "/tmp/studio-world-test-${std.sys.Clock.now()}.png"
+    draw.Format { w: 64, h: 64, fps: 30, frames: 1 }.still(0, path, { t, c =>
+        let p = shot("lens", t, c.w, c.h, samples: 32, optics: optics) { _ =>
+            let s = Scene.new(Camera { at: (0.0, 0.0, 0.5), to: (0.0, 0.0, 0.0), lens: 50.0 }, Sky { level: if lamp { 0.0 } else { 0.6 } })
+            s.add(block(2.0, 2.0, 0.02, 0.0), plastic(draw.hex(if lamp { 0x000000 } else { 0xBBBBBB })), at(0.0, 0.0, -0.3))
+            if lamp { s.add(ball(0.02), light(40.0, draw.WHITE)) }
+            if display {
+                let page = screen("page", 64.0, 64.0) { mut c => c.fill(draw.ink(draw.WHITE)); c.rect(draw.rect(28.0, 0.0, 8.0, 64.0), draw.ink(draw.BLACK)) }
+                s.add(poster(0.6, 0.6), Material { screen: .Some(page), ..black_glass() }, HERE)
+            }
+            s
+        }
+        c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
+    })?
+    let got = image.decode(std.sys.Fs.read(path)?.view_of(), image.Caps {})?
+    std.sys.Fs.remove(path)?
+    [got.pixels[(64 * 32 + x) * 4].to_f64() for x in 0u64..64]
+}
+
+test "a lens spreads the light of a lamp, and leaves what is not bright as it was" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let (bare, clean, vintage) = (seen_through(.None, true)?, seen_through(.Clean, true)?, seen_through(.Vintage, true)?)
+        // Beside the lamp, more with a stronger lens; less far away than close by.
+        assert clean[42] > bare[42] + 4.0 && vintage[42] > clean[42] && clean[42] > clean[60] + 4.0
+        let (wall, through) = (seen_through(.None, false)?, seen_through(.Clean, false)?)
+        for x in 24u64..40 { assert std.f64.abs(wall[x] - through[x]) < 4.0 }
+    }
+}
+
+test "black type on a display in the shot stays black through a lens" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let (bare, clean) = (seen_through(.None, false, true)?, seen_through(.Clean, false, true)?)
+        assert bare[32] < 30.0 && bare[4] > 240.0
+        assert clean[32] < bare[32] + 20.0 && clean[4] > bare[4] - 4.0
+    }
+}
+
 priv fn mean(xs: Vec<f64>) -> f64 {
     let sum = 0.0
     for x in xs { sum += x }
@@ -473,6 +513,21 @@ test "fog lies over a shadow floor as thick as it does beside it" {
     }
 }
 
+test "a camera that rises out of the fog while the shutter is open sees less of it" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let seen = blurred(64) { k =>
+            let y = 0.4 * k
+            let s = Scene.new(Camera { at: (0.0, y, 1.0), to: (0.0, y, 0.0) }, Sky { level: 0.0 })
+            s.behind = .Flat { color: draw.WHITE }
+            s.fog = .Some(Fog { density: 10.0, reach: 1.0, thins: 100.0, top: 0.25 })
+            s
+        }?
+        // Clear for the last third of the time. Halfway it is still in the thick of it, where all is black.
+        let mid = seen[seen.len() / 2]
+        assert mid > 40.0 && mid < 130.0
+    }
+}
+
 /// A white card in the dark that fills the picture.
 priv fn dark_card() -> Scene {
     let s = Scene.new(Camera { at: (0.0, 0.0, 1.0), to: (0.0, 0.0, 0.0), lens: 36.0 }, Sky { level: 0.0 })
@@ -607,9 +662,9 @@ test "a shader edited between two renders is read again" {
 }
 
 /// Four frames of a card with its own shader and a ball with a picture on it, rendered after `former`.
-priv fn over(dir: str, out: str, size: f64, former: Option<draw.Former>) -> draw.Stats needs { draw.Host, draw.Stage, World } fails { draw.Error } {
+priv fn over(dir: str, out: str, size: f64, former: Option<draw.Former>, optics: Optics = .None) -> draw.Stats needs { draw.Host, draw.Stage, World } fails { draw.Error } {
     draw.Format { w: 64, h: 64, fps: 30, frames: 4 }.record("$dir/$out", { t, mut c =>
-        let p = shot("reuse", t, c.w, c.h, samples: 16) { _ =>
+        let p = shot("reuse", t, c.w, c.h, samples: 16, optics: optics) { _ =>
             let s = shaded_card("$dir/own.metal")
             s.add(ball(size), Material { picture: .Some(draw.Stage.image("$dir/p.png")) }, at(0.02 * t.frame.to_f64(), 0.0, 0.1))
             s
@@ -620,7 +675,7 @@ priv fn over(dir: str, out: str, size: f64, former: Option<draw.Former>) -> draw
 
 priv fn dimmed(by: str) -> str { "void surface(thread Look &s, Spot p) { s.color *= $by; }\n" }
 
-test "a shot is taken from the last render until its picture, its shader or a shape in it changes" {
+test "a shot is taken from the last render until its picture, its shader, its lens or a shape in it changes" {
     provide { std.sys.Host, draw.Live, Live } {
         let dir = "/tmp/studio-world-test-reuse"
         std.sys.Fs.make_dir_all(dir)?
@@ -632,11 +687,18 @@ test "a shot is taken from the last render until its picture, its shader or a sh
         let old = draw.Former { path: "$dir/a.mp4", sum: draw.sum_of("$dir/a.mp4"), prints: first.prints.clone() }
         assert over(dir, "b.mp4", 0.02, .Some(old.clone()))?.reused == 4
         assert over(dir, "b.mp4", 0.03, .Some(old.clone()))?.reused == 0
+        assert over(dir, "b.mp4", 0.02, .Some(old.clone()), .Clean)?.reused == 0
         std.sys.write_text("$dir/own.metal", dimmed("0.6"))?
         assert over(dir, "b.mp4", 0.02, .Some(old.clone()))?.reused == 0
         std.sys.write_text("$dir/own.metal", dimmed("0.5"))?
         flat.still(0, "$dir/p.png", { _, mut c => c.fill(draw.ink(draw.hex(0xFE0000))) })?
         assert over(dir, "b.mp4", 0.02, .Some(old))?.reused == 0
+        // What a shader takes from another file can change without it, so such a shot is always drawn again
+        // (in a comment here: Metal's compiler may not open a file that only this user can read)
+        std.sys.write_text("$dir/own.metal", "// #include \"dim.h\"\n${dimmed("0.5")}")?
+        let leaning = over(dir, "a.mp4", 0.02, .None)?
+        let leans = draw.Former { path: "$dir/a.mp4", sum: draw.sum_of("$dir/a.mp4"), prints: leaning.prints.clone() }
+        assert over(dir, "b.mp4", 0.02, .Some(leans))?.reused == 0
         for x in ["a.mp4", "b.mp4", "own.metal", "p.png"] { std.sys.Fs.remove("$dir/$x")? }
     }
 }

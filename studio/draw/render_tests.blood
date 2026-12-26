@@ -46,7 +46,7 @@ test "a moving clip counts as motion" {
     assert near(motion_between(wiped(50.0), wiped(60.0)) ?? 0.0, 20.0)
     assert near(motion_between(wiped(50.0), wiped(50.0, 8.0)) ?? 0.0, 16.0)
     provide { std.sys.Host, Live } {
-        let _ = Host.open(100, 100, 1.0)
+        let _ = Host.open(100, 100, 1.0, 0)
         defer Host.close()
         let (a, b) = (Canvas.new(100.0, 100.0), Canvas.new(100.0, 100.0))
         a.clip_path(Path.svg("M0 0 L100 0 L100 100 Z"))
@@ -124,7 +124,7 @@ test "a path is cut and measured by its true length" {
 
 test "a letter's outline is the letter, holes and all, and an emoji has none" {
     provide { std.sys.Host, Live } {
-        let _ = Host.open(64, 64, 1.0)
+        let _ = Host.open(64, 64, 1.0, 0)
         defer Host.close()
         let face = font("system", 100.0, weight: 700.0)
         let o = text_path("O", 0.0, 0.0, face)
@@ -140,7 +140,7 @@ test "a letter's outline is the letter, holes and all, and an emoji has none" {
 
 test "a line's direction decides which side a mark falls on, and pieces that join stay together" {
     provide { std.sys.Host, Live } {
-        let _ = Host.open(64, 64, 1.0)
+        let _ = Host.open(64, 64, 1.0, 0)
         defer Host.close()
         let plain = Stage.layout("API!", font("system", 50.0), 0.0, .Left)
         let turned = Stage.layout("API!", font("system", 50.0, direction: .RightToLeft), 0.0, .Left)
@@ -163,7 +163,7 @@ test "a line's direction decides which side a mark falls on, and pieces that joi
 
 test "outlines that change on every frame don't pile up, and one that is in use stays" {
     provide { std.sys.Host, Live } {
-        let _ = Host.open(64, 64, 1.0)
+        let _ = Host.open(64, 64, 1.0, 0)
         defer Host.close()
         let c = Canvas.new(64.0, 64.0)
         let most: u32 = 0
@@ -201,4 +201,99 @@ test "what moves inside a shader or a bent picture counts as motion" {
 test "a place on a path is right even where the curve starts from rest" {
     let road = Path.svg("M0 0 C0 0 0 0 3000 0").route()
     for d in [0.05f64, 1.0, 40.0, 2900.0] { assert std.f64.abs(road.at(d).x - d) < 0.01 }
+}
+
+/// The colours of a small still, 4 numbers to a pixel.
+priv fn pixels(name: str, scene: (cues.Time, mut Canvas) -> (), frame: i64 = 0, scale: f64 = 1.0) -> Vec<u8> needs { std.sys.Fs, Host } fails { Error, std.sys.IoError, image.Error } {
+    let path = "/tmp/studio-draw-test-$name.png"
+    Format { w: 32, h: 32, fps: 30, frames: 9 }.still(frame, path, scene, Options { scale })?
+    let got = image.decode(std.sys.Fs.read(path)?.view_of(), image.Caps {})?
+    std.sys.Fs.remove(path)?
+    [x for x in got.pixels]
+}
+
+/// Where `word` starts in a file.
+priv fn seek(bytes: [u8], word: str) -> Option<u64> {
+    let want = std.bytes.of_str(word)
+    for i in 0..(bytes.len() - want.len()) {
+        let k: u64 = 0
+        while k < want.len() && bytes[i + k] == want[k] { k += 1 }
+        if k == want.len() { return .Some(i) }
+    }
+    .None
+}
+
+test "an HDR master has ten bits and says how to read its colours, and H.264 is refused" {
+    provide { std.sys.Host, Live } {
+        let path = "/tmp/studio-draw-test-master.mp4"
+        let f = Format { w: 256, h: 256, fps: 30, frames: 2 }
+        f.record(path, { _, mut c => c.fill(ink(WHITE)) }, Options { codec: .Hevc, hdr: .Hlg })?
+        let file = std.sys.Fs.read(path)?
+        std.sys.Fs.remove(path)?
+        // The profile follows the version: 2 is Main10. Then BT.2020 colours (9), the HLG curve (18), BT.2020's matrix (9).
+        assert seek(file.view_of(), "hvcC") is .Some(at) && file[at + 5] % 32 == 2
+        assert seek(file.view_of(), "nclx") is .Some(at) && file[at + 5] == 9 && file[at + 7] == 18 && file[at + 9] == 9
+        let said = ""
+        try { let _ = f.record(path, { _, mut c => c.fill(ink(WHITE)) }, Options { hdr: .Pq })? } catch { Error { message } => { said = message } }
+        assert said.contains("H.264")
+    }
+}
+
+test "a look keeps black, white and strong colours, and one that asks for nothing adds nothing" {
+    let (a, b) = (Canvas.new(32.0, 32.0), Canvas.new(32.0, 32.0))
+    a.fill(ink(WHITE))
+    b.look(cues.Time.at(0), Look { darks: Color { r: 0.1, g: 0.2, b: 0.3, a: 0.0 } }) { mut c => c.fill(ink(WHITE)) }
+    assert a.cmds == b.cmds
+    provide { std.sys.Host, Live } {
+        for k in [PRINT, GOLDEN, OVERCAST] {
+            for paint in [WHITE, BLACK, hex(0xE5482D)] {
+                let was = pixels("plain", { _, mut c => c.fill(ink(paint)) })?
+                let got = pixels("graded", { t, mut c => c.look(t, k) { mut c => c.fill(ink(paint)) } })?
+                for i in 0u64..3 { assert std.f64.abs(got[i].to_f64() - was[i].to_f64()) <= 14.0 }
+                if paint == WHITE || paint == BLACK { for i in 0u64..3 { assert std.f64.abs(got[i].to_f64() - was[i].to_f64()) <= 1.0 } }
+            }
+        }
+    }
+}
+
+priv fn grainy(paint: Color, frame: i64) -> Vec<u8> needs { std.sys.Fs, Host } fails { Error, std.sys.IoError, image.Error } {
+    pixels("grain", { t, mut c => c.look(t, Look { grain: 0.03 }) { mut c => c.fill(ink(paint)) } }, frame)?
+}
+
+test "grain is new on every frame and all but gone in white" {
+    provide { std.sys.Host, Live } {
+        let (a, b, again) = (grainy(hex(0x808080), 1)?, grainy(hex(0x808080), 2)?, grainy(hex(0x808080), 1)?)
+        assert a != b && a == again
+        for x in grainy(WHITE, 1)? { assert x > 249 }
+    }
+}
+
+priv fn through(cube: str) -> Vec<u8> needs { std.sys.Fs, Host, Stage } fails { Error, std.sys.IoError, image.Error } {
+    pixels("lut") { t, mut c => c.look(t, Look { lut: .Some(Stage.lut(cube)) }) { mut c => c.fill(ink(hex(0xFF8000))) } }?
+}
+
+test "a .cube file changes colours the way it says, and a broken one is named with its line" {
+    provide { std.sys.Host, Live } {
+        let path = "/tmp/studio-draw-test.cube"
+        // Red and blue change places. Red runs fastest in the file.
+        std.sys.Fs.write(path, std.bytes.of_str("TITLE \"swap\"\nLUT_3D_SIZE 2\n0 0 0\n0 0 1\n0 1 0\n0 1 1\n1 0 0\n1 0 1\n1 1 0\n1 1 1\n"))?
+        let got = through(path)?
+        assert got[0] < 3 && std.f64.abs(got[1].to_f64() - 128.0) < 3.0 && got[2] > 252
+        std.sys.Fs.write(path, std.bytes.of_str("LUT_3D_SIZE 2\n0 0 0\nblue\n"))?
+        let said = ""
+        try { let _ = through(path)? } catch { Error { message } => { said = message }, _ => ? }
+        std.sys.Fs.remove(path)?
+        assert said.contains(path) && said.contains("needs 8")
+    }
+}
+
+test "a separate sheet is as sharp as the film around it" {
+    provide { std.sys.Host, Live } {
+        // A line half a unit wide falls on one whole pixel of a film drawn at twice its size.
+        let got = pixels("sharp", { _, mut c =>
+            let sheet = c.surface(32.0, 32.0) { mut c => c.rect(rect(10.0, 0.0, 0.5, 32.0), ink(WHITE)) }
+            c.image(sheet, rect(0.0, 0.0, 32.0, 32.0))
+        }, 0, 2.0)?
+        assert got[(64 * 30 + 20) * 4] > 250 && got[(64 * 30 + 21) * 4] < 5
+    }
 }

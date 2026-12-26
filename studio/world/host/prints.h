@@ -14,6 +14,7 @@ static const char engine[] = {
 #embed "change.metal" prefix(, )
 #embed "denoise.metal" prefix(, )
 #embed "film.metal" prefix(, )
+#embed "lens.metal" prefix(, )
 #embed "look.metal" prefix(, )
 #embed "more.metal" prefix(, )
 #embed "oidn.h" prefix(, )
@@ -68,7 +69,7 @@ static Print shot_print(NSData *drawn, size_t ni, size_t nb, size_t ns, size_t n
         uint32_t recipe = it.matter.maps.y, own = it.matter.live.x;
         hash_print(&h, !recipe ? (Print){0, 1} : recipe < recipes.count ? recipes[recipe]->print : (Print){0, 0});
         NSString *source = own && own <= films.count ? films[own - 1]->source : nil;
-        hash_print(&h, !own ? (Print){0, 1} : source ? print_of(source.UTF8String, strlen(source.UTF8String)) : (Print){0, 0});
+        hash_print(&h, !own ? (Print){0, 1} : source ? shader_print(source, films[own - 1]->path) : (Print){0, 0});
     }
     for (size_t i = 0; i < ns; i++) {
         Mesh3 *m = meshes[@(TAKE(shapes[i]))];

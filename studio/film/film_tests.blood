@@ -40,6 +40,11 @@ test "notes on a render that are cut short or of another kind count as none" {
     for torn in ["", whole.replace("end\n", "end"), whole.replace("33\nend\n", "3"), whole.replace("prints 1", "prints 0")] { assert read_notes("out.mp4", torn) is .None }
 }
 
+test "only what a killed render of the same video left is swept away" {
+    for file in ["out.mp4.part-41-7", "out.mp4.part-41-7.sb-0a1b-xYz"] { assert left_over(file, "out.mp4") }
+    for file in ["out.mp4", "out.mp4.part", "out.mp4.part.sb-backup", "out.mp4.part-old", "out.mp4.part-1-old", "my-out.mp4.part-41-7"] { assert !left_over(file, "out.mp4") }
+}
+
 test "a frame is named by the event before it" {
     let m = marks()?
     std.r#test.assert_eq("on", m.name(120), "2.00s  win-big.1")

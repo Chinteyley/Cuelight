@@ -38,8 +38,16 @@ priv fn probe_of(path: str) -> studio.qa.Probe needs { std.sys.Process } fails {
     match try studio.qa.Probe.parse(said) { .Ok(p) => p, .Err(e) => fail Problem { message: "ffprobe: $e" } }
 }
 
+/// The mix coded the way the render will carry it, so the checks hear what ships.
+priv fn as_shipped(path: str, coded: str, rate: u64) -> Vec<f32> needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let _ = output("ffmpeg", ["-y", "-v", "error", "-i", path.clone(), "-c:a", "aac", "-b:a", "256k", coded.clone()])?
+    let mix = mono(sound(coded, rate, 2)?)
+    let _ = std.sys.Fs.remove(coded) ?? ()
+    mix
+}
+
 /// `qa audio <film-dir>`: the sync checks on the mastered mix alone, before a render.
-priv fn run_audio(args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Problem } {
+priv fn run_audio(args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
     let usage = "usage: qa audio <film-dir> [--mix FILE] [--cues FILE] [--stems DIR] [--out DIR]"
     let a = split_args(args, ["--mix", "--cues", "--stems", "--out"], [], usage)?
     if a.rest.len() != 1 { fail Problem { message: usage.clone() } }
@@ -50,11 +58,13 @@ priv fn run_audio(args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Process, s
     let stems = a.text("--stems", std.path.join(dir, ".build/stems"))
     let build = a.text("--out", std.path.join(dir, ".build"))
     match try std.sys.Fs.make_dir_all(build) { .Ok(_) => {}, .Err(e) => fail Problem { message: "could not make $build: $e" } }
-    // Coded the way the render will carry it, so the checks hear what ships.
-    let coded = std.path.join(build, "audio-check.m4a")
-    let _ = output("ffmpeg", ["-y", "-v", "error", "-i", path.clone(), "-c:a", "aac", "-b:a", "256k", coded.clone()])?
-    let tracks = studio.qa.Tracks { mix: mono(sound(coded, film.rate, 2)?), foley: stem(stems, "foley", film.rate)?, voice: stem(stems, "voice", film.rate)?, score: score_of(stems, film.rate)? }
-    let _ = std.sys.Fs.remove(coded) ?? ()
+    let (mix, foley, voice, score) = all {
+        as_shipped(path, std.path.join(build, "audio-check.m4a"), film.rate)?,
+        stem(stems, "foley", film.rate)?,
+        stem(stems, "voice", film.rate)?,
+        score_of(stems, film.rate)?,
+    }
+    let tracks = studio.qa.Tracks { mix, foley, voice, score }
     let n = film.frames
     let still = studio.qa.Motion { level: Vec.filled<f64>(n, 0.0), mean: Vec.filled<f64>(n, 0.0), boxes: [Vec.filled<f64>(n, 0.0) for _e in film.events] }
     let sync = studio.qa.Sync.check(film, still, tracks, n, true)

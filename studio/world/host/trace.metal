@@ -10,7 +10,7 @@ typedef Tracer::result_type Hit;
 
 constant uint WITH [[function_constant(0)]];
 constant bool GLOWS = WITH & WITH_GLOW, AIMS = WITH & WITH_AIM, SHADES = WITH & WITH_SHADER;
-constant bool FOG = WITH & WITH_FOG, AROUND = WITH & WITH_AROUND, DEEP = WITH & WITH_DEEP, RAINBOW = WITH & WITH_RAINBOW, SPOTS = WITH & WITH_SPOT;
+constant bool FOG = WITH & WITH_FOG, AROUND = WITH & WITH_AROUND, DEEP = WITH & WITH_DEEP, RAINBOW = WITH & WITH_RAINBOW, SPOTS = WITH & WITH_SPOT, HDR = WITH & WITH_HDR, OVAL = WITH & WITH_OVAL;
 
 struct MeshRef { const device Vertex *v; const device packed_uint3 *tri; const device Slot *slots; };
 struct Pic { texture2d<float> t; };
@@ -634,7 +634,9 @@ static Surf surface(constant World &w, thread const Hit &h, float3 o, float3 d, 
         texture2d<float> t = w.pics[m.more.x].t;
         float lod = depth ? 4 : log2(max(foot * grow * t.get_width(), 1e-6)) - 0.5;
         float4 c4 = near_ ? t.sample(pics_smp, uv + shift, gradient2d(gx, gy)) : t.sample(pics_smp, uv, level(max(lod, 0.0)));
-        s.glow += view_inverse(srgb_decode(c4.rgb)) * m.glow.w;
+        // On an HDR screen its white must not glare, however bright the camera's exposure makes the rest.
+        if (HDR && !depth) s.glow += view_hdr_inverse(srgb_decode(c4.rgb)) / max(w.f.size.w, 1.0) * m.glow.w;
+        else s.glow += view_inverse(srgb_decode(c4.rgb)) * m.glow.w;
     }
     // Nothing real is evenly polished: handling and wear shift the roughness by a few per cent.
     float wear = m.misc.w;
@@ -859,6 +861,7 @@ template <bool LOOK> static bool path(constant World &w, uint2 px, uint n, threa
     bool halve = f.pace.y > 1, follow = !halve || mine % 2 == 0;
     Rand bend = {morton * max(f.pace.y / 2, 1u) + (halve ? mine / 2 : mine), f.seed.x, follow ? 60u : 61u};
     float2 lens = disk(u1) * eye.lens;
+    if (OVAL) lens.x *= 1 - f.veil.w; // an anamorphic lens's opening is an oval
     float3 o = eye.at + lens.x * normalize(eye.right) + lens.y * normalize(eye.up);
     float3 d = normalize(eye.at + dir * eye.focus - o);
 

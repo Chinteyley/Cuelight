@@ -159,25 +159,24 @@ priv fn facts(o: Options, film: studio.qa.Film) -> Facts needs { std.sys.Fs, std
 }
 
 /// The score alone: drums, bass and music summed, when all three were rendered.
-priv fn score_of(stems: str, rate: u64) -> Option<Vec<f32>> needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+priv fn score_of(stems: str, rate: u64) -> Option<Vec<f32>> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let (drums, bass, music) = all { stem(stems, "drums", rate)?, stem(stems, "bass", rate)?, stem(stems, "music", rate)? }
     let sum: Vec<f32> = []
-    for name in ["drums", "bass", "music"] {
-        let path = std.path.join(stems, "$name.wav")
-        if !exists(path) { return .None }
-        studio.qa.add(mut sum, sound(path, rate, 1)?)
-    }
+    for part in [drums, bass, music] { if part is .Some(s) { studio.qa.add(mut sum, s) } else { return .None } }
     .Some(sum)
 }
 
 priv struct Heard { tracks: studio.qa.Tracks, loudness: Option<studio.qa.Loudness>, errors: str }
 
-/// The soundtrack and the stems it was mixed from.
-priv fn listen(o: Options, film: studio.qa.Film, has_sound: bool) -> Heard needs { std.sys.Fs, std.sys.Process } fails { Problem } {
-    let mix = if has_sound { soundtrack(o.mp4, film.rate)? } else { Mix { samples: [], loudness: .None, errors: "" } }
-    Heard {
-        tracks: studio.qa.Tracks { mix: mono(mix.samples), foley: stem(o.stems, "foley", film.rate)?, voice: stem(o.stems, "voice", film.rate)?, score: score_of(o.stems, film.rate)? },
-        loudness: mix.loudness, errors: mix.errors,
+/// The soundtrack and the stems it was mixed from, read side by side.
+priv fn listen(o: Options, film: studio.qa.Film, has_sound: bool) -> Heard needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let (mix, foley, voice, score) = all {
+        if has_sound { soundtrack(o.mp4, film.rate)? } else { Mix { samples: [], loudness: .None, errors: "" } },
+        stem(o.stems, "foley", film.rate)?,
+        stem(o.stems, "voice", film.rate)?,
+        score_of(o.stems, film.rate)?,
     }
+    Heard { tracks: studio.qa.Tracks { mix: mono(mix.samples), foley, voice, score }, loudness: mix.loudness, errors: mix.errors }
 }
 
 /// Two listens for a model that takes sound: the effects alone over the picture, and the mix as a
@@ -228,7 +227,7 @@ priv fn hash_open(fd: std.os.Fd) -> str needs { std.sys.Fs } fails { std.sys.IoE
 priv struct Passed { @std.Json(rename_all: "camelCase") mp4: str, sha256: str, cues_sha256: str, width: u64, height: u64, video_qa: bool, av_sync: bool, verified_at: str }
 
 /// Runs QA, prints the report and leaves the sheets. True when no gating check failed.
-priv fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { Problem } {
+priv fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.tasks.Tasks } fails { Problem } {
     let clock = std.perf.now_ns()
     let build = std.path.join(o.out, ".build")
     // Whatever passed before says nothing about this run
@@ -259,7 +258,8 @@ priv fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Std
     let p = seen.picture
     let t2 = std.perf.now_ns()
     // After the picture, so the stems and the video decoder never sit in memory together.
-    let heard = listen(o, film, f.probe.audio.is_some())?
+    let has_sound = f.probe.audio.is_some()
+    let (heard, _) = all { listen(o, film, has_sound)?, previews(o, build, has_sound)? }
     let t3 = std.perf.now_ns()
 
     let errors = if seen.errors != "" { seen.errors } else { heard.errors }
@@ -284,7 +284,7 @@ priv fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Std
 
     let look = studio.qa.Look.of(p.looks)
     let cache = cache_dir(o)
-    if look is .Some(l) { remember(cache, o.mp4, l) }
+    if look is .Some(l) { remember(cache, o.mp4, video_sum, l) }
     let kin = siblings(o.film, o.films, cache, look, .Some(studio.qa.pace_of(p.cuts.len(), p.seen, v.fps)))?
     if kin is .Some(k) { say(""); for l in k.lines { say(l) } }
     let t5 = std.perf.now_ns()
@@ -312,7 +312,6 @@ priv fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Std
     }
     let json = if o.json != "" { o.json.clone() } else { std.path.join(build, "qa.json") }
     save_json(json, std.json.encode_pretty(report))?
-    previews(o, build, f.probe.audio.is_some())?
     if passed {
         if digest(o.mp4)? != video_sum || digest(o.cues)? != cues_sum { fail Problem { message: "the video or its cue sheet changed while it was being checked; run it again" } }
         let status = Passed { mp4: o.mp4.clone(), sha256: video_sum, cues_sha256: cues_sum, width: f.spec.w, height: f.spec.h, video_qa: true, av_sync: true, verified_at: std.time.format_rfc3339(std.sys.Clock.wall()) }
@@ -344,18 +343,18 @@ priv fn put(mut sheets: Vec<str>, o: Options, name: str, picture: image.Image) n
     sheets.push(path)
 }
 
-pub fn main() -> u8 { provide { std.sys.Host } { run_qa(std.os.args()) } }
+pub fn main() -> u8 { provide { std.sys.Host, std.tasks.PoolTasks } { run_qa(std.os.args()) } }
 
 /// Runs `qa` with `args` (the film first, or a subcommand). The exit code: 0 passed, 1 a gating
 /// check failed, 2 QA could not run.
-pub fn run_qa(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
+pub fn run_qa(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.tasks.Tasks } {
     match try command_line(args) {
         .Ok(passed) => if passed { 0 } else { 1 },
         .Err(e) => { std.sys.Stdio.eprintln("qa: $e"); 2 }
     }
 }
 
-priv fn command_line(args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { Problem } {
+priv fn command_line(args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.tasks.Tasks } fails { Problem } {
     if args.len() == 0 { fail Problem { message: USAGE.clone() } }
     let rest = args.slice(1, args.len())
     match args[0] {

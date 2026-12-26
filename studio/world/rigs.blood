@@ -1,0 +1,196 @@
+/// Ready-made lighting. Ask for a rig by name and give it the subject: it is hung, sized and aimed to
+/// suit, for a ring or a car. One light always leads, the surroundings are dark, and nothing is lit
+/// from the camera, which is what makes a render look cheap.
+///
+/// ```blood
+/// let vase = subject(0.09, 0.24, 0.09)
+/// s.rig(.Product, vase)
+/// s.rig(.Reveal, vase, finish: .Dark, side: 1.0)
+/// ```
+///
+/// Rig one subject once. The leading light comes from the side, so it is up to twice as bright as a
+/// light from the front would be, and even something white facing it keeps its detail. For something
+/// very dark or very pale see [[Scene.expose]]; [[zones]] shows where detail is lost.
+namespace world
+
+@derive(Copy, Eq)
+pub enum Rig {
+    /// One big soft light high to the side and a thin one behind. The far side falls into shade: the
+    /// dark room is the negative fill. For almost any product.
+    Product
+    /// Two lights behind, drawing only the edges out of the dark. For a first look, before the shape is
+    /// known; cross-fade its `level` with another rig's to reveal.
+    Reveal
+    /// A tall window to the side on a bright day: cool light from the sky, and a patch of sun with the
+    /// shadows of its bars. The room gives back a little warmth.
+    Daylight
+    /// One wide soft light overhead and a little behind, for things on a table seen from above.
+    Table
+    /// Sun just above the horizon, from the side and behind, with long shadows and a blue sky to fill them.
+    Evening
+    /// A room at night. The light is a screen's: put a [[Laptop]] or [[Phone]] in it. Moonlight finds
+    /// the edges, and a lamp is on in the next room.
+    Night
+}
+
+/// What most of the subject is made of, because each kind is lit differently.
+@derive(Copy, Eq)
+pub enum Finish {
+    Matte
+    /// White and pastel: less light around it, or its shape washes out.
+    Pale
+    /// Black shows only what it reflects: larger lights, and stronger edges.
+    Dark
+    /// The same, more so: broad lights with soft ends, and darkness between them.
+    Metal
+    /// Seen by what is behind it: the light goes on the wall there, and the edges stay dark. Say the
+    /// camera's `turn`, so it is behind it for the camera too.
+    Glass
+}
+
+@derive(Copy)
+pub struct Rigging {
+    pub finish: Finish = .Matte
+    /// Which side the leading light comes from: -1 left, 1 right.
+    pub side: f64 = -1.0
+    /// The side the camera is on, in degrees as [[Angle]] counts them. The rig is hung for this view and
+    /// stays put when the camera moves.
+    pub turn: f64 = 0.0
+    /// 0 is off. Fade it to switch a rig on; 1 is right.
+    pub level: f64 = 1.0
+}
+
+/// A light's colour by its temperature. The camera takes 5600 K as white; 2700 is a lamp at home, 3200 a
+/// low sun, 6500 to 10000 the sky.
+pub fn kelvin(k: f64) -> draw.Color {
+    let c = black_body(k)
+    let white = black_body(5600.0)
+    let q = (c.0 / white.0, c.1 / white.1, c.2 / white.2)
+    let top = std.f64.max(q.0, std.f64.max(q.1, q.2))
+    draw.Color { r: to_srgb(q.0 / top), g: to_srgb(q.1 / top), b: to_srgb(q.2 / top), a: 1.0 }
+}
+
+/// The Planckian locus after Kim et al. (2002), in linear sRGB.
+priv fn black_body(kelvins: f64) -> (f64, f64, f64) {
+    let t = 1000.0 / std.f64.clamp(kelvins, 1700.0, 25000.0)
+    let x = if t > 0.25 { ((-0.2661239 * t - 0.2343589) * t + 0.8776956) * t + 0.179910 } else { ((-3.0258469 * t + 2.1070379) * t + 0.2226347) * t + 0.240390 }
+    let y = if t > 0.4504504 { ((-1.1063814 * x - 1.34811020) * x + 2.18555832) * x - 0.20219683 }
+        else if t > 0.25 { ((-0.9549476 * x - 1.37418593) * x + 2.09137015) * x - 0.16748867 }
+        else { ((3.0817580 * x - 5.87338670) * x + 3.75112997) * x - 0.37001483 }
+    let (u, v) = (x / y, (1.0 - x - y) / y)
+    (std.f64.max(3.2404542 * u - 1.5371385 - 0.4985314 * v, 0.001), std.f64.max(-0.9692660 * u + 1.8760108 + 0.0415560 * v, 0.001), std.f64.max(0.0556434 * u - 0.2040259 + 1.0572252 * v, 0.001))
+}
+
+/// How a finish bends a rig: the leading light's size and level, the edge light's, and the fill.
+@derive(Copy)
+priv struct Bend { wide: f64, lead: f64, edge: f64, fill: f64 }
+priv fn Finish.bend(f: Finish) -> Bend {
+    match f {
+        .Matte => Bend { wide: 1.0, lead: 1.0, edge: 1.0, fill: 1.0 }
+        .Pale => Bend { wide: 0.9, lead: 0.85, edge: 0.45, fill: 0.55 }
+        .Dark => Bend { wide: 1.3, lead: 1.3, edge: 1.7, fill: 1.4 }
+        .Metal => Bend { wide: 1.6, lead: 0.9, edge: 1.2, fill: 0.7 }
+        .Glass => Bend { wide: 0.8, lead: 0.35, edge: 1.4, fill: 0.7 }
+    }
+}
+
+/// Lights the subject, and sets the sky around it. Call it once, after the [[Scene.set]] if there is one.
+pub fn Scene.rig(mut s: Scene, rig: Rig, on: Subject, how: Rigging = Rigging {}) {
+    let b = how.finish.bend()
+    let r = Hang { on, k: std.f64.max(on.size(), 0.01), side: if how.side < 0.0 { -1.0 } else { 1.0 }, turn: how.turn * std.f64.PI / 180.0, level: how.level, back: s.clear_behind }
+    match rig {
+        .Product => {
+            s.surround(0.045 * b.fill * how.level, 6400.0)
+            s.soft_light(r, (1.75, 1.35, 1.0), (1.6 * b.wide, 1.8 * b.wide), 1.95 * b.lead, 5400.0)
+            s.soft_light(r, (-1.25, 1.25, -1.55), (0.55, 2.0), 0.90 * b.edge, 6200.0)
+            // A pool on the wall, on the shaded side: light edge on dark, dark edge on light
+            if !(how.finish is .Glass) { s.pool(r, -0.75, 0.36 * b.fill, 5200.0) }
+            // Metal needs something to hold on its dark side too: a low card, dim enough not to light it
+            if how.finish is .Metal { s.soft_light(r, (-2.2, 0.5, 0.9), (1.2, 2.2), 0.14, 5600.0) }
+        }
+        .Reveal => {
+            s.surround(0.006 * b.fill * how.level, 7500.0)
+            s.soft_light(r, (2.8, 1.4, -1.15), (0.75, 3.6), 2.60 * b.edge, 5400.0)
+            s.soft_light(r, (-2.7, 1.6, -1.5), (0.65, 3.6), 1.30 * b.edge, 7000.0)
+            // Just enough from above that the front isn't a hole
+            s.soft_light(r, (0.35, 2.4, 0.5), (1.4, 1.4), 0.045 * b.lead, 5600.0)
+        }
+        .Daylight => {
+            // Windows don't come in sizes: beside anything smaller than a chair they are huge
+            let room = Hang { k: std.f64.max(r.k, 0.45), ..r }
+            s.surround(0.13 * b.fill * how.level, 4700.0)
+            s.soft_light(room, (2.3, 0.95, 0.35), (1.5, 2.0), 0.62 * b.lead, 6900.0)
+            let q = r.place(0.0, 0.0, 0.0)
+            s.window_light(WindowLight { heading: how.turn + r.side * 58.0, height: 27.0, aim: (q.0, q.1, q.2), pane: 0.42 * std.f64.max(r.k / 0.45, 1.0), light: Light { level: 1.05 * b.lead * how.level, color: kelvin(4500.0) } })
+        }
+        .Table => {
+            s.surround(0.07 * b.fill * how.level, 6000.0)
+            s.soft_light(r, (0.55, 2.3, -0.75), (2.2 * b.wide, 1.8 * b.wide), 1.30 * b.lead, 5300.0)
+            s.soft_light(r, (-2.4, 0.7, -0.3), (0.5, 1.8), 0.16 * b.edge, 6500.0)
+        }
+        .Evening => {
+            s.surround(0.17 * b.fill * how.level, 10500.0)
+            // From behind it if it can; a wall there would be in the way, so then it rakes along it
+            let from = if s.clear_behind < 4.0 * r.k { 66.0 } else { 106.0 }
+            s.sun(how.turn + r.side * from, 15.0, Light { level: 2.40 * b.lead * how.level, color: kelvin(4200.0) }, 2.2)
+            // The part of the sky the sun has just left
+            s.soft_light(r, (2.4, 1.2, 0.9), (2.2, 2.2), 0.20, 4300.0)
+        }
+        .Night => {
+            s.surround(0.030 * b.fill * how.level, 9000.0)
+            s.soft_light(r, (1.7, 1.5, -1.2), (0.8, 1.6), 0.30 * b.edge, 9000.0)
+            // The lamp is low and off to the side, so it falls off across the wall
+            s.pool(r, -1.5, 0.34 * b.lead, 2500.0)
+            s.soft_light(r, (-2.2, 0.7, 0.2), (0.4, 0.8), 0.16 * b.lead, 2500.0)
+        }
+    }
+    // Glass is drawn by what is behind it, so light the wall there and leave a dark rim
+    if how.finish is .Glass && !(rig is .Night) { s.pool(r, 0.0, 1.5, 5400.0) }
+}
+
+/// Where a rig hangs. Its places are counted in subject sizes from the subject's middle: toward the
+/// leading light, up, and toward the camera.
+priv struct Hang { on: Subject, k: f64, side: f64, turn: f64, level: f64, back: f64 }
+
+/// How far behind the subject light may land: as asked for, or just short of the wall.
+priv fn Hang.behind(r: Hang, k: f64) -> f64 { std.f64.min(k, 0.88 * r.back / r.k) }
+
+priv fn Hang.place(r: Hang, x: f64, y: f64, z: f64) -> (f64, f64, f64) {
+    let m = r.on.middle()
+    let (sin, cos) = (std.f64.sin(r.turn), std.f64.cos(r.turn))
+    let (u, w) = (x * r.side * r.k, z * r.k)
+    (m.0 + u * cos + w * sin, m.1 + y * r.k, m.2 - u * sin + w * cos)
+}
+
+/// Brings a light `wide` metres across in front of the wall, which stays put however the rig is turned.
+/// With the wall close behind, it goes up instead of back.
+priv fn Hang.clear(r: Hang, p: (f64, f64, f64), wide: f64) -> (f64, f64, f64) {
+    let m = r.on.middle()
+    let (x, from) = (p.0 - m.0, p.2 - m.2)
+    let z = std.f64.max(from, -0.88 * r.back)
+    // It faces the subject, so from the side its near edge reaches further back than its middle, and the
+    // more so the nearer it comes
+    for _i in 0..8u64 {
+        let edge = 0.5 * wide * std.f64.abs(x) / std.f64.max(std.f64.hypot(x, z), 1e-9)
+        z = std.f64.max(z, edge - 0.96 * r.back)
+    }
+    (p.0, p.1 + (z - from) * 0.6, m.2 + z)
+}
+
+/// A softbox `size` big at `from`, both in subject sizes, that fades all the way to its edges.
+priv fn Scene.soft_light(mut s: Scene, r: Hang, from: (f64, f64, f64), size: (f64, f64), level: f64, k: f64) {
+    if level * r.level <= 0.0 { return }
+    s.softbox(size.0 * r.k, size.1 * r.k, r.clear(r.place(from.0, from.1, from.2), size.0 * r.k), r.on.middle(), Light { level: level * r.level, color: kelvin(k), soft: 1.0 })
+}
+
+/// Light on the wall behind the subject, strongest `x` subject sizes toward the leading light.
+priv fn Scene.pool(mut s: Scene, r: Hang, x: f64, level: f64, k: f64) {
+    let far = r.behind(1.9)
+    s.spot(66.0, r.clear(r.place(x * 1.2, 2.5, -far * 0.4), 0.3 * r.k), r.place(x, 0.75, -far), Light { level: level * r.level, color: kelvin(k) }, 0.3 * r.k)
+}
+
+/// A dark room, a little lighter above.
+priv fn Scene.surround(mut s: Scene, level: f64, k: f64) {
+    let c = kelvin(k)
+    s.sky = Sky { level, top: c, horizon: c.mix(draw.BLACK, 0.45), ground: c.mix(draw.BLACK, 0.65), band: 0.8 }
+}

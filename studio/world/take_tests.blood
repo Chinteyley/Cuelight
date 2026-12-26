@@ -1,0 +1,115 @@
+namespace world
+
+priv const FILMS: [(f64, f64); 4] = [(1920.0, 1080.0), (1080.0, 1080.0), (1080.0, 1350.0), (1080.0, 1920.0)]
+
+/// How far out the subject's outermost corner is, 1 being the frame's edge; huge if it is behind the camera.
+priv fn outermost(o: Subject, c: Camera, w: f64, h: f64) -> f64 {
+    let worst = 0.0
+    for x in [-0.5f64, 0.5] { for y in [0.0f64, 1.0] { for z in [-0.5f64, 0.5] {
+        let p = c.project(o.foot.point(x * o.w, y * o.h, z * o.d), w, h)
+        if p.2 <= 0.0 { return 1e9 }
+        worst = std.f64.max(worst, std.f64.max(std.f64.abs(p.0 / w * 2.0 - 1.0), std.f64.abs(p.1 / h * 2.0 - 1.0)))
+    } } }
+    worst
+}
+
+test "every move keeps the whole subject in a wide, square, feed and phone film" {
+    let things = [subject(0.05, 0.02, 0.05), subject(0.31, 0.22, 0.24, at(0.1, 0.0, -0.2).yaw(-20.0)), subject(0.6, 2.0, 0.5), subject(2.0, 0.4, 0.8)]
+    for film in FILMS { for o in things { for a in [Angle {}, Angle { turn: -40.0, above: 35.0, fill: 0.8, x: 0.3, y: -0.2 }] {
+        let still = o.framed(film.0, film.1, a)
+        assert outermost(o, still.camera(), film.0, film.1) < 0.945
+        for i in 0..=20u64 {
+            let t = i.to_f64() * 0.2
+            for k in [still.push(t, 4.0, 0.4), still.orbit(t, 4.0, 70.0), still.orbit(t, 4.0, -120.0), still.slide(t, 4.0, 0.4), still.slide(t, 4.0, -0.6), still.crane(t, 4.0, 0.6)] {
+                let seen = outermost(o, k.handheld(t).camera(), film.0, film.1)
+                assert seen < 1.0
+            }
+        }
+    } } }
+}
+
+test "a subject fills the share of the frame it was given" {
+    for film in FILMS {
+        let o = subject(0.2, 0.2, 0.001)
+        let seen = outermost(o, o.framed(film.0, film.1, turn: 0.0, above: 0.0, fill: 0.5).camera(), film.0, film.1)
+        assert std.f64.abs(seen - 0.5) < 0.01
+    }
+}
+
+test "a table shot from straight above holds a long subject however it is turned" {
+    let o = subject(0.8, 0.02, 0.12)
+    for film in FILMS { for turn in [0.0f64, 45.0, 90.0] {
+        assert outermost(o, o.framed(film.0, film.1, turn: turn, above: 90.0, fill: 0.8).camera(), film.0, film.1) < 0.81
+    } }
+}
+
+test "a crane never starts below what the subject stands on" {
+    let o = subject(0.32, 0.22, 0.24, at(0.0, 0.5, 0.0))
+    for film in FILMS { for above in [0.0f64, 12.0, 30.0] { for y in [-0.3f64, 0.0, 0.3] { for by in [0.4f64, 1.2] {
+        let k = o.framed(film.0, film.1, above: above, y: y)
+        // A framing may itself look up from lower down; then the crane has nowhere to come from
+        assert k.crane(0.0, 4.0, by).camera().at.1 >= std.f64.min(0.5, k.camera().at.1) - 0.000001
+    } } } }
+}
+
+/// How fast the picture moves at `t`, in frames a second: the quickest of points on and around the subject.
+priv fn pace(t: f64, o: Subject, film: f64 -> Camera) -> f64 {
+    let (a, b) = (film(t - 0.0005), film(t + 0.0005))
+    let worst = std.f64.abs(a.focus - b.focus) / a.focus / 0.001
+    for p in [(0.0f64, 0.5f64, 0.0f64), (0.5, 1.0, 0.5), (-1.0, 0.0, -1.0), (1.0, 1.5, -3.0)] {
+        let q = o.foot.point(p.0 * o.w, p.1 * o.h, p.2 * o.d)
+        let (u, v) = (a.project(q, 1000.0, 1000.0), b.project(q, 1000.0, 1000.0))
+        worst = std.f64.max(worst, std.f64.hypot(u.0 - v.0, u.1 - v.1) / 1000.0 / 0.001)
+    }
+    worst
+}
+
+/// One of each move, `t` seconds in, all 4 seconds long.
+priv fn each_move(i: u64, o: Subject, t: f64) -> Camera {
+    let k = o.framed(1080.0, 1350.0)
+    match i {
+        0 => k.push(t, 4.0).camera(), 1 => k.pull(t, 4.0).camera(), 2 => k.slide(t, 4.0).camera(), 3 => k.orbit(t, 4.0).camera(), 4 => k.crane(t, 4.0).camera()
+        5 => k.rack(t, 4.0, (0.0, 0.0, -1.0)).camera(), _ => k.camera().glide(o.framed(1080.0, 1350.0, turn: -30.0, fill: 0.9).camera(), t, 4.0)
+    }
+}
+
+test "a move starts from rest, never jumps, and really stops" {
+    let o = subject(0.2, 0.25, 0.2)
+    for i in 0..7u64 {
+        let top = 0.0
+        let last = 0.0
+        for n in 0..=480u64 {
+            let v = pace(n.to_f64() / 120.0, o) { t => each_move(i, o, t) }
+            top = std.f64.max(top, v)
+            // From one frame at 60 to the next the speed changes by a few per cent of the most it reaches
+            assert std.f64.abs(v - last) < 0.02
+            last = v
+        }
+        assert top > 0.01
+        for t in [-0.5f64, 0.0, 4.0, 5.0] { assert pace(t, o) { t => each_move(i, o, t) } < top * 0.001 }
+    }
+}
+
+test "a move that starts before the last has stopped takes its speed over" {
+    let o = subject(0.2, 0.25, 0.2)
+    let (slowest, top) = (1e9f64, 0.0f64)
+    for n in 0..=100u64 {
+        let v = pace(1.5 + n.to_f64() * 0.03, o) { t => o.framed(1080.0, 1350.0).push(t, 4.0, 0.4).orbit(t - 2.6, 4.0, 40.0).camera() }
+        slowest = std.f64.min(slowest, v)
+        top = std.f64.max(top, v)
+    }
+    assert slowest > top * 0.25
+}
+
+priv fn chair_take(o: Subject, t: f64) -> Take { o.framed(1080.0, 1350.0).orbit(t + 2.0, 6.0, 50.0) }
+priv fn ring_take(o: Subject, last: Subject, t: f64) -> Take { o.framed(1080.0, 1350.0).carry(t, 2.0) { t => chair_take(last, t) } }
+
+test "a shot can go on at the speed the one before the cut had, and then settle" {
+    let ring_ = subject(0.03, 0.01, 0.03)
+    let chair = subject(0.6, 0.9, 0.6)
+    // How far the subject's corners go in the picture in a hundredth of a second, each side of the cut
+    let was = crossing(chair_take(chair, 0.0), chair_take(chair, -0.01))
+    let is_ = crossing(ring_take(ring_, chair, 0.01), ring_take(ring_, chair, 0.0))
+    assert was > 0.0001 && std.f64.abs(is_ / was - 1.0) < 0.05
+    assert crossing(ring_take(ring_, chair, 2.01), ring_take(ring_, chair, 2.0)) < was * 0.001
+}
