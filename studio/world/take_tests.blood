@@ -76,6 +76,19 @@ test "moves called one after another keep the subject whole, and so does one tha
     } } }
 }
 
+test "a move that ends while another turns the subject broadside doesn't jump" {
+    let o = subject(0.12, 0.1, 0.8)
+    let k = o.framed(1920.0, 1080.0, turn: 0.0, above: 8.0, x: 0.4, fill: 0.8)
+    let was = k.slide(0.0, 2.0, -0.4).orbit(0.0, 4.0, 90.0).camera().project(o.middle(), 1920.0, 1080.0).0
+    for n in 1..=480u64 {
+        let t = n.to_f64() / 120.0
+        let c = k.slide(t, 2.0, -0.4).orbit(t, 4.0, 90.0).camera()
+        let now = c.project(o.middle(), 1920.0, 1080.0).0
+        assert std.f64.abs(now - was) < 20.0 && outermost(o, c, 1920.0, 1080.0) < 1.0
+        was = now
+    }
+}
+
 test "a crane that passes straight above doesn't turn the picture" {
     let o = subject(0.8, 0.02, 0.12)
     for turn in [0.0f64, 90.0] {
@@ -149,4 +162,23 @@ test "a shot can go on at the speed the one before the cut had, and then settle"
     let is_ = crossing(ring_take(ring_, chair, 0.01), ring_take(ring_, chair, 0.0))
     assert was > 0.0001 && std.f64.abs(is_ / was - 1.0) < 0.05
     assert crossing(ring_take(ring_, chair, 2.01), ring_take(ring_, chair, 2.0)) < was * 0.001
+}
+
+priv fn tall_take(t: f64) -> Take { subject(0.1, 0.5, 0.1).framed(1920.0, 1080.0, fill: 0.7).slide(t + 2.0, 4.0) }
+priv fn wide_take(t: f64) -> Take { subject(0.8, 0.1, 0.12).framed(1920.0, 1080.0, fill: 0.7).carry(t, 2.0) { t => tall_take(t) } }
+
+test "a shot whose subject has little room beside it still goes on at the speed before the cut" {
+    // As it is filmed, held where it has to be
+    let was = crossing(tall_take(0.0).within(), tall_take(-0.01).within())
+    let last = was
+    assert was > 0.0001
+    for n in 0..=200u64 {
+        let t = n.to_f64() * 0.01
+        let now = crossing(wide_take(t + 0.01).within(), wide_take(t).within())
+        if n == 0 && std.f64.abs(now / was - 1.0) > 0.05 { std.r#test.fail_msg("$now after $was") }
+        if std.f64.abs(now - last) > was * 0.1 { std.r#test.fail_msg("at $t: $now after $last") }
+        assert outermost(subject(0.8, 0.1, 0.12), wide_take(t).camera(), 1920.0, 1080.0) < 1.0
+        last = now
+    }
+    assert last < was * 0.001
 }

@@ -34,8 +34,8 @@ static inline Print shader_print(NSString *source, NSString *path) {
     // A line may go on in the next, as long as macros do
     NSString *text = [source stringByReplacingOccurrencesOfString:@"\\\\[ \\t]*\\r?\\n" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, source.length)];
     if (has(text, @"\\\\|\\?\\?|\\r(?!\\n)|[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]")) return (Print){0, 0};
-    // Remarks may say anything, where they are sure to be remarks
-    text = [text stringByReplacingOccurrencesOfString:@"(?md)^[^/\"\\n]*//(?:(?!\\*/)[^\\n])*$" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, text.length)];
+    // Remarks on lines of their own may say anything; one behind code is read like the code
+    text = [text stringByReplacingOccurrencesOfString:@"(?md)^[ \\t]*//(?:(?!\\*/)[^\\n])*$" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, text.length)];
     if (has(text, @"__|\\bown_|%:|#(?![ \\t]*(?:define|undef|if|ifdef|ifndef|elif|else|endif|pragma|error|warning)\\b|[ \\t]*include[ \\t]*<(?:metal_\\w+|simd/simd\\.h)>)")) return (Print){0, 0};
     NSData *both = [[NSString stringWithFormat:@"%@\n%@", path, source] dataUsingEncoding:NSUTF8StringEncoding];
     return print_of(both.bytes, both.length);

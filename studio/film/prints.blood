@@ -64,3 +64,8 @@ fn left_over(file: str, name: str) -> bool {
     let own = mark.split("-")
     own.len() == 2 && own.all({ n => try { let k = std.num.parse_u64(n)?; "$k" == n } catch { _ => false } }) && own[0] != "0" && cues.is_half(file, "$head$mark")
 }
+
+/// Whether two names lead to one file. A disk may not tell `OUT.mp4` from `out.mp4`.
+fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(a)?.file_id() == std.sys.Fs.stat(b)?.file_id() } catch { _ => false }
+}
