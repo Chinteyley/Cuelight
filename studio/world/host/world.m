@@ -115,6 +115,12 @@ void studio_world_fail(const uint8_t *m, size_t n) { @autoreleasepool { fail(tex
 static NSMutableArray<Film3 *> *films;
 static NSMutableArray<Around3 *> *arounds;             // the painted ones first, then files
 static NSMutableDictionary<NSString *, NSNumber *> *around_by_path;
+// The files numbered in `ids`, always in the same order, whichever the scene asked for first.
+static NSArray<Film3 *> *film_order(NSIndexSet *ids) {
+    NSMutableArray<Film3 *> *all = [NSMutableArray new];
+    [ids enumerateIndexesUsingBlock:^(NSUInteger k, BOOL *stop) { if (k <= films.count) [all addObject:films[k - 1]]; }];
+    return [all sortedArrayUsingComparator:^(Film3 *a, Film3 *b) { return [a->path compare:b->path options:NSLiteralSearch]; }];
+}
 #include "prints.h"
 
 static id<MTLLibrary> library_of(NSString *source, NSString *what) {
@@ -131,12 +137,12 @@ static NSString *film_source(NSIndexSet *ids) {
     NSString *abi = [@(shader_abi) stringByReplacingOccurrencesOfString:@"#pragma once" withString:@""];
     NSMutableString *all = [NSMutableString stringWithFormat:@"%@\n#line 1 \"look.metal\"\n%s\n#line 1 \"film.metal\"\n%s\n", abi, shader_look, shader_film];
     NSMutableString *looks = [NSMutableString new], *bumps = [NSMutableString new];
-    [ids enumerateIndexesUsingBlock:^(NSUInteger k, BOOL *stop) {
-        Film3 *f = films[k - 1];
-        [all appendFormat:@"namespace film_%lu {\n#line 1 \"%@\"\n%@\n}\n", (unsigned long)k, f->path, f->source];
-        if (f->looks) [looks appendFormat:@"    if (id == %lu) film_%lu::surface(s, p);\n", (unsigned long)k, (unsigned long)k];
-        if (f->bumps) [bumps appendFormat:@"    if (id == %lu) return film_%lu::bump(p);\n", (unsigned long)k, (unsigned long)k];
-    }];
+    for (Film3 *f in film_order(ids)) {
+        unsigned long k = [films indexOfObjectIdenticalTo:f] + 1;
+        [all appendFormat:@"namespace film_%lu {\n#line 1 \"%@\"\n%@\n}\n", k, f->path, f->source];
+        if (f->looks) [looks appendFormat:@"    if (id == %lu) film_%lu::surface(s, p);\n", k, k];
+        if (f->bumps) [bumps appendFormat:@"    if (id == %lu) return film_%lu::bump(p);\n", k, k];
+    }
     [all appendFormat:@"#line 1 \"films\"\nstatic void film_surface(uint id, thread Look &s, Spot p) {\n%@}\nstatic float film_bump(uint id, Spot p) {\n%@    return 0;\n}\n", looks, bumps];
     return all;
 }
@@ -794,10 +800,6 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         // Not worth its time on a draft's few samples.
         bool trained = !blank && strength > 0 && f->count.z >= 16 && !(whose && !strcmp(whose, "own")) && oidn_ready(device, queue);
         if (strength > 0) denoiser = trained ? oidn_name() : @"Cuelight's own denoiser";
-        Print print = shot_print(drawn, ni, nb, ns, nm, nd, all, ne, trained ? oidn_print() : print_of("own", 3));
-        bool empty = blank || studio_dry();
-        if (s->ready && [s->drawn isEqualToData:drawn]) { s->frame = frame; *picture = s->picture; *stamp = s->stamp; return; }
-
         bool moving = false;
         for (size_t i = 0; i < ns && !moving; i++) moving = shapes[i] != shapes[i / keys * keys];
         for (size_t i = 0; i < nb && !moving; i++)
@@ -808,13 +810,17 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         // Fog that isn't the same everywhere is added up once for each moment, from where the camera is then.
         bool uneven = f->fog.w > 0 && (f->mist.y != 0 || f->mist.w > 0);
         for (uint32_t k = 1; k < keys && !moving; k++) moving = uneven && memcmp(eyes, eyes + k, sizeof *eyes) != 0;
+        NSMutableIndexSet *shading = [NSMutableIndexSet new];
+        for (size_t i = 0; i < ni; i++) if (items[i].matter.live.x) [shading addIndex:items[i].matter.live.x];
+        Print print = shot_print(drawn, ni, nb, ns, nm, nd, all, ne, shading, moving, trained ? oidn_print() : print_of("own", 3));
+        bool empty = blank || studio_dry();
+        if (s->ready && [s->drawn isEqualToData:drawn]) { s->frame = frame; *picture = s->picture; *stamp = s->stamp; return; }
+
         id<MTLBuffer> b_glows, b_picks;
         double given = 0;
         size_t glows = glowing(items, bodies, nb, moves, keys, 0, &b_glows, &b_picks, &given);
         // Bounces are aimed at what glows only where it matters: beside strong lamps they are better spent elsewhere.
         uint32_t aim = glows ? (uint32_t)(50 * MIN(MAX(given / MAX(lit_by_lamps(lamps, nl, f), 1e-9) - 0.002, 0) / 0.008, 1)) : 0;
-        NSMutableIndexSet *shading = [NSMutableIndexSet new];
-        for (size_t i = 0; i < ni; i++) if (items[i].matter.live.x) [shading addIndex:items[i].matter.live.x];
         Around3 *around = f->place.x ? arounds[f->place.x - 1] : nil;
         if (around && !around->picture) arounds[f->place.x - 1] = around = around_painted(f->place.x, queue);
         uint32_t extra = (around ? WITH_AROUND : 0) | (f->fog.w > 0 ? WITH_FOG : 0) | (f->seed.w & FRAME_HDR ? WITH_HDR : 0) | (f->veil.w > 0 ? WITH_OVAL : 0);

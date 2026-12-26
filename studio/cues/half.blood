@@ -1,0 +1,19 @@
+/// Names of films on their way to being finished, so that cleaning up never takes anything else.
+namespace cues
+
+/// Whether `file` is the half-made film `half`, or the encoder's scratch file for it: the same name and
+/// then `.sb-1a2b3c4d-AbCdEf`.
+pub fn is_half(file: str, half: str) -> bool {
+    if file == half { return true }
+    let head = "$half.sb-"
+    if !file.starts_with(head) { return false }
+    let mark = std.bytes.of_str(file[head.len()..file.len()])
+    if mark.len() != 15 || mark[8] != 45 { return false }
+    for i in 0..15u64 {
+        let c = mark[i]
+        let (digit, small, big) = (c >= 48 && c <= 57, c >= 97 && c <= 122, c >= 65 && c <= 90)
+        if i < 8 && !(digit || c >= 97 && c <= 102) { return false }
+        if i > 8 && !(digit || small || big) { return false }
+    }
+    true
+}

@@ -171,7 +171,9 @@ pub fn render(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proc
         return legacy("render", dir, w)?
     }
     // A master has a name of its own, so the film for posting stays
-    let codec = w.take("--codec")? ?? ""
+    let codec = ""
+    // The last one counts, here as in the film's program
+    while w.take("--codec")? is .Some(c) { codec = c }
     let named = if !whole { ".build/preview" } else if one_of(["", "h264"], codec) { "out" } else { "master" }
     let words: Vec<str> = ["render", std.path.normalize(std.path.join(dir, w.take("--out")? ?? "$named.${if codec.starts_with("prores") { "mov" } else { "mp4" }}"))]
     if codec != "" { words.push("--codec"); words.push(codec.clone()) }
@@ -237,7 +239,7 @@ priv fn draw_checked(program: str, dir: str, words: [str]) needs { std.sys.Fs, s
 /// Deletes a half-made film, and the encoder's own scratch file beside it.
 priv fn clear_half(half: str) needs { std.sys.Fs } {
     let folder = std.path.parent(half) ?? "/"
-    for f in std.sys.Fs.list(folder) ?? [] { if f.name == leaf(half) || f.name.starts_with("${leaf(half)}.sb-") { delete("$folder/${f.name}") } }
+    for f in std.sys.Fs.list(folder) ?? [] { if cues.is_half(f.name, leaf(half)) { delete("$folder/${f.name}") } }
 }
 
 /// Why a film has no native scene: it was made for the browser, or it has no picture yet.

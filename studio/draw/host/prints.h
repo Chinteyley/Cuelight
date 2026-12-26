@@ -30,9 +30,11 @@ static inline Print print_of(const void *bytes, size_t n) { Hash h = hash_new();
 // to be harmless counts as one of those.
 static inline Print shader_print(NSString *source, NSString *path) {
     NSString *outside = @"#\\s*+(include|import|embed)\\b\\s*+(?!<(metal_\\w+|simd/simd\\.h)>)|__has_(include|embed)|__(DATE|TIME|TIMESTAMP)__";
-    NSString *unknown = @"(?ms)^(?:\\s|/\\*.*?\\*/)*+(?:#|%:|\\?\\?=)(?!\\s*+(?:define|undef|if|ifdef|ifndef|elif|else|endif|pragma|error|warning|line)\\b|\\s*+include\\s*+<)";
+    NSString *unknown = @"(?ms)^(?:\\s|/\\*.*?\\*/)*+(?:#|%:|\\?\\?=)(?!\\s*+(?:define|undef|if|ifdef|ifndef|elif|else|endif|pragma|error|warning|line)\\b|\\s*+include\\s*+<(?:metal_\\w+|simd/simd\\.h)>)";
     NSString *joined = [source stringByReplacingOccurrencesOfString:@"(\\\\|\\?\\?/)[ \\t]*\\r?\\n" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, source.length)];
-    for (NSString *what in @[ outside, unknown ]) if ([joined rangeOfString:what options:NSRegularExpressionSearch].location != NSNotFound) return (Print){0, 0};
+    // Two words glued into one can spell any of these.
+    NSString *glued = @"(?:#|%:|\\?\\?=){2}";
+    for (NSString *what in @[ outside, unknown, glued ]) if ([joined rangeOfString:what options:NSRegularExpressionSearch].location != NSNotFound) return (Print){0, 0};
     NSData *both = [[NSString stringWithFormat:@"%@\n%@", path, source] dataUsingEncoding:NSUTF8StringEncoding];
     return print_of(both.bytes, both.length);
 }

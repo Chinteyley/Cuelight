@@ -171,9 +171,8 @@ priv fn Hang.clear(r: Hang, p: (f64, f64, f64), wide: f64, high: f64) -> (f64, f
     // It faces the subject, so from the side one edge reaches further back than its middle, and from above
     // the top or the bottom does. Moving it turns it, so try again until it stays.
     for _i in 0..24u64 {
-        let flat = std.f64.max(std.f64.hypot(x, z), 1e-9)
-        let up = y + (z - from) * 0.6
-        let edge = 0.5 * (wide * std.f64.abs(x) + high * std.f64.abs(z * up) / std.f64.hypot(flat, up)) / flat
+        let (across, up) = facing(v3(x, y + (z - from) * 0.6, z))
+        let edge = 0.5 * (wide * std.f64.abs(across.z.to_f64()) + high * std.f64.abs(up.z.to_f64()))
         z = std.f64.max(z, edge - 0.96 * r.back)
     }
     (p.0, p.1 + (z - from) * 0.6, m.2 + z)

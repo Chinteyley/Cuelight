@@ -695,12 +695,65 @@ test "a shot is taken from the last render until its picture, its shader, its le
         assert over(dir, "b.mp4", 0.02, .Some(old))?.reused == 0
         // What a shader takes from another file can change without it, so such a shot is always drawn again
         // (in a comment here: Metal's compiler may not open a file that only this user can read)
-        for lean in ["// #include \"dim.h\"", "/*\n#inc\\\nlude \"dim.h\"\n*/", "#/**/define UNUSED"] {
+        for lean in ["// #include \"dim.h\"", "/*\n#inc\\\nlude \"dim.h\"\n*/", "#/**/define UNUSED", "/*\n%:include <dim.h>\n*/", "#define GLUED(a, b) a##b"] {
             std.sys.write_text("$dir/own.metal", "$lean\n${dimmed("0.5")}")?
             assert over(dir, "a.mp4", 0.02, .None)?.prints.all({ p => p == "" })
         }
         for x in ["a.mp4", "b.mp4", "own.metal", "p.png"] { std.sys.Fs.remove("$dir/$x")? }
     }
+}
+
+/// Two things with a shader each, of which `first` is asked for first.
+priv fn pair_of(dir: str, first: str, t: cues.Time, mut c: draw.Canvas) needs { draw.Host, World } {
+    let p = shot("pair", t, c.w, c.h, samples: 8, denoise: 0.0) { _ =>
+        let _ = shader("$dir/$first.metal")
+        let s = shaded_card("$dir/a.metal")
+        s.add(block(0.01, 0.01, 0.002, 0.0), Material { shader: .Some(shader("$dir/b.metal")) }, at(0.0, 0.0, 0.01))
+        s
+    }
+    c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
+}
+
+/// Its picture and its print.
+priv fn paired(dir: str, first: str) -> (Vec<u8>, str) needs { std.sys.Fs, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
+    let f = draw.Format { w: 64, h: 64, fps: 30, frames: 1 }
+    f.still(0, "$dir/pair.png") { t, mut c => pair_of(dir, first, t, mut c) }?
+    let got = image.decode(std.sys.Fs.read("$dir/pair.png")?.view_of(), image.Caps {})?
+    let film = f.record("$dir/pair.mp4") { t, mut c => pair_of(dir, first, t, mut c) }?
+    (got.pixels, film.prints[0].clone())
+}
+
+test "which of two shaders is asked for first changes nothing, and a change in one redraws what the other paints" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let held = std.r#test.TempDir.with_prefix("pair")?
+        defer std.r#test.TempDir.close_quiet(move held)
+        let dir = held.join("x")?.replace("/x", "")
+        // Compiled together, the second sees what the first defines
+        std.sys.write_text("$dir/a.metal", "#define SEEN 1\nvoid surface(thread Look &s, Spot p) { s.color = 0.2; }\n")?
+        std.sys.write_text("$dir/b.metal", "#ifdef SEEN\nvoid surface(thread Look &s, Spot p) { s.color = 0.9; }\n#else\nvoid surface(thread Look &s, Spot p) { s.color = 0.0; }\n#endif\n")?
+        let one = paired(dir, "a")?
+        let two = paired(dir, "b")?
+        assert one.0 == two.0 && one.1 == two.1 && one.1 != ""
+    }
+}
+
+/// The print of a still thing under a moving camera, whose shape at the shutter's end is made anew if `again`.
+priv fn swung(again: bool) -> str needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError } {
+    let path = "/tmp/studio-world-test-${std.sys.Clock.now()}.mp4"
+    let got = draw.Format { w: 64, h: 64, fps: 30, frames: 1 }.record(path) { t, mut c =>
+        let p = shot("swung", t, c.w, c.h, samples: 16, denoise: 0.0) { q =>
+            let s = Scene.new(Camera { at: (q.sub * 0.1, 0.0, 0.5), to: (0.0, 0.0, 0.0) }, Sky { level: 1.0 })
+            s.add(if again && q.sub > 0.0 { block(0.1, 0.1, 0.1).bend(0.0) } else { block(0.1, 0.1, 0.1) }, plastic(draw.WHITE))
+            s
+        }
+        c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
+    }?
+    std.sys.Fs.remove(path)?
+    got.prints[0].clone()
+}
+
+test "a shot drawn moment by moment isn't taken for one that is drawn at once" {
+    provide { std.sys.Host, draw.Live, Live } { assert swung(false)? != "" && swung(true)? != swung(false)? }
 }
 
 test "every file of the 3D engine is part of its prints" {

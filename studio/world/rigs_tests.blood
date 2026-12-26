@@ -45,13 +45,15 @@ test "no light is hung behind the set's wall" {
 }
 
 test "a rig turned with the view keeps its lights in front of the wall, edges and all" {
-    let o = subject(0.32, 0.22, 0.24)
-    for rig in RIGS { for turn in [-120.0f64, -60.0, -30.0, 0.0, 30.0, 60.0, 120.0] {
-        for wall in [0.442f64, 0.464, 1.5] { for l in rigged(o, rig, Rigging { turn }, wall).lamps {
-            if l.kind == 0 { assert l.at.z.to_f64() - std.f64.abs(l.ex.z.to_f64()) - std.f64.abs(l.ey.z.to_f64()) > -wall }
-            if l.kind > 1 { assert l.at.z.to_f64() > -wall }
-        } }
-    } }
+    // The thin one has a light nearly straight above it
+    for (o, walls) in [(subject(0.32, 0.22, 0.24), [0.442f64, 0.464, 1.5]), (subject(0.032, 0.32, 0.032), [0.1f64, 0.32, 0.8])] {
+        for rig in RIGS { for step in 0..36i64 { for wall in walls {
+            for l in rigged(o, rig, Rigging { turn: step.to_f64() * 10.0 - 180.0 }, wall).lamps {
+                if l.kind == 0 { assert l.at.z.to_f64() - std.f64.abs(l.ex.z.to_f64()) - std.f64.abs(l.ey.z.to_f64()) > -wall }
+                if l.kind > 1 { assert l.at.z.to_f64() > -wall }
+            }
+        } } }
+    }
 }
 
 test "the meter reads the level a light was set to, and the camera is set by it" {
