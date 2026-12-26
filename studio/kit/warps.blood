@@ -1,0 +1,272 @@
+/// Bending a picture, or anything drawn, in the plane: cloth, paper, a screen seen at an angle. Each
+/// takes the rectangle the thing fills when flat and a closure that draws it there.
+///
+/// ```blood
+/// corner_pin(mut c, card, [(210.0, 300.0), (820.0, 360.0), (800.0, 900.0), (190.0, 820.0)]) { c => app(mut c) }
+/// flag(mut c, card, t) { c => c.image(logo, card) }
+/// page_curl(mut c, card, ease(t / 0.9)) { c => letter(mut c) }
+/// mesh_warp(mut c, card, 3, 3, points) { c => poster(mut c) }
+/// ```
+///
+/// Shapes and type inside are drawn at the film's own sharpness and then bent as one picture. For a
+/// bend of your own, `c.mesh(c.capture(r) { c => .. }) { u, v => draw.Pin { .. } }`.
+namespace kit
+
+/// Puts the corners of `r` at four points, clockwise from the top left, with true perspective: an app
+/// on the screen in a photograph. What is inside stays as sharp as if drawn straight.
+pub fn corner_pin(mut c: draw.Canvas, r: draw.Rect, corners: [(f64, f64)], paint: (mut draw.Canvas) -> () fails E) fails E {
+    c.save()
+    c.apply(pinned(r, corners))
+    c.clip(r)
+    paint(mut c)?
+    c.restore()
+}
+
+/// The one flat perspective that carries a rectangle's corners to four points.
+priv fn pinned(r: draw.Rect, corners: [(f64, f64)]) -> draw.Mat {
+    let ((x0, y0), (x1, y1), (x2, y2), (x3, y3)) = (corners[0], corners[1], corners[2], corners[3])
+    let (sx, sy) = (x0 - x1 + x2 - x3, y0 - y1 + y2 - y3)
+    let (ax, ay, bx, by) = (x1 - x2, y1 - y2, x3 - x2, y3 - y2)
+    let det = ax * by - bx * ay
+    let g = if det == 0.0 { 0.0 } else { (sx * by - bx * sy) / det }
+    let h = if det == 0.0 { 0.0 } else { (ax * sy - sx * ay) / det }
+    let unit = draw.Mat { a: x1 - x0 + g * x1, b: x3 - x0 + h * x3, c: x0, d: y1 - y0 + g * y1, e: y3 - y0 + h * y3, f: y0, g, h, i: 1.0 }
+    unit.mul(draw.Mat.scale(1.0 / r.w, 1.0 / r.h)).mul(draw.Mat.shift(-r.x, -r.y))
+}
+
+/// Pulls a picture by a grid of `cols` by `rows` points, row by row from the top left, in canvas
+/// units. It passes smoothly through every one of them.
+pub fn mesh_warp(mut c: draw.Canvas, r: draw.Rect, cols: u64, rows: u64, points: [(f64, f64)], paint: (mut draw.Canvas) -> () fails E) fails E {
+    assert cols > 1 && rows > 1 && points.len() == cols * rows
+    let pic = c.capture(r, paint)?
+    c.mesh(pic, cols: std.num.max(24, (cols - 1) * 10), rows: std.num.max(24, (rows - 1) * 10)) { u, v =>
+        let (x, y) = through(points, cols, rows, u, v)
+        draw.Pin { x, y }
+    }
+}
+
+/// Points of a flat grid over `r`, to move some of and hand to [[mesh_warp]].
+pub fn mesh_points(r: draw.Rect, cols: u64, rows: u64) -> Vec<(f64, f64)> {
+    [(r.x + r.w * (k % cols).to_f64() / (cols - 1).to_f64(), r.y + r.h * (k / cols).to_f64() / (rows - 1).to_f64()) for k in 0..cols * rows]
+}
+
+priv fn through(points: [(f64, f64)], cols: u64, rows: u64, u: f64, v: f64) -> (f64, f64) {
+    let (i, a) = piece(u, cols)
+    let (j, b) = piece(v, rows)
+    let xs: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let ys: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for k in 0..4u64 {
+        let row = j.to_i64() + k.to_i64() - 1
+        let x: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+        let y: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+        for n in 0..4u64 {
+            let p = beyond(points, cols, rows, i.to_i64() + n.to_i64() - 1, row)
+            x[n] = p.0
+            y[n] = p.1
+        }
+        xs[k] = spline(x[0], x[1], x[2], x[3], a)
+        ys[k] = spline(y[0], y[1], y[2], y[3], a)
+    }
+    (spline(xs[0], xs[1], xs[2], xs[3], b), spline(ys[0], ys[1], ys[2], ys[3], b))
+}
+
+priv fn piece(u: f64, count: u64) -> (u64, f64) {
+    let x = clamp01(u) * (count - 1).to_f64()
+    let i = std.num.min(x.to_u64(), count - 2)
+    (i, x - i.to_f64())
+}
+
+/// One step outside the grid the last two points go on in a line, so a flat grid stays flat.
+priv fn beyond(points: [(f64, f64)], cols: u64, rows: u64, i: i64, j: i64) -> (f64, f64) {
+    let (n, m) = (cols.to_i64(), rows.to_i64())
+    if i < 0 || i >= n {
+        let (p, q) = if i < 0 { (0i64, 1i64) } else { (n - 1, n - 2) }
+        let (a, b) = (beyond(points, cols, rows, p, j), beyond(points, cols, rows, q, j))
+        return (2.0 * a.0 - b.0, 2.0 * a.1 - b.1)
+    }
+    if j < 0 || j >= m {
+        let (p, q) = if j < 0 { (0i64, 1i64) } else { (m - 1, m - 2) }
+        let (a, b) = (beyond(points, cols, rows, i, p), beyond(points, cols, rows, i, q))
+        return (2.0 * a.0 - b.0, 2.0 * a.1 - b.1)
+    }
+    points[(j * n + i).to_u64()]
+}
+
+/// Bends a strip into an arc of `radians`, its middle staying where it is. Above 0 the ends go down.
+pub fn bend(mut c: draw.Canvas, r: draw.Rect, radians: f64, paint: (mut draw.Canvas) -> () fails E) fails E {
+    if std.f64.abs(radians) < 1e-3 { return c.group() { mut c => c.clip(r); paint(mut c)? }? }
+    let pic = c.capture(r, paint)?
+    let far = r.w / radians
+    c.mesh(pic, cols: 64, rows: 8) { u, v =>
+        let a = (u - 0.5) * radians
+        let out = far + (0.5 - v) * r.h
+        draw.Pin { x: r.cx() + out * std.f64.sin(a), y: r.cy() + far - out * std.f64.cos(a) }
+    }
+}
+
+@derive(Copy)
+pub struct Ripple {
+    pub height: f64 = 14.0
+    /// From one crest to the next.
+    pub length: f64 = 420.0
+    /// Crests that pass each second.
+    pub speed: f64 = 0.5
+    /// How strongly the slopes catch light. 0 keeps the colours flat.
+    pub shade: f64 = 0.5
+}
+
+/// A wave that runs through from left to right: a banner, a sheet of water.
+pub fn wave(mut c: draw.Canvas, r: draw.Rect, t: f64, how: Ripple = Ripple {}, paint: (mut draw.Canvas) -> () fails E) fails E {
+    let pic = c.capture(r, paint)?
+    let k = 2.0 * std.f64.PI / how.length
+    c.mesh(pic, cols: 72, rows: 8) { u, v =>
+        let a = k * u * r.w - 2.0 * std.f64.PI * how.speed * t
+        draw.Pin { x: r.x + u * r.w, y: r.y + v * r.h + how.height * std.f64.sin(a), light: 1.0 - how.shade * how.height * k * std.f64.cos(a) }
+    }
+}
+
+@derive(Copy)
+pub struct Cloth {
+    /// 0.3 a breeze, 1 a steady wind.
+    pub wind: f64 = 0.6
+    /// Heavier cloth has fewer, slower folds.
+    pub weight: Weight = .Medium
+    pub seed: u32 = 1
+}
+
+@derive(Copy)
+priv struct Folds { folds: f64, pace: f64, deep: f64, s: f64 }
+
+/// How far the cloth stands out of its plane, seen a little from the side.
+priv fn Folds.out(w: Folds, u: f64, v: f64) -> f64 {
+    let a = 2.0 * std.f64.PI * w.folds * u - w.pace + w.s
+    let b = 2.0 * std.f64.PI * w.folds * 1.63 * u + 1.9 * v - w.pace * 1.31 + 2.0 * w.s
+    std.f64.pow(u, 0.8) * w.deep * (std.f64.sin(a + 0.9 * v) + 0.42 * std.f64.sin(b))
+}
+
+/// Cloth held along its left edge, in the wind. Folds start small at the pole, grow and run off the
+/// free end, which lags and droops.
+pub fn flag(mut c: draw.Canvas, r: draw.Rect, t: f64, how: Cloth = Cloth {}, paint: (mut draw.Canvas) -> () fails E) fails E {
+    let pic = c.capture(r, paint)?
+    let slow = std.f64.sqrt(mass(how.weight))
+    let folds = 1.7 / std.f64.max(slow, 0.7)
+    let pace = 2.0 * std.f64.PI * (0.55 + 0.5 * how.wind) / slow
+    let s = how.seed.to_f64() * 1.7
+    let deep = r.w * 0.052 * (0.35 + how.wind)
+    let w = Folds { folds, pace: pace * t, deep, s }
+    let lag = r.h * 0.10 * (1.0 - 0.7 * clamp01(how.wind))
+    c.mesh(pic, cols: 60, rows: 28) { u, v =>
+        let z = w.out(u, v)
+        let slope = (w.out(std.f64.min(u + 0.01, 1.0), v) - w.out(std.f64.max(u - 0.01, 0.0), v)) / (0.02 * r.w)
+        // Folding takes up length, and the light comes from the upper left.
+        let taken = 0.34 * how.wind * deep * folds * 2.0 * std.f64.PI * u * u * 0.18
+        draw.Pin { x: r.x + u * r.w - taken + 0.30 * z, y: r.y + v * r.h + 0.62 * z + lag * u * u, z: z, light: 1.0 - 0.45 * slope }
+    }
+}
+
+@derive(Copy)
+pub struct Curl {
+    /// Which way the lifted edge travels, in radians: pi is to the left. The default starts at the
+    /// bottom right corner.
+    pub angle: f64 = -2.72
+    /// How tightly it rolls: 40 is stiff paper bent hard, 160 a magazine cover.
+    pub radius: f64 = 90.0
+    /// White over the back, where the print shows through.
+    pub pale: f64 = 0.86
+    pub shadow: f64 = 0.45
+}
+
+/// Lifts a sheet off by its corner and rolls it away: flat at `k` 0, gone at 1. Draw what is
+/// underneath first.
+pub fn page_curl(mut c: draw.Canvas, r: draw.Rect, k: f64, how: Curl = Curl {}, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    if k >= 1.0 { return }
+    if k <= 0.0 { return c.group() { mut c => c.clip(r); paint(mut c)? }? }
+    let pic = c.capture(r, paint)?
+    curled(mut c, pic, r, k, how)
+}
+
+@derive(Copy)
+struct Roll { r: draw.Rect, dx: f64, dy: f64, line: f64, radius: f64 }
+
+/// Where a point of the sheet lies once rolled.
+fn Roll.pin(o: Roll, u: f64, v: f64) -> draw.Pin {
+    let (r, dx, dy, line, radius) = (o.r, o.dx, o.dy, o.line, o.radius)
+    let turn = std.f64.PI * radius
+    let (x, y) = (r.x + u * r.w, r.y + v * r.h)
+    let s = x * dx + y * dy
+    // A little of the flat part comes along, under the cut above.
+    let e = std.f64.max(line - s, -3.0)
+    let a = std.f64.max(e, 0.0) / radius
+    let (to, z, light) = if a <= 0.0 { (line - e, 0.0f64, 1.0f64) }
+        else if a < std.f64.PI { (line - radius * std.f64.sin(a), radius * (1.0 - std.f64.cos(a)), if a < std.f64.PI * 0.5 { 1.0 - 0.30 * (1.0 - std.f64.cos(a)) } else { 0.80 - 0.20 * std.f64.cos(a) }) }
+        else { (line + e - turn, 2.0 * radius, 1.0f64) }
+    // What rises comes a little closer.
+    let near = 1.0 + z / 3200.0
+    draw.Pin { x: r.cx() + (x + dx * (to - s) - r.cx()) * near, y: r.cy() + (y + dy * (to - s) - r.cy()) * near, z: z, light }
+}
+
+/// The sheet rolls around a cylinder that crosses it. Behind the cylinder it lies flat, past it the
+/// sheet lies on its back.
+fn curled(mut c: draw.Canvas, pic: draw.Image, r: draw.Rect, k: f64, how: Curl) needs { draw.Stage } {
+    let (dx, dy) = (std.f64.cos(how.angle), std.f64.sin(how.angle))
+    let reach = 0.5 * (r.w * std.f64.abs(dx) + r.h * std.f64.abs(dy))
+    let middle = r.cx() * dx + r.cy() * dy
+    let turn = std.f64.PI * how.radius
+    let line = middle - reach + k * (2.0 * reach + turn)
+    // What still lies flat, cut along the line where it starts to rise.
+    if line < middle + reach {
+        let far = 4.0 * (r.w + r.h)
+        let (px, py) = (r.cx() + dx * (line - middle), r.cy() + dy * (line - middle))
+        let half = draw.Path.new()
+        half.to(px - dy * far, py + dx * far)
+        half.to(px + dy * far, py - dx * far)
+        half.to(px + dy * far + dx * far, py - dx * far + dy * far)
+        half.to(px - dy * far + dx * far, py + dx * far + dy * far)
+        half.close()
+        c.group() { mut c => c.clip_path(half); c.image(pic, r) }
+    }
+    let roll = Roll { r, dx, dy, line, radius: how.radius }
+    if how.shadow > 0.0 {
+        c.group() { mut c =>
+            c.clip(r)
+            c.shift(dx * how.radius * 0.25, how.radius * 0.22)
+            c.layer(draw.Layer { blur: how.radius * 0.32, opacity: how.shadow * std.f64.min(1.0, k * 8.0) }) { mut c =>
+                c.mesh(pic, cols: 24, rows: 24, pale: 0.0) { u, v => draw.Pin { light: 0.0, ..roll.pin(u, v) } }
+            }
+        }
+    }
+    c.mesh(pic, cols: 72, rows: 72, pale: how.pale) { u, v => roll.pin(u, v) }
+}
+
+@derive(Copy)
+pub struct Fold {
+    /// How many panels: 2 is a card, 3 a letter, 8 a map.
+    pub parts: u64 = 3
+    /// Creases that run up and down; `false` lays them across.
+    pub upright: bool = true
+    pub shade: f64 = 0.5
+}
+
+/// Folds a sheet like a letter or a map: flat at `k` 0, shut to a line at 1.
+pub fn fold(mut c: draw.Canvas, r: draw.Rect, k: f64, how: Fold = Fold {}, paint: (mut draw.Canvas) -> () fails E) fails E {
+    if k >= 1.0 { return }
+    if k <= 0.0 { return c.group() { mut c => c.clip(r); paint(mut c)? }? }
+    let pic = c.capture(r, paint)?
+    let parts = std.num.max(how.parts, 2)
+    let a = k * std.f64.PI * 0.5
+    let panel = (if how.upright { r.w } else { r.h }) / parts.to_f64()
+    let fine = parts * 6
+    c.mesh(pic, cols: if how.upright { fine } else { 12 }, rows: if how.upright { 12 } else { fine }) { u, v =>
+        let (along, over) = if how.upright { (u, v) } else { (v, u) }
+        let x = along * parts.to_f64()
+        let n = std.num.min(x.to_u64(), parts - 1)
+        let f = x - n.to_f64()
+        // Every other panel leans the other way, so the creases rise and fall in turn.
+        let up = panel * std.f64.sin(a) * (if n % 2 == 0 { f } else { 1.0 - f })
+        let near = 1500.0 / (1500.0 - up * 0.8)
+        let p = (x - parts.to_f64() * 0.5) * panel * std.f64.cos(a) * near
+        let q = (over - 0.5) * (if how.upright { r.h } else { r.w }) * near
+        let light = 1.0 + how.shade * std.f64.sin(a) * (if n % 2 == 0 { -0.55 } else { 0.10 }) - 0.10 * how.shade * std.f64.sin(a) * (if n % 2 == 0 { f } else { 1.0 - f })
+        if how.upright { draw.Pin { x: r.cx() + p, y: r.cy() + q, z: up, light } } else { draw.Pin { x: r.cx() + q, y: r.cy() + p, z: up, light } }
+    }
+}

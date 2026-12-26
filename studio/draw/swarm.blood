@@ -1,0 +1,19 @@
+/// Particles by the ten thousand, worked out on the GPU from their number and the time alone. Scenes
+/// use the kit's `spray`, `scatter`, `gather` and `reform`; this is what those are made of.
+namespace draw
+
+/// Which rule moves a swarm: thrown from an emitter, or carried from one picture to another.
+@derive(Copy, Eq)
+pub enum Rule { Thrown, Carried }
+
+/// `numbers` and `pictures` mean what `host/motes.metal` reads. `area` is roughly where they are.
+pub fn Canvas.swarm(mut c: Canvas, rule: Rule, count: u64, area: Rect, t: f64, seed: u32, stops: [Stop], pictures: [Image], numbers: [f64]) {
+    if count == 0 { return }
+    let kind = match rule { .Thrown => 0.0f64, .Carried => 1.0 }
+    let _ = c.gradient(RECORD_SWARM, v4(t, seed.to_f64(), std.num.min(count, 1_000_000).to_f64(), kind), stops)
+    // The gradient's own entry becomes the record's head.
+    let .Some(f) = (try c.fills.pop()).ok() else { return }
+    f.meta = u4(RECORD_SWARM, std.simd.u32x4.lane(f.meta, 1), pictures.len().to_u32(), 0)
+    let fill = c.record(f, pictures, numbers)
+    if c.alone(area, fill) is .Some(inst) { c.cmd([CMD_SWARM, inst, fill]) }
+}

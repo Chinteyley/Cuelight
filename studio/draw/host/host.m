@@ -9,13 +9,19 @@
 
 // The first ids belong to layers and surfaces drawn inside a frame; pictures follow.
 enum { SLOTS = 128, IN_FLIGHT = 3 };
-enum { CMD_DRAW = 1, CMD_LAYER_BEGIN, CMD_LAYER_END, CMD_BACKDROP, CMD_SURFACE_BEGIN, CMD_SURFACE_END, CMD_SHADER };
+enum { CMD_DRAW = 1, CMD_LAYER_BEGIN, CMD_LAYER_END, CMD_BACKDROP, CMD_SURFACE_BEGIN, CMD_SURFACE_END, CMD_SHADER, CMD_MESH, CMD_SWARM };
 
 static const char shader_abi[] = {
 #embed "abi.h"
     , 0};
+static const char shader_prelude[] = {
+#embed "prelude.metal"
+    , 0};
 static const char shader_draw[] = {
 #embed "draw.metal"
+    , 0};
+static const char shader_motes[] = {
+#embed "motes.metal"
     , 0};
 
 typedef struct { id<MTLBuffer> buffer; NSUInteger offset; } Slice;
@@ -25,7 +31,7 @@ typedef struct { id<MTLBuffer> buffer; NSUInteger offset; } Slice;
     uint32_t _w, _h;     // device pixels
     float _scale;        // device pixels per canvas unit
     NSString *_error;
-    id<MTLRenderPipelineState> _draw;
+    id<MTLRenderPipelineState> _draw, _meshes, _swarms;
     NSMutableArray<id<MTLRenderPipelineState>> *_programs;
     NSMutableDictionary<NSString *, NSNumber *> *_programByText;
     NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *_kernels;
@@ -33,7 +39,10 @@ typedef struct { id<MTLBuffer> buffer; NSUInteger offset; } Slice;
     NSMutableArray<id<MTLTexture>> *_images;
     NSMutableDictionary<NSString *, NSNumber *> *_imageByPath;
     id<MTLTexture> _blank, _base, _sum, _final;
+    id<MTLTexture> _edges;     // four samples a pixel, only ever on the GPU's own tiles
+    id<MTLBuffer> _motes;
     NSMutableDictionary<NSString *, NSMutableArray<id<MTLTexture>> *> *_free;
+    NSMutableDictionary<NSString *, NSNumber *> *_lentAt;
     NSMutableArray<id<MTLTexture>> *_lent;
     NSMutableArray *_retired;
     id<MTLCommandBuffer> _cb;
@@ -87,13 +96,15 @@ static Studio *shared;
     _programByText = [NSMutableDictionary new];
     _free = [NSMutableDictionary new];
     _lent = [NSMutableArray new];
+    _lentAt = [NSMutableDictionary new];
     _retired = [NSMutableArray new];
     _slots = dispatch_semaphore_create(IN_FLIGHT);
     _serial = dispatch_queue_create("studio.encode", DISPATCH_QUEUE_SERIAL);
 
-    _library = [self compile:@""];
-    if (!_library) return self;
-    _draw = [self pipeline:_library fragment:@"draw_fs"];
+    NSString *wrong = nil;
+    _library = [self compile:nil error:&wrong];
+    if (!_library) { [self fail:[NSString stringWithFormat:@"shader: %@", wrong]]; return self; }
+    _draw = [self pipeline:_library vertex:@"draw_vs" fragment:@"draw_fs" samples:1];
     MTLTextureUsage all = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
     _base = [self texture:MTLPixelFormatRGBA16Float width:_w height:_h usage:all mips:false];
     _final = _base;
@@ -101,23 +112,32 @@ static Studio *shared;
     return self;
 }
 
-// The shaders build on open. `extra` appends a film's own fragment programs.
-- (id<MTLLibrary>)compile:(NSString *)extra {
+// The shaders build on open. `film` is a film's own programs and `error` what the compiler said of them.
+- (id<MTLLibrary>)compile:(NSString *)film error:(NSString **)error {
     NSString *abi = [[NSString stringWithUTF8String:shader_abi] stringByReplacingOccurrencesOfString:@"#pragma once" withString:@""];
-    NSString *source = [NSString stringWithFormat:@"%@\n#line 1 \"draw.metal\"\n%s\n%@", abi, shader_draw, extra];
+    // `fx` leans on two colour curves that the canvas's own shaders define first.
+    NSString *source = [NSString stringWithFormat:@"%@\n#line 1 \"draw.metal\"\n%s\n#line 1 \"%@\"\n%@", abi, shader_draw, film ? @"film" : @"motes.metal",
+        film ?: [NSString stringWithUTF8String:shader_motes]];
+    source = [source stringByReplacingOccurrencesOfString:@"#include \"prelude.metal\"" withString:[NSString stringWithFormat:@"#line 1 \"prelude.metal\"\n%s\n#line 1 \"draw.metal\"", shader_prelude]];
     MTLCompileOptions *o = [MTLCompileOptions new];
     o.languageVersion = MTLLanguageVersion3_2;
     NSError *e = nil;
     id<MTLLibrary> lib = [_device newLibraryWithSource:source options:o error:&e];
-    if (!lib) [self fail:[NSString stringWithFormat:@"shader: %@", e.localizedDescription]];
+    if (!lib) *error = e.localizedDescription;
     return lib;
 }
 
-- (id<MTLRenderPipelineState>)pipeline:(id<MTLLibrary>)lib fragment:(NSString *)name {
+- (id<MTLRenderPipelineState>)pipeline:(id<MTLLibrary>)lib vertex:(NSString *)vertex fragment:(NSString *)name samples:(int)samples {
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
-    d.vertexFunction = [lib newFunctionWithName:@"draw_vs"];
+    d.vertexFunction = [lib newFunctionWithName:vertex];
     d.fragmentFunction = [lib newFunctionWithName:name];
-    d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+    d.rasterSampleCount = samples;
+    MTLRenderPipelineColorAttachmentDescriptor *to = d.colorAttachments[0];
+    to.pixelFormat = MTLPixelFormatRGBA16Float;
+    if (samples > 1) { // premultiplied over; one sample a pixel blends in the shader
+        to.blendingEnabled = YES;
+        to.destinationRGBBlendFactor = to.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    }
     NSError *e = nil;
     id<MTLRenderPipelineState> p = [_device newRenderPipelineStateWithDescriptor:d error:&e];
     if (!p) [self fail:[NSString stringWithFormat:@"pipeline %@: %@", name, e.localizedDescription]];
@@ -136,21 +156,65 @@ static Studio *shared;
     [enc dispatchThreads:grid threadsPerThreadgroup:MTLSizeMake(p.threadExecutionWidth, p.maxTotalThreadsPerThreadgroup / p.threadExecutionWidth, 1)];
 }
 
+// Where a shader's lines stand in the film: the file and how many lines come before its first, or
+// nil when it isn't written there (the kit's own shaders). Runs in the film's folder.
+- (NSString *)home:(NSArray<NSString *> *)lines before:(NSInteger *)before {
+    NSCharacterSet *space = NSCharacterSet.whitespaceCharacterSet;
+    NSInteger best = 0;
+    NSString *home = nil;
+    for (NSString *file in [NSFileManager.defaultManager enumeratorAtPath:@"scene"]) {
+        if (![file hasSuffix:@".blood"]) continue;
+        NSString *path = [@"scene" stringByAppendingPathComponent:file];
+        NSArray<NSString *> *all = [[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] componentsSeparatedByString:@"\n"];
+        for (NSInteger at = 0; at < (NSInteger)all.count; at++) {
+            NSInteger same = 0;
+            for (NSUInteger k = 0; k < lines.count && at + k < all.count; k++) {
+                NSString *a = [lines[k] stringByTrimmingCharactersInSet:space];
+                if (a.length > 2 && [all[at + k] containsString:a]) same++;
+            }
+            if (same > best) { best = same; home = path; *before = at; }
+        }
+    }
+    return home;
+}
+
+// The compiler's errors, each with the film's own file and line in front.
+- (NSString *)explain:(NSString *)said source:(NSString *)source name:(NSString *)name {
+    NSArray<NSString *> *lines = [source componentsSeparatedByString:@"\n"];
+    NSInteger before = 0;
+    NSString *home = [self home:lines before:&before];
+    NSRegularExpression *form = [NSRegularExpression regularExpressionWithPattern:@"^film:(\\d+):\\d+: error: (.*)$" options:NSRegularExpressionAnchorsMatchLines error:nil];
+    NSMutableArray *out = [NSMutableArray new];
+    for (NSTextCheckingResult *m in [form matchesInString:said options:0 range:NSMakeRange(0, said.length)]) {
+        NSInteger n = [said substringWithRange:[m rangeAtIndex:1]].integerValue;
+        NSString *line = n >= 1 && n <= (NSInteger)lines.count ? [lines[n - 1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] : @"";
+        NSString *where = home ? [NSString stringWithFormat:@"%@:%ld", home, (long)(before + n)] : [NSString stringWithFormat:@"line %ld", (long)n];
+        [out addObject:[NSString stringWithFormat:@"%@: shader %@: %@\n    %@", where, name, [said substringWithRange:[m rangeAtIndex:2]], line]];
+        if (out.count == 4) break;
+    }
+    if (out.count) return [out componentsJoinedByString:@"\n"];
+    NSString *where = home ? [NSString stringWithFormat:@"%@:%ld: ", home, (long)before + 1] : @"";
+    if ([said containsString:[NSString stringWithFormat:@"undeclared identifier '%@'", name]]) return [NSString stringWithFormat:@"%@shader %@: there is no `float4 %@(Spot s)` in it", where, name, name];
+    return [NSString stringWithFormat:@"%@shader %@: write it as `float4 %@(Spot s)`. The compiler said: %@", where, name, name, said];
+}
+
 // A film's own fragment function: `float4 name(Spot s)`, straight sRGB out. It fills any
 // rectangle, inside the same clip, opacity and blend rules as everything else.
 - (uint32_t)program:(NSString *)source name:(NSString *)name {
     // A scene asks for its shader again on every frame.
     NSString *key = [NSString stringWithFormat:@"%@\n%@", name, source];
     if (_programByText[key]) return _programByText[key].unsignedIntValue;
-    NSString *wrap = [NSString stringWithFormat:@"%@\n"
+    NSString *wrap = [NSString stringWithFormat:@"%@\n#line 1 \"call\"\n"
         "fragment float4 %@_fs(VOut v [[stage_in]], float4 dst [[color(0)]], constant Inst *insts [[buffer(0)]], constant Globals &g [[buffer(1)]],"
         " const device Shape *shapes [[buffer(2)]], const device uint2 *bands [[buffer(3)]], const device Seg *segs [[buffer(4)]],"
         " constant Paint *paints [[buffer(5)]], constant Clip *clips [[buffer(6)]], constant Tex *tex [[buffer(7)]]) {\n"
-        "  constant Inst &i = insts[v.id]; Coverage c = cover(v, i, shapes, bands, segs, clips); constant Paint &q = paints[i.refs.y];\n"
-        "  Spot s = {v.p - i.rect.xy, i.rect.zw, q.col, tex[q.meta.z].t}; float4 o = %@(s) * i.color; o.a *= c.cov;\n"
+        "  constant Inst &i = insts[v.id]; Coverage c = cover(v, i, shapes, bands, segs, clips);\n"
+        "  Spot s = spot_of(v, i, paints, tex, g); float4 o = %@(s) * i.color; o.a *= c.cov;\n"
         "  return over((i.refs.x >> 16) & 255, dst, o); }\n", source, name, name];
-    id<MTLLibrary> lib = [self compile:wrap];
-    id<MTLRenderPipelineState> p = lib ? [self pipeline:lib fragment:[name stringByAppendingString:@"_fs"]] : nil;
+    NSString *wrong = nil;
+    id<MTLLibrary> lib = [self compile:wrap error:&wrong];
+    if (!lib) [self fail:[self explain:wrong source:source name:name]];
+    id<MTLRenderPipelineState> p = lib ? [self pipeline:lib vertex:@"draw_vs" fragment:[name stringByAppendingString:@"_fs"] samples:1] : nil;
     if (p) [_programs addObject:p];
     _programByText[key] = @(p ? _programs.count : 0);
     return _programByText[key].unsignedIntValue;
@@ -204,19 +268,31 @@ static Studio *shared;
     return (Slice){_arena[_turn], at};
 }
 
-- (id<MTLTexture>)borrow:(NSUInteger)w height:(NSUInteger)h mips:(bool)mips {
-    NSString *key = [NSString stringWithFormat:@"%lux%lu%d", (unsigned long)w, (unsigned long)h, mips];
+- (id<MTLTexture>)borrow:(NSUInteger)w height:(NSUInteger)h mips:(bool)mips { return [self borrow:MTLPixelFormatRGBA16Float width:w height:h mips:mips]; }
+
+- (id<MTLTexture>)borrow:(MTLPixelFormat)format width:(NSUInteger)w height:(NSUInteger)h mips:(bool)mips {
+    NSString *key = [NSString stringWithFormat:@"%lux%lu%d.%lu", (unsigned long)w, (unsigned long)h, mips, (unsigned long)format];
     NSMutableArray *pool = _free[key];
     if (!pool) _free[key] = pool = [NSMutableArray new];
+    _lentAt[key] = @(_epoch);
     id<MTLTexture> t = pool.lastObject;
     if (t) [pool removeLastObject];
     else {
-        t = [self texture:MTLPixelFormatRGBA16Float width:w height:h mips:mips
+        t = [self texture:format width:w height:h mips:mips
                     usage:MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget];
         t.label = key;
     }
     [_lent addObject:t];
     return t;
+}
+
+// Sheets of a size no recent frame asked for: a card that grew leaves one of every size it had.
+- (void)forget {
+    for (NSString *key in _free.allKeys) {
+        if (_epoch - _lentAt[key].unsignedLongLongValue < 20) continue;
+        [_retired addObjectsFromArray:_free[key]];
+        [_free removeObjectForKey:key];
+    }
 }
 
 - (id<MTLTexture>)texture:(MTLPixelFormat)f width:(NSUInteger)w height:(NSUInteger)h mips:(bool)m usage:(MTLTextureUsage)u {
@@ -248,9 +324,78 @@ typedef struct { id<MTLTexture> target; float w, h; } Target;
     [b encodeToCommandBuffer:_cb sourceTexture:src destinationTexture:dst];
 }
 
+// The outside of a bent picture and its folds are smoothed on their own sheet, which the next draw
+// puts down like a layer.
+- (id<MTLTexture>)mesh:(const struct Paint *)q record:(Slice)record inst:(Slice)inst globals:(struct Globals)g face:(id<MTLTexture>)face back:(id<MTLTexture>)back {
+    if (!_meshes) _meshes = [self pipeline:_library vertex:@"mesh_vs" fragment:@"mesh_fs" samples:4];
+    NSUInteger w = (NSUInteger)g.size.x, h = (NSUInteger)g.size.y;
+    if (_edges.width != w || _edges.height != h) {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:w height:h mipmapped:NO];
+        d.textureType = MTLTextureType2DMultisample;
+        d.sampleCount = 4;
+        d.usage = MTLTextureUsageRenderTarget;
+        d.storageMode = MTLStorageModeMemoryless;
+        _edges = [_device newTextureWithDescriptor:d];
+    }
+    id<MTLTexture> out = [self borrow:w height:h mips:false];
+    MTLRenderPassDescriptor *d = [MTLRenderPassDescriptor renderPassDescriptor];
+    d.colorAttachments[0].texture = _edges;
+    d.colorAttachments[0].resolveTexture = out;
+    d.colorAttachments[0].loadAction = MTLLoadActionClear;
+    d.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+    d.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+    id<MTLRenderCommandEncoder> e = [_cb renderCommandEncoderWithDescriptor:d];
+    [e setRenderPipelineState:_meshes];
+    [e setFrontFacingWinding:MTLWindingClockwise];
+    [e setVertexBuffer:inst.buffer offset:inst.offset atIndex:0];
+    [e setVertexBytes:&g length:sizeof g atIndex:1];
+    [e setVertexBuffer:record.buffer offset:record.offset atIndex:2];
+    [e setFragmentBuffer:inst.buffer offset:inst.offset atIndex:0];
+    [e setFragmentBuffer:record.buffer offset:record.offset atIndex:2];
+    [e setFragmentTexture:face atIndex:0];
+    [e setFragmentTexture:back atIndex:1];
+    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:(NSUInteger)(q->geo.x * q->geo.y) * 6];
+    [e endEncoding];
+    return out;
+}
+
+// Where a picture's ink lies, as a pyramid of sums.
+- (id<MTLTexture>)ink:(id<MTLTexture>)picture {
+    id<MTLTexture> map = [self borrow:MTLPixelFormatR16Float width:512 height:512 mips:true];
+    id<MTLComputeCommandEncoder> c = [_cb computeCommandEncoder];
+    [c setTexture:picture atIndex:0];
+    [c setTexture:map atIndex:1];
+    [self kernel:@"ink" on:c grid:MTLSizeMake(512, 512, 1)];
+    [c endEncoding];
+    id<MTLBlitCommandEncoder> b = [_cb blitCommandEncoder];
+    [b generateMipmapsForTexture:map];
+    [b endEncoding];
+    return map;
+}
+
+// Works out where every particle of one swarm is. They are drawn from `_motes` right after.
+- (void)place:(Slice)record count:(NSUInteger)count globals:(struct Globals)g a:(id<MTLTexture>)a b:(id<MTLTexture>)b inkA:(bool)ia inkB:(bool)ib {
+    id<MTLTexture> ma = ia ? [self ink:a] : _blank, mb = ib ? [self ink:b] : _blank;
+    if (_motes.length < count * 48) {
+        if (_motes) [_retired addObject:_motes];
+        _motes = [_device newBufferWithLength:count * 48 options:MTLResourceStorageModePrivate];
+    }
+    id<MTLComputeCommandEncoder> c = [_cb computeCommandEncoder];
+    [c setBuffer:record.buffer offset:record.offset atIndex:0];
+    [c setBytes:&g length:sizeof g atIndex:1];
+    [c setBuffer:_motes offset:0 atIndex:2];
+    [c setTexture:a atIndex:0];
+    [c setTexture:b atIndex:1];
+    [c setTexture:ma atIndex:2];
+    [c setTexture:mb atIndex:3];
+    [self kernel:@"motes" on:c grid:MTLSizeMake(count, 1, 1)];
+    [c endEncoding];
+}
+
 - (void)drawInto:(id<MTLTexture>)base cmds:(const uint32_t *)cmds count:(size_t)ncmds insts:(Slice)insts paints:(Slice)paints
            clips:(Slice)clips globals:(struct Globals)globals opaque:(bool)opaque {
     id<MTLTexture> slot[SLOTS] = {nil};
+    __strong id<MTLTexture> *slots = slot; // a block can't hold an array
     NSUInteger ntex = SLOTS + _images.count;
     Slice table = [self put:NULL length:ntex * sizeof(MTLResourceID)];
     Target stack[32] = {{base, globals.size.x, globals.size.y}};
@@ -263,10 +408,17 @@ typedef struct { id<MTLTexture> target; float w, h; } Target;
     #define OPEN() do { if (!enc) { enc = [self pass:stack[depth] clear:fresh opaque:opaque && depth == 0]; fresh = false; } } while (0)
     #define SHUT() do { if (enc) { [enc endEncoding]; enc = nil; } } while (0)
 
+    // Lists hold picture ids; passes that aren't drawn from the table need the pictures themselves.
+    id<MTLTexture> (^picture)(uint32_t) = ^id<MTLTexture>(uint32_t id_) {
+        id<MTLTexture> t = id_ < SLOTS ? slots[id_] : id_ - SLOTS < self->_images.count ? self->_images[id_ - SLOTS] : nil;
+        return t ?: self->_blank;
+    };
+    const struct Paint *records = (const struct Paint *)((uint8_t *)paints.buffer.contents + paints.offset);
+
     OPEN();
     while (at < ncmds) {
         uint32_t cmd = cmds[at];
-        if ((cmd == CMD_LAYER_BEGIN || cmd == CMD_SURFACE_BEGIN || cmd == CMD_BACKDROP) && cmds[at + 1] >= SLOTS) {
+        if ((cmd == CMD_LAYER_BEGIN || cmd == CMD_SURFACE_BEGIN || cmd == CMD_BACKDROP || cmd == CMD_MESH) && cmds[at + 1] >= SLOTS) {
             [self fail:[NSString stringWithFormat:@"one frame uses more than %d layers, surfaces and backdrops", SLOTS - 1]];
             SHUT();
             return;
@@ -360,8 +512,57 @@ typedef struct { id<MTLTexture> target; float w, h; } Target;
                 OPEN();
                 SHUT();
                 id<MTLTexture> b = [self borrow:stack[depth].target.width height:stack[depth].target.height mips:false];
-                [self blur:stack[depth].target into:b sigma:f[at + 2] clamp:true];
+                if (f[at + 2] > 0) [self blur:stack[depth].target into:b sigma:f[at + 2] clamp:true];
+                else {
+                    id<MTLBlitCommandEncoder> copy = [_cb blitCommandEncoder];
+                    [copy copyFromTexture:stack[depth].target sourceSlice:0 sourceLevel:0 toTexture:b destinationSlice:0 destinationLevel:0 sliceCount:1 levelCount:1];
+                    [copy endEncoding];
+                }
                 slot[cmds[at + 1]] = b;
+                at += 3;
+                break;
+            }
+            case CMD_MESH: { // slot, inst, record
+                OPEN();
+                SHUT();
+                struct Globals g = globals;
+                g.size.x = stack[depth].w;
+                g.size.y = stack[depth].h;
+                const struct Paint *q = records + cmds[at + 3];
+                Slice inst = {insts.buffer, insts.offset + cmds[at + 2] * sizeof(struct Inst)};
+                Slice record = {paints.buffer, paints.offset + cmds[at + 3] * sizeof(struct Paint)};
+                slot[cmds[at + 1]] = [self mesh:q record:record inst:inst globals:g face:picture(q->meta.y) back:picture(q->meta.z)];
+                at += 4;
+                break;
+            }
+            case CMD_SWARM: { // inst, record
+                OPEN();
+                SHUT();
+                struct Globals g = globals;
+                g.size.x = stack[depth].w;
+                g.size.y = stack[depth].h;
+                const struct Paint *q = records + cmds[at + 2];
+                const float *ids = (const float *)(q + 1), *d = ids + 4 * q->meta.z;
+                NSUInteger count = (NSUInteger)q->geo.z, inst = insts.offset + cmds[at + 1] * sizeof(struct Inst);
+                id<MTLTexture> a = q->meta.z > 0 ? picture((uint32_t)ids[0]) : _blank, b = q->meta.z > 1 ? picture((uint32_t)ids[4]) : _blank;
+                bool dust = q->geo.w > 0;
+                int ends = dust ? (int)d[8] : d[4] == 3 ? 1 : 0, sprite = dust ? 0 : (int)d[25];
+                [self place:(Slice){paints.buffer, paints.offset + cmds[at + 2] * sizeof(struct Paint)} count:count globals:g a:a b:b inkA:ends & 1 inkB:ends & 2];
+                OPEN();
+                if (!_swarms) _swarms = [self pipeline:_library vertex:@"motes_vs" fragment:@"motes_fs" samples:1];
+                [enc setRenderPipelineState:_swarms];
+                [enc setVertexBuffer:_motes offset:0 atIndex:0];
+                [enc setVertexBytes:&g length:sizeof g atIndex:1];
+                [enc setVertexBuffer:insts.buffer offset:inst atIndex:2];
+                [enc setFragmentBytes:&g length:sizeof g atIndex:1];
+                [enc setFragmentBuffer:insts.buffer offset:inst atIndex:2];
+                [enc setFragmentBuffer:_outlines.shapes offset:0 atIndex:3];
+                [enc setFragmentBuffer:_outlines.bands offset:0 atIndex:4];
+                [enc setFragmentBuffer:_outlines.segs offset:0 atIndex:5];
+                [enc setFragmentBuffer:clips.buffer offset:clips.offset atIndex:6];
+                [enc setFragmentBytes:&sprite length:sizeof sprite atIndex:7];
+                [enc setFragmentTexture:sprite == 2 ? b : a atIndex:0];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:count];
                 at += 3;
                 break;
             }
@@ -386,6 +587,7 @@ typedef struct { id<MTLTexture> target; float w, h; } Target;
 // the GPU has finished what it was already given; `launch check` describes frames and draws none.
 - (void)turn {
     _epoch++;
+    [self forget];
     if (_cb || !_retired.count) return;
     [self begin];
     [self commit:nil];
@@ -745,12 +947,12 @@ void studio_begin(void) { @autoreleasepool { [shared begin]; } }
 
 // One list is one instant. Several per frame, with weights that sum to 1, make motion blur.
 void studio_draw(const uint32_t *cmds, size_t ncmds, const struct Inst *insts, size_t ni, const struct Paint *paints, size_t np,
-                 const struct Clip *clips, size_t nc, float weight, uint32_t which, uint32_t of, uint32_t frame, uint32_t opaque) {
+                 const struct Clip *clips, size_t nc, float weight, uint32_t which, uint32_t of, uint32_t frame, float open, uint32_t opaque) {
     @autoreleasepool {
         Slice i = [shared put:insts length:ni * sizeof *insts];
         Slice p = [shared put:paints length:np * sizeof *paints];
         Slice c = [shared put:clips length:nc * sizeof *clips];
-        struct Globals g = {{shared->_w, shared->_h, shared->_scale, 0}, {frame, which, of, 0}};
+        struct Globals g = {{shared->_w, shared->_h, shared->_scale, open / of}, {frame, which, of, 0}};
         [shared drawInto:shared->_base cmds:cmds count:ncmds insts:i paints:p clips:c globals:g opaque:opaque != 0];
         [shared tally:weight first:which == 0 last:which + 1 == of];
     }
