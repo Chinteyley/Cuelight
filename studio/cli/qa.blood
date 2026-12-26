@@ -2,9 +2,9 @@
 namespace studio.cli
 
 /// Decodes the finished video once and runs every check on it. A pass is remembered for `ship`.
-/// `motion`, `figure` and `cue` are checks on one file.
+/// `motion`, `moves`, `figure` and `cue` are checks on files.
 pub fn qa(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
-    if !args.is_empty() && one_of(["motion", "figure", "cue"], args[0]) { return judge(args)? }
+    if !args.is_empty() && one_of(["motion", "moves", "figure", "cue"], args[0]) { return judge(args)? }
     let usage = "cue qa <film> [--video out.mp4] [--long] [--silent]"
     let w = Words { list: args }
     let video = w.value("--video", usage)? ?? "out.mp4"

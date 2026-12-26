@@ -1,0 +1,30 @@
+namespace kit
+
+test "a rail goes one way at a time and is at each stop on its second" {
+    let stops = [stop_at(0.0, 0.0, 0.0), stop_at(2.0, 300.0, 200.0), stop_at(2.5, 300.0, 1200.0)]
+    assert rail(0.5, 500.0, stops) == (0.0, 0.0)
+    // 500 units at 500 a second: it leaves at 1.0 and turns the corner at 1.6
+    for (t, x, y) in [(1.3f64, 150.0f64, 0.0f64), (1.6, 300.0, 0.0), (1.8, 300.0, 100.0), (2.0, 300.0, 200.0), (9.0, 300.0, 1200.0)] {
+        let p = rail(t, 500.0, stops)
+        assert std.f64.abs(p.0 - x) < 1e-6 && std.f64.abs(p.1 - y) < 1e-6
+    }
+    // No time for 1000 units at that speed, so it goes faster rather than late
+    assert std.f64.abs(rail(2.25, 500.0, stops).1 - 700.0) < 1e-6
+}
+
+test "a shadow grows as its puppet nears the lamp" {
+    let l = lantern(0.0, 0.0, 0.0)
+    assert l.grows(0.0) == 1.0
+    assert std.f64.abs(l.grows(0.8) - 2.0) < 1e-9
+    assert l.grows(5.0) < 11.0
+}
+
+test "a scan shows each strip as it was when the light passed it, and nothing it hasn't reached" {
+    let c = draw.Canvas.new(100.0, 100.0)
+    for (t, drawn, last) in [(-0.1f64, 0u64, 0.0f64), (0.5, 5, 0.4), (3.0, 10, 0.9)] {
+        let whens: Vec<f64> = []
+        scan(mut c, rect(0.0, 0.0, 100.0, 100.0), t, 1.0, Slit { strips: 10 }) { _, when => whens.push(when) }
+        assert whens.len() == drawn
+        if drawn > 0 { assert whens[0] == 0.0 && std.f64.abs(whens[whens.len() - 1] - last) < 1e-9 }
+    }
+}

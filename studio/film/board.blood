@@ -1,0 +1,31 @@
+/// The board `cue pitch` lays its cells on: a dark ground, and under each window a number large
+/// enough to call out, the direction's name, and a line on how it moves.
+namespace film
+
+@derive(std.Json)
+struct Board { w: f64, h: f64, cells: Vec<BoardCell> }
+
+/// A window, in the board's own pixels. The caption hangs under it.
+@derive(std.Json)
+struct BoardCell { x: f64, y: f64, w: f64, h: f64, number: str, name: str, line: str }
+
+fn read_board(text: str) -> Board fails { Wrong } {
+    std.json.decode<Board>(text) catch { _ => { fail oops("the board isn't one that cue pitch wrote") } }
+}
+
+fn Board.paint(b: Board, mut c: draw.Canvas) needs { draw.Stage } {
+    c.fill(draw.ink(draw.hex(0x101012)))
+    for k in b.cells {
+        let y = k.y + k.h
+        let _ = c.text(k.number, k.x + 2.0, y + 62.0, draw.font("system", 66.0, weight: 800.0), draw.ink(draw.WHITE))
+        let _ = c.text(k.name, k.x + 62.0, y + 36.0, draw.font("system", 29.0, weight: 700.0), draw.ink(draw.WHITE))
+        let face = draw.font("system", 21.0, weight: 500.0)
+        // A long line gives up its end, not its size
+        let line = k.line.clone()
+        while line != "" && draw.Stage.layout(line, face, 0.0, .Left).width() > k.w - 64.0 {
+            let words = line.split(" · ")
+            line = std.text.join(words.slice(0, words.len() - 1), " · ")
+        }
+        let _ = c.text(line, k.x + 63.0, y + 65.0, face, draw.ink(draw.hex(0xD5D5DA)))
+    }
+}
