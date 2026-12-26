@@ -1,5 +1,5 @@
 /// The record of a simulation: where every corner was, many times a second, so that any moment can be
-/// read without the ones before it. [[jelly]] and [[inflate]] solve once, in the film's setup, and the
+/// read without the ones before it. [[jelly]], [[inflate]] and [[cover]] solve once, in the film's setup, and the
 /// record is kept in `.build/soft` under a name made from everything it depends on. The same film finds it
 /// there; a changed one works it out anew.
 namespace world
@@ -93,17 +93,17 @@ fn unpack(w: [u64]) -> Option<Vec<Bake>> {
     .Some(out)
 }
 
-/// Something to work out: a jelly, a balloon. [[World.settle]] looks for its record first.
-enum Job { Jelly { it: Wobbling }, Balloon { it: Filling } }
+/// Something to work out: a jelly, a balloon, a cloth. [[World.settle]] looks for its record first.
+enum Job { Jelly { it: Wobbling }, Balloon { it: Filling }, Drape { it: Draped } }
 
 fn Job.key(j: Job) -> u64 {
     let d = Digest {}
     d.word(SOLVER)
-    match j { .Jelly { it } => { d.word(1); it.sign(mut d) }, .Balloon { it } => { d.word(2); it.sign(mut d) } }
+    match j { .Jelly { it } => { d.word(1); it.sign(mut d) }, .Balloon { it } => { d.word(2); it.sign(mut d) }, .Drape { it } => { d.word(3); it.sign(mut d) } }
     d.h
 }
 
 /// Works it out, one part to a core. Parts don't touch, so the answer never depends on which is first.
 fn Job.solve(j: Job) -> Vec<Bake> needs { std.tasks.Tasks } {
-    match j { .Jelly { it } => it.solve(), .Balloon { it } => it.solve() }
+    match j { .Jelly { it } => it.solve(), .Balloon { it } => it.solve(), .Drape { it } => it.solve() }
 }

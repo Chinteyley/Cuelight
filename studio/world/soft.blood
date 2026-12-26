@@ -1,5 +1,6 @@
-/// Soft things: words and shapes made of jelly. The motion is worked out once, in the film's setup, and any
-/// moment can be read from it after that, so a frame drawn alone is the frame in the film.
+/// Soft things: words and shapes made of jelly, foil balloons, and cloth. The motion is worked out once, in
+/// the film's setup, and any moment can be read from it after that, so a frame drawn alone is the frame in
+/// the film.
 ///
 /// ```blood
 /// // Once, in the film's setup
@@ -34,7 +35,7 @@ pub struct Jelly {
     pub cubes: u64 = 14
 }
 
-/// Soft parts and their motion, from [[jelly]] or [[inflate]].
+/// Soft parts and their motion, from [[jelly]], [[inflate]] or [[cover]].
 pub struct Soft { parts: Vec<SoftPart> }
 /// `skin` is what shows, as it was made; `hold` ties it to the points of the record.
 struct SoftPart { skin: Mesh, hold: Hold, bake: Bake }
@@ -43,6 +44,8 @@ enum Hold {
     Cubes { inside: Lattice }
     /// Its corners are the points themselves: this one of them each.
     Points { of: Vec<u32> }
+    /// The points are a sheet, so many across and so many down.
+    Sheet { nx: u64, nz: u64, thick: f64 }
 }
 
 pub fn Soft.len(s: Soft) -> u64 { s.parts.len() }
@@ -53,7 +56,7 @@ pub fn Soft.at(s: Soft, i: u64, t: f64) -> Shape { built(s.parts[i].posed(t)) }
 
 fn SoftPart.posed(p: SoftPart, t: f64) -> Mesh {
     let now = p.bake.at(t)
-    match p.hold { .Cubes { inside } => inside.carry(p.skin, now), .Points { of } => p.skin.pulled(of, now) }
+    match p.hold { .Cubes { inside } => inside.carry(p.skin, now), .Points { of } => p.skin.pulled(of, now), .Sheet { nx, nz, thick } => sheeted(nx, nz, now, thick) }
 }
 
 /// The same triangles with corner `i` at point `of[i]`, and the light of where they are now.
@@ -112,6 +115,51 @@ fn foiled(word: Standing, seconds: f64, fine: u64, fill: (u64, f64) -> f64) -> (
         when.push(move mine)
     }
     (Soft { parts: move parts }, .Balloon { it: Filling { foils: move foils, tall, fill: move when } })
+}
+
+@derive(Copy)
+pub struct Cloth {
+    /// Its sides in metres: what is under it, up one side and down the other, and some more to lie on the floor.
+    pub wide: f64 = 0.6
+    pub deep: f64 = 0.6
+    /// How it is turned over what is under it, in degrees. 45 puts a corner in front.
+    pub turn: f64 = 0.0
+    /// The spot that gets pulled, from its middle: (0, 0). (1, 1) is the back corner on the right.
+    pub by: (f64, f64) = middle()
+    /// How much the hand takes, as a radius in metres.
+    pub grip: f64 = 0.02
+    /// 0 hangs like silk, 0.1 falls in broad folds like felt.
+    pub stiff: f64 = 0.03
+    /// How much air it catches: 1 is light satin, 0.3 heavy velvet.
+    pub air: f64 = 1.0
+    /// Threads along its longer side. Twice as many takes some eight times the wait.
+    pub fine: u64 = 120
+}
+priv fn middle() -> (f64, f64) { (0.0, 0.0) }
+
+/// A cloth that lies over things and is pulled off. `over` is the rough shape of what is under it, standing
+/// still; the film starts with the cloth at rest. `pull(t)` is how far the hand has moved the spot it holds,
+/// in metres from where that lay, and none while it doesn't hold it. Let go and it flies on. The answer has
+/// one part.
+///
+/// ```blood
+/// let sheet = cover([mover(.Box { w: 0.08, h: 0.16, d: 0.02 }, at(0.0, 0.08, 0.0))], 4.0) { t =>
+///     if t < 1.0 { .None } else { let k = (t - 1.0) * (t - 1.0); .Some((0.6 * k, 1.8 * k, -1.2 * k)) }
+/// }
+/// s.add(sheet.at(0, t), satin(hex(0xB3122E)))
+/// ```
+pub fn cover(over: [Mover], seconds: f64, how: Cloth = Cloth {}, pull: f64 -> Option<(f64, f64, f64)>) -> Soft needs { World } {
+    let (parts, job) = draped(over, seconds, how, pull)
+    parts.moving(World.settle(job))
+}
+
+fn draped(over: [Mover], seconds: f64, how: Cloth, pull: f64 -> Option<(f64, f64, f64)>) -> (Soft, Job) {
+    let cell = std.f64.max(how.wide, how.deep) / std.num.clamp(how.fine, 20, 240).to_f64()
+    let (nx, nz) = (std.f64.round(how.wide / cell).to_u64() + 1, std.f64.round(how.deep / cell).to_u64() + 1)
+    let tugs: Vec<Option<D3>> = []
+    for k in 0..=std.f64.ceil(std.f64.max(seconds, 0.1) * WEAVE_RATE).to_u64() { tugs.push(if pull(k.to_f64() / WEAVE_RATE) is .Some(p) { .Some(d3(p.0, p.1, p.2)) } else { .None }) }
+    let part = SoftPart { skin: Mesh.new(), hold: .Sheet { nx, nz, thick: 0.2 * cell }, bake: nothing() }
+    (Soft { parts: [move part] }, .Drape { it: Draped { wide: how.wide, deep: how.deep, nx, nz, over: over.to_vec(), how, tugs: move tugs } })
 }
 
 priv fn soften(move skins: Vec<Mesh>, place: Place, seconds: f64, how: Jelly, movers: f64 -> Vec<Mover>) -> Soft needs { World } {

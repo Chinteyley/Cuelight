@@ -130,3 +130,30 @@ test "a letter as round as it is deep has nothing across its holes" {
         }
     }
 }
+
+test "a cloth lies still until it is pulled, clears what was under it, and is never inside it or stretched" {
+    let under = mover(.Box { w: 0.08, h: 0.16, d: 0.03 }, at(0.0, 0.08, 0.0))
+    let (s, job) = draped([under], 1.1, Cloth { wide: 0.4, deep: 0.4, fine: 40 }) { t =>
+        let k = (t - 0.3) * (t - 0.3)
+        if t < 0.3 { .None } else { .Some((0.6 * k, 2.4 * k, -0.9 * k)) }
+    }
+    let bakes = provide { std.tasks.PoolTasks } { job.solve() }
+    let bake = bakes[0]
+    let twice = provide { std.tasks.PoolTasks } { job.solve() }
+    assert pack(bakes) == pack(twice)
+    let calm_ = bake.at(0.0)
+    let again = bake.at(0.25)
+    for i in 0..calm_.len() { assert calm_[i].minus(again[i]).len() < 1e-9 }
+    // It hangs to the floor on all sides, over the top of the box
+    let (low, high) = (1e9f64, 0.0f64)
+    for p in calm_ { low = std.f64.min(low, p.y); high = std.f64.max(high, p.y) }
+    assert low < 0.01 && high > 0.16 && high < 0.19
+    for k in 0..12u64 {
+        let now = bake.at(k.to_f64() * 0.1)
+        for p in now { assert p.y > 0.0 && !(std.f64.abs(p.x) < 0.039 && p.y < 0.159 && std.f64.abs(p.z) < 0.014) }
+        let (sum, n) = (0.0f64, 0.0f64)
+        for i in 0..now.len() { if i % 41 != 40 { sum += now[i].minus(now[i + 1]).len() / 0.01; n += 1.0 } }
+        assert std.f64.abs(sum / n - 1.0) < 0.03
+    }
+    for p in bake.at(1.1) { assert p.y > 0.16 || std.f64.hypot(p.x, p.z) > 0.05 }
+}

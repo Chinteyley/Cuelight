@@ -294,7 +294,7 @@ priv fn dragged(slid: D3, pushed_: D3, grip: f64) -> D3 {
 }
 
 /// How far from its middle a mover reaches.
-priv fn Mover.reach(m: Mover) -> f64 {
+fn Mover.reach(m: Mover) -> f64 {
     let r = match m.solid { .Box { w, h, d } => 0.5 * std.f64.sqrt(w * w + h * h + d * d), .Ball { r } => r, .Disc { r, h } => std.f64.hypot(r, h * 0.5) }
     r * std.f64.max(m.m.x_axis.length().to_f64(), std.f64.max(m.m.y_axis.length().to_f64(), m.m.z_axis.length().to_f64()))
 }
