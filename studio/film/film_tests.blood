@@ -33,6 +33,13 @@ test "a moment outside the film or an unknown id says so" {
     }
 }
 
+test "notes on a render that are cut short or of another kind count as none" {
+    let whole = write_notes("abc", ["11", "", "33"])
+    let .Some(back) = read_notes("out.mp4", whole) else { std.r#test.fail_msg("not read back"); return }
+    assert back.path == "out.mp4" && back.sum == "abc" && back.prints == ["11", "", "33"]
+    for torn in ["", whole.replace("end\n", "end"), whole.replace("33\nend\n", "3"), whole.replace("prints 1", "prints 0")] { assert read_notes("out.mp4", torn) is .None }
+}
+
 test "a frame is named by the event before it" {
     let m = marks()?
     std.r#test.assert_eq("on", m.name(120), "2.00s  win-big.1")

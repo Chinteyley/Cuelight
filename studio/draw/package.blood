@@ -11,10 +11,10 @@ Package {
     ffi: Ffi {
         symbols: ["studio_*"]
         macos: Link {
-            c_sources: ["host/host.m", "host/type.m", "host/outlines.m", "host/footage.m"]
+            c_sources: ["host/host.m", "host/type.m", "host/outlines.m", "host/footage.m", "host/prints.m", "host/reel.m"]
             include_dirs: ["host"]
             c_flags: ["-std=c23", "-fobjc-arc", "-O2"]
-            frameworks: ["Foundation", "Metal", "MetalPerformanceShaders", "CoreText", "CoreGraphics", "CoreVideo", "CoreMedia", "AVFoundation", "ImageIO", "UniformTypeIdentifiers"]
+            frameworks: ["Foundation", "Metal", "MetalPerformanceShaders", "CoreText", "CoreGraphics", "CoreVideo", "CoreMedia", "AVFoundation", "VideoToolbox", "ImageIO", "UniformTypeIdentifiers"]
         }
     }
 }
