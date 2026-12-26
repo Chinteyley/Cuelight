@@ -1,0 +1,34 @@
+namespace studio.cli
+
+test "an install that was killed leaves nothing the next one could take for whole" {
+    provide { std.sys.Host } {
+        let dir = private_dir()?
+        defer { delete_tree(dir) }
+        let first = staging("$dir/raw")?
+        std.sys.write_text("$first/cards.archive", "half")?
+        let second = staging("$dir/raw")?
+        assert second != first && std.sys.Fs.exists(second)?
+        assert !std.sys.Fs.exists("$first/cards.archive")? && !std.sys.Fs.exists("$second/cards.archive")?
+    }
+}
+
+test "an archive can't write outside the folder it is opened in" {
+    provide { std.sys.Host } {
+        let dir = private_dir()?
+        defer { delete_tree(dir) }
+        std.sys.Fs.make_dir_all("$dir/in/link")?
+        std.sys.write_text("$dir/in/link/note", "evil")?
+        // One entry climbs out by name, one is written through a link an earlier entry made
+        assert run("/usr/bin/tar", ["-cf", "$dir/up.tar", "-C", "$dir/in", "-P", "-s", "|link/note|../climbed|", "link/note"])?
+        assert run("/usr/bin/tar", ["-cf", "$dir/through.tar", "-C", "$dir/in", "link/note"])?
+        delete_tree("$dir/in/link")
+        assert run("ln", ["-s", "..", "$dir/in/link"])?
+        assert run("/usr/bin/tar", ["-cf", "$dir/linked.tar", "-C", "$dir/in", "link", "@$dir/through.tar"])?
+        for name in ["up", "linked"] {
+            std.sys.Fs.make_dir_all("$dir/out")?
+            assert !unpack("$dir/$name.tar", "$dir/out").ok
+            assert !std.sys.Fs.exists("$dir/climbed")? && !std.sys.Fs.exists("$dir/note")?
+            delete_tree("$dir/out")
+        }
+    }
+}

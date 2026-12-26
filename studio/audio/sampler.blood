@@ -117,9 +117,12 @@ priv fn lengthened(xs: [f32], t: Recording, want: u64) -> Vec<f32> {
     out
 }
 
+/// Source frames per sample up to the attack: a note that slides starts where the slide does.
+fn Played.first_step(p: Played) -> f64 { p.step * std.f64.exp2(-p.glide / 12.0) }
+
 /// How long `p` lasts before and after its attack, in samples.
 fn Played.span(p: Played, t: Recording) -> (u64, u64) {
-    let before = lo(t.lead.to_f64() / p.step, p.reach * SR)
+    let before = lo(t.lead.to_f64() / p.first_step(), p.reach * SR)
     let rest = (t.frames - std.num.min(t.lead, t.frames)).to_f64() / p.step
     let loops = t.loop_to > t.loop_from
     let after = if p.hold > 0.0 {
@@ -149,7 +152,7 @@ priv fn played(xs: [f32], t: Recording, p: Played) -> Vec<f32> {
     // Silence on both sides, for the taps that reach past the ends
     let src: Vec<f32> = Vec.filled((have + pad * 2 + 2) * 2, 0.0)
     for i in 0..long.len() { src[pad * 2 + i] = long[i] }
-    let start = t.lead.to_f64() - before.to_f64() * p.step
+    let start = t.lead.to_f64() - before.to_f64() * p.first_step()
     let let_go = if p.hold > 0.0 { before.to_f64() + p.hold * SR } else { n.to_f64() * 2.0 }
     let fall = hi(1.0, p.release * SR)
     let arrive = hi(1.0, if p.hold > 0.0 { let_go } else { before.to_f64() })
