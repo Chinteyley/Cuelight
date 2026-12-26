@@ -32,6 +32,12 @@ pub struct Shot {
     pub denoise: f64 = 1.0
 }
 
+/// The frame at `seconds` of a shot made with Bloodshot, for smoke and steam that need a real
+/// simulation: `bloodshot/smoke.blood` in the film's folder is `"smoke"`. `launch` makes the clip.
+pub fn bloodshot(name: str, seconds: f64) -> draw.Image needs { draw.Stage } {
+    draw.Stage.footage(".build/bloodshot/$name.mov", seconds)
+}
+
 /// Everything a scene may ask of the 3D engine. Each answer depends only on what was asked.
 pub service World {
     /// This shot's picture, if this frame already has one.

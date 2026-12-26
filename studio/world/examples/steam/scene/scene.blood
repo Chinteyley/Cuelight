@@ -1,0 +1,4 @@
+/// A mug from this studio with simulated steam from Bloodshot: `launch sheet world/examples/steam`.
+namespace scene
+
+pub fn main() -> u8 { provide { film.Live } { film.run({ move f => try world.steam_setup(move f) }, world.steaming) } }
