@@ -68,7 +68,12 @@ fn taken(film: str, picture: std.json.Value, heard: std.json.Value) -> (str, Vec
         for k in ["arrange", "track", "sections", "chords", "bassline", "melody"] { if at(raw, "score.$k") is .Some(v) { if !v.is_array() || v.len() > 0 { composed.push(k.clone()) } } }
         if at(raw, "score").is_none() && (at(score, "style").is_some() || at(score, "arrange").is_some()) { out = with_value(out, ["score"], .Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() })? }
         for i in 0..keys.len() {
-            if keys[i] == "style" { out = with_value(out, ["score", "style"], values[i])? }
+            if keys[i] == "style" {
+                out = with_value(out, ["score", "style"], values[i])?
+                // The treatment names the same style again, and lint holds the two together
+                let palette = text_at(raw, "treatment.palette")
+                if palette != "" && palette == text_at(raw, "score.style") { out = with_value(out, ["treatment", "palette"], values[i])? }
+            }
             else if keys[i] == "arrange" && composed.is_empty() { out = with_value(out, ["score", "arrange"], values[i])? }
             else if keys[i] == "arrange" { left.push("score.arrange, because the film has its own ${std.text.join(composed, ", ")}") }
             else { left.push("score.${keys[i]}, which was written for the pitch's few seconds") }
