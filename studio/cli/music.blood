@@ -17,6 +17,8 @@ pub fn gen(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process
 /// What each palette sounds like as produced music, for a film whose treatment has no brief.
 priv fn genre(style: str) -> str {
     match style {
+        "live-band" => "upbeat live band, acoustic drums and hand percussion, picked bass, bright piano hook, strings and brass lift, confident launch",
+        "live-playful" => "playful acoustic, upright bass, brushes, pizzicato strings, marimba and clarinet, light and charming",
         "lofi-warm" => "lofi hip-hop, dusty swung drums, Rhodes piano, warm tape, intimate",
         "glass-minimal" => "minimal ambient electronica, glassy mallets, soft pulses, spacious and calm",
         "cinematic" => "cinematic hybrid orchestral, strings, felt piano, big low percussion, emotional build",

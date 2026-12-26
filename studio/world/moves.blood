@@ -35,6 +35,8 @@ pub struct Actor {
     pub feet: (str, str) = FEET
     /// Bones that turn the eyes. Empty names for a face without them.
     pub eyes: (str, str) = EYES
+    /// How many degrees the eyes turn before one sinks into the face.
+    pub dart: f64 = 6.0
     /// What swings by itself once the acting is [[Actor.alive]]: `[flap("ear.L", .Left), flap("ear.R", .Right)]`.
     pub loose: Vec<Loose> = []
 }

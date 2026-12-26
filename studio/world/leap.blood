@@ -7,7 +7,7 @@ priv fn ways(a: (f64, f64, f64), b: (f64, f64, f64), k: f64) -> (f64, f64, f64) 
 
 @derive(Copy)
 pub struct Leaping {
-    /// How high it goes, as a share of its own height.
+    /// How high it goes, as a share of its own height: 0.01 at least.
     pub high: f64 = 0.36
     /// How strong gravity is: 1 is the real thing. A small character is quick; less makes it float.
     pub gravity: f64 = 1.0
@@ -28,11 +28,12 @@ const WAIT: f64 = 3.0 / 60.0
 /// if hop.meets(0.52) is .Some(t0) { … }                      // when the top of the head gets there: move what it hits
 /// ```
 pub fn Actor.leap(a: Actor, lands: f64, how: Leaping = Leaping {}) -> Leap {
-    let g = 9.81 * how.gravity
-    let high = how.high * a.stands
+    let g = 9.81 * std.f64.max(how.gravity, 0.05)
+    let share = std.f64.max(how.high, 0.01)
+    let high = share * a.stands
     let v = std.f64.sqrt(2.0 * g * high)
     // A small hop needs no deep knees
-    let deep = 0.15 * a.stands * std.f64.clamp(std.f64.sqrt(how.high / 0.36), 0.45, 1.0)
+    let deep = 0.15 * a.stands * std.f64.min(std.f64.sqrt(share / 0.36), 1.0)
     Leap { lands, high, g, v, deep, push: 2.0 * deep / v, air: 2.0 * v / g, who: a.clone() }
 }
 
@@ -65,7 +66,7 @@ pub fn Leap.height(h: Leap, t: f64) -> f64 { if t <= h.leaves() || t >= h.lands 
 fn Leap.length(h: Leap, t: f64) -> f64 {
     let (y, v) = h.weight(t)
     let quick = if t < h.leaves() - h.push { 0.0 } else { v / h.v }
-    1.0 - 0.72 * std.f64.max(-y, 0.0) / h.who.stands + 0.10 * quick * quick + if t > h.lands { std.f64.max(y, 0.0) / h.who.stands } else { 0.0 }
+    1.0 - 0.72 * std.f64.max(-y, 0.0) / h.who.stands + std.f64.min(0.10, 0.5 * h.high / h.who.stands) * quick * quick + if t > h.lands { std.f64.max(y, 0.0) / h.who.stands } else { 0.0 }
 }
 
 /// How high the top of it gets, in metres, for something to touch.
@@ -77,7 +78,7 @@ pub fn Leap.meets(h: Leap, high: f64) -> Option<f64> {
     let n = 400u64
     for i in 0..n {
         let t = h.leaves() - h.push + (h.push + h.air * 0.5) * i.to_f64() / (n - 1).to_f64()
-        if h.length(t) * h.who.stands + h.height(t) >= high { return .Some(t) }
+        if h.length(t) * h.who.stands + h.height(t) >= high - 1e-5 { return .Some(t) }
     }
     .None
 }
@@ -87,10 +88,10 @@ priv fn within(t: f64, from: f64, to: f64, over: f64) -> f64 { soft((t - from) /
 
 pub fn Leap.pose(h: Leap, t: f64) -> Pose {
     let a = h.who
-    let p = Pose.new().stand(a.feet.0).stand(a.feet.1)
     let s = t - h.leaves()
     let r = t - h.lands
-    if t <= h.starts() || r > 1.6 { return p }
+    // Until it begins, and once it is over, the feet are whoever's they were; it takes them over gently
+    if t <= h.starts() || r > 1.6 { return Pose.new() }
     let (y, _) = h.weight(t)
     let k = h.length(t)
     let units = a.tall / a.stands
@@ -100,14 +101,14 @@ pub fn Leap.pose(h: Leap, t: f64) -> Pose {
     let tuck = if s > 0.0 && r < 0.0 { 0.05 * a.tall * std.f64.min(h.high / a.stands / 0.36, 1.0) * std.f64.pow(std.f64.sin(air * std.f64.PI), 1.5) } else { 0.0 }
     // One foot is down first
     let first = if s > 0.0 && r < 0.0 { std.f64.min(up, h.v * 2.0 / 60.0 * units) * soft((air - 0.6) / 0.35) } else { 0.0 }
-    p = Pose.new().stand(a.feet.0, y: up + tuck * 0.8 - first, z: -tuck * 0.3).stand(a.feet.1, y: up + tuck * 1.15, z: -tuck * 0.7)
+    let p = Pose.new().stand(a.feet.0, y: up + tuck * 0.8 - first, z: -tuck * 0.3).stand(a.feet.1, y: up + tuck * 1.15, z: -tuck * 0.7)
         .shift(a.hips, y: if s > 0.0 && r < 0.0 { up } else { -0.5 * std.f64.max(-y, 0.0) * units })
         .squash(k).grow(a.head, x: std.f64.pow(k, 0.3) - 1.0, y: std.f64.pow(k, -0.6) - 1.0, z: std.f64.pow(k, 0.3) - 1.0)
     // Down with the knees, open on the way up, over the feet to land
     let load = within(t, h.starts(), h.leaves() - h.push * 0.5, 0.13)
     let open = within(t, h.leaves() - h.push, h.lands - h.air * 0.35, 0.10)
     let brace = within(t, h.lands - h.air * 0.3, h.lands + 0.10, 0.14)
-    p = p.turn(a.chest, x: 15.0 * load - 9.0 * open + 13.0 * brace).turn(a.head, x: 5.0 * load - 13.0 * open + 9.0 * brace)
+    p = p.turn(a.chest, x: 15.0 * load - 9.0 * open + 13.0 * brace).turn(a.head, x: 5.0 * load - 3.0 * open + 9.0 * brace)
     let held = soft((t - h.starts()) / 0.16) * (1.0 - soft((r - 0.22) / 0.40))
     for side in [Side.Left, Side.Right] {
         // One arm is ahead of the other and gets a little higher
@@ -120,7 +121,7 @@ pub fn Leap.pose(h: Leap, t: f64) -> Pose {
         let x = match side { .Left => 1.0, .Right => -1.0 }
         p = p.aim(arm, (upper.0 * x, upper.1, upper.2), held).aim(elbow, (lower.0 * x, lower.1, lower.2), held)
     }
-    p
+    p.lightly(soft((t - h.starts()) / 0.12) * (1.0 - soft((r - 1.2) / 0.4)))
 }
 
 @derive(Copy)
@@ -129,26 +130,32 @@ pub struct Spinning { pub turns: f64 = 2.0, pub long: f64 = 1.1 }
 /// Round and round from second 0, `turns` times: it winds up the other way, pulls its arms in to go faster,
 /// comes round a little too far, and steps back. `long` is until it is there.
 pub fn Actor.spin(a: Actor, t: f64, how: Spinning = Spinning {}) -> Pose {
-    let wind = 0.20
-    let go = std.f64.clamp((t - wind - 0.05) / (how.long - wind - 0.05), 0.0, 1.0)
+    let long = std.f64.max(how.long, 0.1)
+    if t <= 0.0 { return Pose.new() }
+    if t > long + 0.7 { return Pose.new().face(how.turns * 360.0) }
+    // A quick one has less time for all of it
+    let q = std.f64.min(long / 1.1, 1.0)
+    let wind = 0.20 * q
+    let go = std.f64.clamp((t - wind - 0.05 * q) / (long - wind - 0.05 * q), 0.0, 1.0)
     // Quick to start, slow to stop
     let round = 1.0 - std.f64.pow(1.0 - go, 2.2) * (1.0 + 2.2 * go * 0.9)
-    let back = soft((t - how.long) / 0.30)
+    let back = soft((t - long) / 0.30)
     let yaw = -25.0 * soft(t / wind) * (1.0 - soft(go * 4.0)) + round * (how.turns * 360.0 + 20.0) - 20.0 * back
-    let fast = within(t, wind, how.long - 0.25, 0.14)
-    let low = within(t, 0.0, wind, 0.12) + 0.5 * within(t, how.long - 0.1, how.long + 0.1, 0.12)
+    let fast = within(t, wind, long - 0.25 * q, 0.14 * q)
+    let low = within(t, 0.0, wind, 0.12 * q) + 0.5 * within(t, long - 0.1 * q, long + 0.1, 0.12 * q)
     // Little steps, one foot and then the other
     let step = std.f64.max(sin(round * how.turns * 2.0), 0.0) * fast
     let other = std.f64.max(-sin(round * how.turns * 2.0), 0.0) * fast
     let p = Pose.new().stand(a.feet.0, y: 0.03 * a.tall * step).stand(a.feet.1, y: 0.03 * a.tall * other).shift(a.hips, y: -0.03 * a.tall * low)
-        .turn(a.chest, x: 6.0 * low - 4.0 * fast, y: -14.0 * soft(t / wind) * (1.0 - soft(go * 3.0)) + 10.0 * back * (1.0 - soft((t - how.long - 0.3) / 0.3)))
+        .turn(a.chest, x: 6.0 * low - 4.0 * fast, y: -14.0 * soft(t / wind) * (1.0 - soft(go * 3.0)) + 10.0 * back * (1.0 - soft((t - long - 0.3) / 0.3)))
         .squash(1.0 - 0.06 * low + 0.04 * fast).face(yaw)
-    let held = soft(t / 0.12) * (1.0 - soft((t - how.long - 0.1) / 0.4))
+    let held = soft(t / (0.12 * q)) * (1.0 - soft((t - long - 0.1) / 0.4))
     // Wide to wind up, in for speed, wide again to stop
-    let wide = 1.0 - 0.75 * within(t, wind + 0.1, how.long - 0.3, 0.16)
+    let wide = 1.0 - 0.75 * within(t, wind + 0.1 * q, long - 0.3 * q, 0.16 * q)
     let up = (0.35 + 0.65 * wide, -0.75 + 0.55 * wide, 0.45 - 0.35 * wide)
     let low_ = (0.9 * wide - 0.1, -0.1 + 0.1 * wide, 0.9 - 0.75 * wide)
     p.aim(a.arms.0, up, held).aim(a.elbows.0, low_, held).aim(a.arms.1, (-up.0, up.1 + 0.12, up.2), held).aim(a.elbows.1, (-low_.0, low_.1 + 0.15, low_.2), held)
+        .lightly(soft(t / (0.12 * q)) * (1.0 - soft((t - long - 0.4) / 0.3)))
 }
 
 /// Any number between -0.5 and 0.5, always the same for `n`.
@@ -182,15 +189,17 @@ pub fn Actor.looks(a: Actor, t: f64, at: [Glance]) -> Pose {
         from = (g.right, g.up)
     }
     let shown = (head.0 * 0.75 + chest.0 * 0.25, head.1 * 0.8 + chest.1 * 0.2)
-    let left = (std.f64.clamp(eye.0 - shown.0, -8.0, 8.0), std.f64.clamp(eye.1 - shown.1, -8.0, 8.0))
     // Eyes are never quite still
     let i = std.f64.floor(t / 1.3)
     let on = soft((t - i * 1.3 - 0.4 * (dart(i) + 0.5)) / 0.05)
     let (jx, jy) = (3.0 * mix(dart(i + 6.0), dart(i + 7.0), on), 2.0 * mix(dart(i + 50.0), dart(i + 51.0), on))
+    let (ex, ey) = (eye.0 - shown.0 + jx, eye.1 - shown.1 - jy)
+    // No further than the face lets them, whichever way
+    let fit = std.f64.min(a.dart / std.f64.max(std.f64.hypot(ex, ey), 0.001), 1.0)
     let p = Pose.new().turn(a.head, x: -head.1 * 0.8 + dip_, y: head.0 * 0.75).turn(a.chest, x: -chest.1 * 0.2, y: chest.0 * 0.25)
-    if blink > 0.0 { p = p.show("blink", blink) }
     if a.eyes.0 == "" { return p }
-    p.turn(a.eyes.0, x: -left.1 + jy, y: left.0 + jx).turn(a.eyes.1, x: -left.1 + jy, y: left.0 + jx)
+    if blink > 0.0 { p = p.show("blink", blink) }
+    p.turn(a.eyes.0, x: -ey * fit, y: ex * fit).turn(a.eyes.1, x: -ey * fit, y: ex * fit)
 }
 
 /// A pose to be hit at a second. `over` is how long the way there takes, `wind` how far it draws back first.
@@ -200,18 +209,26 @@ pub struct Going { pub over: f64 = 0.20, pub wind: f64 = 0.12 }
 pub fn key_pose(at: f64, move pose: Pose, how: Going = Going {}) -> KeyPose { KeyPose { at, pose: move pose, over: how.over, wind: how.wind } }
 
 /// From one key pose to the next, each hit on its second: it draws back, goes, and never quite stops. Before
-/// the first it stands in it.
+/// the first it stands in it. Two that are close together get less time for the way, never a late hit.
 pub fn Actor.act(a: Actor, t: f64, keys: [KeyPose]) -> Pose {
+    if keys.is_empty() { return Pose.new() }
+    let line = [i for i in 0..keys.len()]
+    line.sort_by_key({ i => keys[i].at })
     let on: u64 = 0
     // A pose holds until the next draws back
-    for i in 1..keys.len() { if t >= keys[i].at - keys[i].over - 0.15 { on = i } }
-    let q = keys[on]
+    let (over, back) = (0.0f64, 0.0f64)
+    for i in 1..line.len() {
+        let (hit, way, before) = (keys[line[i]].at, keys[line[i]].over, keys[line[i - 1]].at)
+        let fit = std.f64.min((hit - before) / (way + 0.15), 1.0)
+        if t >= hit - (way + 0.15) * fit { on = i; over = way * fit; back = 0.15 * fit }
+    }
+    let q = keys[line[on]]
     if on == 0 { return drifting(q.pose, .None, t - q.at) }
-    let from = drifting(keys[on - 1].pose, if on > 1 { .Some(keys[on - 2].pose.clone()) } else { .None }, t - keys[on - 1].at)
-    let s = t - (q.at - q.over)
-    if s < 0.0 { return from.toward(q.pose, -q.wind * soft((s + 0.15) / 0.15)) }
-    if t < q.at { return from.toward(q.pose, mix(-q.wind, 1.0, soft(s / q.over))) }
-    drifting(q.pose, .Some(keys[on - 1].pose.clone()), t - q.at)
+    let last = keys[line[on - 1]]
+    if t >= q.at { return drifting(q.pose, .Some(last.pose.clone()), t - q.at) }
+    let from = drifting(last.pose, if on > 1 { .Some(keys[line[on - 2]].pose.clone()) } else { .None }, t - last.at)
+    let s = t - (q.at - over)
+    from.toward(q.pose, if s < 0.0 { -q.wind * soft((s + back) / back) } else { mix(-q.wind, 1.0, soft(s / over)) })
 }
 
 /// Held, but going on a hair the way it came.

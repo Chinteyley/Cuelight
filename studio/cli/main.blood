@@ -27,6 +27,7 @@ pub fn main() -> u8 {
                 "intake" => intake(move rest)?,
                 "siblings" => provide { std.tasks.PoolTasks } { siblings(move rest)? },
                 "palettes" => palettes(move rest)?,
+                "instruments" => instruments(move rest)?,
                 "track" => track(move rest)?,
                 "voice" => voice(move rest)?,
                 "voices" => voices(move rest)?,
@@ -68,6 +69,7 @@ priv const HELP: str = "cue <command> <film folder>
   qa-audio <film>               cue timing, masking, payoff and phone balance, before rendering
   audition <film>               the render under its current score and under every generated take
   palettes                      the names score.style takes
+  instruments                   fetches the recordings the live- palettes play, once (620 MB)
   track    <film> <music-file> [--gain 0.9] [--trim bar1|onset] [--layer] [--free]
   voice    <film> [--force]     an ElevenLabs take for every audio.voice line
   voices   [--search <name>]
