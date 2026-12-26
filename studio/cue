@@ -26,6 +26,6 @@ if stale; then
     command -v blood >/dev/null || { echo "cue needs Blood 0.0.23: https://github.com/anomalyco/blood" >&2; exit 1; }
     mkdir -p "$studio/.build"
     # One at a time: the others wait, then find it built
-    CUE_BUILD_ONLY=1 lockf -k "$bin.lock" "$self" || exit 1
+    CUE_BUILD_ONLY=1 lockf -k "$bin.lock" "$studio/cue" || exit 1
 fi
 exec "$bin" "$@"
