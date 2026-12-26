@@ -60,7 +60,7 @@ test "music that swings doesn't move the moment" {
 
 /// A film with music and sounds of its own, laid out as nobody's formatter would.
 priv const OWN: str = """
-{ "title":"T", "bpm": 120,   "durationSec": 8, "seed": 9007199254740993,
+{ "title":"T", "bpm": 120,   "durationSec": 8, "seed": 9007199254740993, "treatment": {"palette": "cinematic"},
   "score": {"style": "cinematic", "mute": ["bass"], "chords":[ {"from":"1:1","to":"2:1","midi":[57,60,64]} ] },
   "events": [ {"id":"hit","at":"1:4","audio":{"sfx":"ui.pop","hit":"stab"}}, {"id":"end", "at":"3:1"} ]
 }
