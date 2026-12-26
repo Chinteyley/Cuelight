@@ -49,10 +49,15 @@ const cueFrame = (id) => cues.events.find((e) => e.id === id).frame + 1;
 
 The usual reason a render looks like plastic is too much light on too smooth a surface.
 
+In a native film `Scene.rig` follows these rules already (`native.md`, "3D"). They are for lights you place by hand, and for Blender.
+
 - **Light comes from the scene.** Name each light's source: a window, a lamp, a screen, the sky. A light with no source goes.
 - **Large and soft first.** Start with one big area light (`addAreaLight`, `sizeX` and `sizeY` at least as wide as the subject). Add a small hard light only when the story has one, such as sun through blinds.
+- **One side is dark.** Light from the side and a little behind, never from the camera, and leave the far side 2 to 4 stops down. Filling it in is what makes a shot flat. The wall behind falls off into shade too.
 - **Lights and highlights hold still** unless something visible moves them: the object turns, a door opens, a car passes. No highlight sweeps.
 - **Bloom is off.** Turn it on only when the shot has a real glowing source (a neon sign, a flame, a screen in the dark): `initStudioScene({ bloom: true })`. Keep `bloomThreshold >= 2.2`, `bloomSize <= 0.4`, `bloomStrength <= 0.5`; `cue lint` warns with file and line past those.
+- **Exposure:** the subject sits a little above middle grey, white things keep their shape, and only lamps burn out. Check a still with `world.zones`.
+- **The camera is heavy.** Three to six seconds a move, one move at a time, at rest at both ends or cut while it rolls. A longer lens (85 to 100 mm) for small things, 50 for furniture.
 - **Roughness:** only the `treatment.shine` surface goes below 0.3.
 
 | Surface | Roughness |
