@@ -35,16 +35,27 @@ static inline float chance(float3 p) {
     return float(h >> 8) * 0x1p-24f;
 }
 
-// Smooth noise, about -1 to 1, with features one unit wide.
+// Smooth noise, about -1 to 1, with features one unit wide: a random slope at each corner of a cube, blended.
+// `chance` at the corners, and half a unit further, taken apart so the eight share their work.
 static inline float noise(float3 p) {
     float3 i = floor(p), f = p - i, w = f * f * f * (f * (f * 6 - 15) + 10);
-    float v[8];
-    for (int k = 0; k < 8; k++) {
-        float3 c = float3(k & 1, k >> 1 & 1, k >> 2);
-        float z = 1 - 2 * chance(i + c), a = 2 * M_PI_F * chance(i + c + 0.5), r = sqrt(max(0.0, 1 - z * z));
-        v[k] = dot(float3(r * cos(a), r * sin(a), z), f - c);
+    uint4 h[4];
+    for (int k = 0; k < 2; k++) {
+        float3 at = i + 0.5 * k;
+        uint2 x = as_type<uint2>(at.x + float2(0, 1) + 0.0) * 0x9E3779B1u, y = as_type<uint2>(at.y + float2(0, 1) + 0.0) * 0x85EBCA77u, z = as_type<uint2>(at.z + float2(0, 1) + 0.0) * 0xC2B2AE3Du;
+        uint4 xy = x.xyxy ^ rotate(y, uint2(11)).xxyy;
+        z = rotate(z, uint2(22));
+        h[k * 2] = xy ^ z.x; h[k * 2 + 1] = xy ^ z.y;
     }
-    return 1.5 * mix(mix(mix(v[0], v[1], w.x), mix(v[2], v[3], w.x), w.y), mix(mix(v[4], v[5], w.x), mix(v[6], v[7], w.x), w.y), w.z);
+    for (int k = 0; k < 4; k++) { h[k] ^= h[k] >> 15; h[k] *= 0x2C1B3C6Du; h[k] ^= h[k] >> 12; h[k] *= 0x297A2D39u; h[k] ^= h[k] >> 15; }
+    float4 v[2];
+    for (int k = 0; k < 2; k++) {
+        float4 z = 1 - 2 * (float4(h[k] >> 8) * 0x1p-24f), a = 2 * M_PI_F * (float4(h[k + 2] >> 8) * 0x1p-24f), r = sqrt(max(0.0, 1 - z * z));
+        v[k] = r * (cos(a) * (f.x - float4(0, 1, 0, 1)) + sin(a) * (f.y - float4(0, 0, 1, 1))) + z * (f.z - k);
+    }
+    float4 u = mix(v[0], v[1], w.z);
+    float2 t = mix(u.xy, u.zw, w.y);
+    return 1.5 * mix(t.x, t.y, w.x);
 }
 
 // Noise on noise, each layer twice as fine and half as strong. Layers finer than `size` fade out, so

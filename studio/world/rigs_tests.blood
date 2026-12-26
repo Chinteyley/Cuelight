@@ -1,0 +1,68 @@
+namespace world
+
+priv const RIGS: [Rig; 6] = [.Product, .Reveal, .Daylight, .Table, .Evening, .Night]
+
+priv fn rigged(on: Subject, rig: Rig, how: Rigging = Rigging {}, wall: f64 = 1e9) -> Scene {
+    let s = Scene.new(Camera { at: (0.0, 0.2, 0.8), to: (0.0, 0.1, 0.0) })
+    s.clear_behind = wall
+    s.rig(rig, on, how)
+    s
+}
+
+test "a rig grows with its subject, so a ring and a sofa get the same light" {
+    let small = subject(0.05, 0.04, 0.05, at(0.3, 0.0, -0.1))
+    let large = subject(2.0, 1.6, 2.0, at(-1.0, 0.0, 4.0))
+    for rig in [Rig.Product, .Reveal, .Table, .Night] { for finish in [Finish.Matte, .Pale, .Dark, .Metal] {
+        let (a, b) = (rigged(small, rig, finish: finish), rigged(large, rig, finish: finish))
+        assert a.lamps.len() == b.lamps.len() && a.lamps.len() > 0
+        for i in 0..a.lamps.len() {
+            let p = a.lamps[i].at.sub(p3(small.middle())).scale(40.0)
+            let q = b.lamps[i].at.sub(p3(large.middle()))
+            assert p.distance(q) < 0.001 && std.f64.abs(a.lamps[i].ex.length().to_f64() * 40.0 - b.lamps[i].ex.length().to_f64()) < 0.001
+        }
+        assert std.f64.abs(a.meter(small).lead / b.meter(large).lead - 1.0) < 0.01
+    } }
+}
+
+test "one light leads, from the side that was asked for, and the other side stays darker" {
+    let o = subject(0.2, 0.2, 0.2)
+    for rig in [Rig.Product, .Daylight, .Evening] {
+        let r = rigged(o, rig).meter(o)
+        // Past 3 the film curve has no tones left for something white
+        assert r.lead > 1.0 && r.lead < 3.0
+        assert r.contrast() > 1.5
+    }
+    assert rigged(o, .Product).lamps[0].at.x < 0.0 && rigged(o, .Product, side: 1.0).lamps[0].at.x > 0.0
+    // Seen from the right, the rig goes round with the view
+    assert rigged(o, .Product, turn: 90.0).lamps[0].at.x > 0.0
+}
+
+test "no light is hung behind the set's wall" {
+    let o = subject(0.4, 0.3, 0.3)
+    for rig in RIGS { for finish in [Finish.Matte, .Glass] {
+        for l in rigged(o, rig, Rigging { finish }, 0.42).lamps { if l.kind != 1 { assert l.at.z.to_f64() > -0.42 } }
+    } }
+}
+
+test "the meter reads the level a light was set to, and the camera is set by it" {
+    let o = subject(0.2, 0.2, 0.2)
+    let s = Scene.new(Camera { at: (0.0, 0.2, 0.8), to: (0.0, 0.1, 0.0) }, Sky { level: 0.0 })
+    s.softbox(0.8, 0.8, (0.0, 0.1, 1.5), o.middle(), Light { level: 0.5 })
+    assert std.f64.abs(s.meter(o).lead - 0.5) < 0.01
+    s.bulb(0.02, (1.0, 0.1, 0.0), o.middle(), Light { level: 2.0 })
+    assert std.f64.abs(s.meter(o).lead - 2.0) < 0.01
+    s.expose(o, color: draw.hex(0x777777))
+    assert std.f64.abs(s.camera.exposure + 1.0) < 0.1 // grey keeps its tone: half the light the bulb gives
+    let grey = s.camera.exposure
+    s.expose(o, color: draw.hex(0xF5F5F5))
+    assert s.camera.exposure < grey - 0.4
+    s.expose(o, color: draw.hex(0x101010))
+    assert s.camera.exposure > grey + 0.7
+}
+
+test "5600 kelvin is white, a lamp at home is orange and the sky is blue" {
+    let (lamp, day, sky) = (kelvin(2700.0), kelvin(5600.0), kelvin(10000.0))
+    assert day.r > 0.99 && day.g > 0.99 && day.b > 0.99
+    assert lamp.r > 0.99 && lamp.g < 0.85 && lamp.b < 0.6
+    assert sky.b > 0.99 && sky.r < 0.85
+}

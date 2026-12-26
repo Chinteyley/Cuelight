@@ -45,7 +45,7 @@ static const char shader_lens[] = {
 
 typedef struct { uint64_t vertices, triangles, slots; } MeshRef;
 typedef struct { MTLResourceID color, slope, extra, coat; } RecipeRef;
-typedef struct { MTLResourceID accel; uint64_t items, bodies, meshes, lamps, eyes, pics, recipes, frame, glows, picks, dials, cells; MTLResourceID around; } WorldRef;
+typedef struct { MTLResourceID accel; uint64_t items, bodies, meshes, lamps, eyes, pics, recipes, frame, glows, picks, dials, cells; MTLResourceID around, ahead, clouds; } WorldRef;
 typedef struct { uint32_t step; float samples, strength; uint32_t which; float lit; } Pass;
 
 // `seen` is the last render that wanted it; `kept` ones can't be made again, so they stay.
@@ -206,6 +206,18 @@ static id<MTLTexture> plane(NSString *name, MTLPixelFormat format, NSUInteger w,
     d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     d.storageMode = MTLStorageModePrivate;
     if ([name isEqual:@"sums"]) { d.textureType = MTLTextureType2DArray; d.arrayLength = 8; }
+    return scratch[name] = [device newTextureWithDescriptor:d];
+}
+
+static id<MTLTexture> volume(NSString *name, MTLPixelFormat format, NSUInteger w, NSUInteger h, NSUInteger deep) {
+    id<MTLTexture> t = scratch[name];
+    if (t && t.width == w && t.height == h && t.depth == deep) return t;
+    MTLTextureDescriptor *d = [MTLTextureDescriptor new];
+    d.textureType = MTLTextureType3D;
+    d.pixelFormat = format;
+    d.width = w; d.height = h; d.depth = deep;
+    d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    d.storageMode = MTLStorageModePrivate;
     return scratch[name] = [device newTextureWithDescriptor:d];
 }
 
@@ -483,7 +495,8 @@ uint32_t studio_world_paint(const uint8_t *name, size_t nn, uint32_t w, uint32_t
         [drawn appendBytes:paints length:np * PAINT_BYTES];
         [drawn appendBytes:clips length:nc * CLIP_BYTES];
         if (!s->ready || s->w != w || s->h != h || ![s->drawn isEqualToData:drawn]) {
-            s->picture = studio_bake(s->picture, w, h, cmds, ncmds, insts, ni, paints, np, clips, nc);
+            // `cue check` wants what is wrong with a screen, not what is on it: the same list, on a speck
+            s->picture = studio_bake(s->picture, blank ? 2 : w, blank ? 2 : h, cmds, ncmds, insts, ni, paints, np, clips, nc);
             s->stamp = ++stamps;
             s->w = w;
             s->h = h;
@@ -774,8 +787,10 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         }
         for (size_t i = 0; i < nl; i++) if (lamps[i].at.w == LAMP_SPOT) extra |= WITH_SPOT;
         uint32_t with = extra | (glows ? WITH_GLOW : 0) | (aim ? WITH_AIM : 0) | (shading.count ? WITH_SHADER : 0);
-        id<MTLComputePipelineState> trace = studio_dry() ? nil : pipeline_with(@"trace", with, shading);
-        if (!trace && !studio_dry()) return;
+        bool dry = studio_dry();
+        id<MTLComputePipelineState> trace = dry ? nil : pipeline_with(@"trace", with, shading), look_ahead = trace, puff = trace;
+        if (trace && f->fog.w > 0) { look_ahead = pipeline(@"fog_ahead"); puff = pipeline(@"fog_clouds"); }
+        if (!dry && (!trace || !look_ahead || !puff)) return;
         [last waitUntilCompleted]; // the sums are shared between frames, and so is this Mac
 
         // --- shapes: the ones this shot uses, each in one place in the list
@@ -874,8 +889,15 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         bool foggy = extra & WITH_FOG;
         id<MTLTexture> fog = plane(@"fog", MTLPixelFormatRGBA32Float, foggy ? w : 1, foggy ? h : 1);
 
-        // While the shutter is open a moving scene is drawn at up to 16 moments, one per dispatch.
-        uint32_t total = f->count.z, turns = moving ? MIN(total, 16) : MAX((total + f->seed.z - 1) / f->seed.z, 1);
+        bool uneven = foggy && (f->mist.y != 0 || f->mist.w > 0);
+        id<MTLTexture> ahead = uneven ? volume(@"ahead", MTLPixelFormatR16Float, (w + 7) / 8, (h + 7) / 8, 64) : nil;
+        // Six cells to the smallest clump that matters, if there is room.
+        NSUInteger fine = MIN(MAX((NSUInteger)ceilf(12 * f->around.z * f->cloud.w), 16), 160);
+        id<MTLTexture> clouds = uneven ? volume(@"clouds", MTLPixelFormatR8Unorm, fine, fine, fine) : nil;
+
+        // While the shutter is open a moving scene is drawn at up to 16 moments, one per dispatch,
+        // or more when there would be over 32 samples in each: `trace` marks them in 32 bits.
+        uint32_t total = f->count.z, turns = moving ? MAX(MIN(total, 16), (total + 31) / 32) : MAX((total + f->seed.z - 1) / f->seed.z, 1);
         // Everything is put in place again for each, in the same room, so a build never overlaps with tracing
         // (that slows the tracing down several times).
         id<MTLAccelerationStructure> top = nil;
@@ -918,10 +940,23 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
             g.ground.w = moving ? (float)turn / turns : 0;
             g.back.w = moving ? 1.0f / turns : 1;
             id<MTLBuffer> b_frame = shared_bytes(&g, sizeof g);
-            WorldRef r = {top.gpuResourceID, b_items.gpuAddress, b_bodies.gpuAddress, b_meshes.gpuAddress, b_lamps.gpuAddress, b_eyes.gpuAddress, b_pics.gpuAddress, b_recipes.gpuAddress, b_frame.gpuAddress, now_glows.gpuAddress, now_picks.gpuAddress, b_dials.gpuAddress, around ? around->cells.gpuAddress : 0, around ? around->picture.gpuResourceID : (MTLResourceID){0}};
+            WorldRef r = {top.gpuResourceID, b_items.gpuAddress, b_bodies.gpuAddress, b_meshes.gpuAddress, b_lamps.gpuAddress, b_eyes.gpuAddress, b_pics.gpuAddress, b_recipes.gpuAddress, b_frame.gpuAddress, now_glows.gpuAddress, now_picks.gpuAddress, b_dials.gpuAddress, around ? around->cells.gpuAddress : 0, around ? around->picture.gpuResourceID : (MTLResourceID){0}, ahead.gpuResourceID, clouds.gpuResourceID};
             id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
-            [e setComputePipelineState:trace];
             [e setBytes:&r length:sizeof r atIndex:0];
+            if (uneven) {
+                for (id<MTLResource> x in @[ b_frame, b_eyes ]) [e useResource:x usage:MTLResourceUsageRead];
+                if (turn == 0 && f->mist.w > 0) {
+                    [e setComputePipelineState:puff];
+                    [e setTexture:clouds atIndex:0];
+                    [e dispatchThreads:MTLSizeMake(fine, fine, fine) threadsPerThreadgroup:MTLSizeMake(8, 8, 8)];
+                }
+                [e setComputePipelineState:look_ahead];
+                [e setTexture:ahead atIndex:0];
+                [e dispatchThreads:MTLSizeMake(ahead.width, ahead.height, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                [e memoryBarrierWithScope:MTLBarrierScopeTextures];
+                for (id<MTLResource> x in @[ ahead, clouds ]) [e useResource:x usage:MTLResourceUsageRead];
+            }
+            [e setComputePipelineState:trace];
             [e setTexture:sums atIndex:0];
             [e setTexture:catcher atIndex:1];
             [e setTexture:fog atIndex:2];

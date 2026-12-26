@@ -1,0 +1,111 @@
+/// A light meter. [[Scene.meter]] works out the light that reaches a subject, [[Scene.expose]] sets the
+/// camera by it, and [[zones]] paints a finished shot by brightness, as a camera's false colour does, so
+/// lost shadows and burnt highlights can be seen in a still.
+///
+/// ```blood
+/// s.expose(shoe, color: hex(0x1A1A1C))                               // last, once the lights are up
+/// zones(mut c, picture, rect(0.0, 0.0, c.w, c.h))                    // while looking; not in the film
+/// ```
+namespace world
+
+/// What a white card at the subject would get, 1 being a good leading light.
+@derive(Copy)
+pub struct Reading {
+    /// On the side that gets most.
+    pub lead: f64
+    /// On the darkest side a camera in front could see.
+    pub shade: f64
+}
+
+/// Stops between the lit side and the shaded one: 1 is flat, 3 has shape, 5 is drama.
+pub fn Reading.contrast(r: Reading) -> f64 { std.f64.log2(std.f64.max(r.lead, 1e-6) / std.f64.max(r.shade, 1e-6)) }
+
+/// Measures the lights hung so far and the sky, at the subject's middle. It doesn't know what stands in
+/// the way, nor light sent back by walls. A screen counts as half white.
+pub fn Scene.meter(s: Scene, on: Subject) -> Reading {
+    let p = p3(on.middle())
+    let r = Reading { lead: 0.0, shade: 1e9 }
+    // All round and overhead, but not from below
+    for up in [0.0f64, 35.0, 70.0] { for turn in 0..12u64 {
+        let (e, a) = (up * std.f64.PI / 180.0, turn.to_f64() * std.f64.PI / 6.0)
+        let n = v3(std.f64.sin(a) * std.f64.cos(e), std.f64.sin(e), std.f64.cos(a) * std.f64.cos(e))
+        let got = 0.0
+        for l in s.lamps { got += l.falls_on(p, n) }
+        let sky_ = if s.sky.around.is_some() { s.sky.level } else {
+            let half_up = 0.5 + 0.5 * std.f64.sin(e)
+            s.sky.level * (half_up * 0.5 * (bright(s.sky.top) + bright(s.sky.horizon)) + (1.0 - half_up) * bright(s.sky.ground))
+        }
+        got += sky_
+        r.lead = std.f64.max(r.lead, got)
+        if n.z > 0.3 { r.shade = std.f64.min(r.shade, got) }
+    } }
+    r
+}
+
+priv fn bright(c: draw.Color) -> f64 { 0.2126 * to_linear(c.r) + 0.7152 * to_linear(c.g) + 0.0722 * to_linear(c.b) }
+
+/// How bright a white card at `p` facing `n` gets from one lamp.
+priv fn Lamp.falls_on(l: Lamp, p: math.Vec3, n: math.Vec3) -> f64 {
+    let shine = 0.2126 * l.color.x.to_f64() + 0.7152 * l.color.y.to_f64() + 0.0722 * l.color.z.to_f64()
+    if l.kind == 1 { return shine * 2.0 * (1.0 - l.extra) * std.f64.max(n.dot(l.at).to_f64(), 0.0) }
+    let way = l.at.sub(p)
+    let far = way.length().to_f64()
+    let d = way.normalize_or_zero()
+    let facing = std.f64.max(n.dot(d).to_f64(), 0.0)
+    if l.kind == 0 {
+        // Backwards of [[Scene.softbox]]
+        let out = l.ex.cross(l.ey)
+        let area = 4.0 * out.length().to_f64()
+        let fade = 1.0 - l.extra * 0.5
+        let mean = if l.screen.is_some() { 0.5 * l.level } else { 0.18 + 0.82 * fade * fade }
+        let toward = std.f64.max(-out.normalize_or_zero().dot(d).to_f64(), 0.0)
+        return shine * mean * facing * toward * area / (std.f64.PI * far * far + area)
+    }
+    let lit = if l.kind == 3 { std.f64.smoothstep(l.edge, l.edge + (1.0 - l.edge) * 0.35, -d.dot(l.ey).to_f64()) } else { 1.0 }
+    shine * facing * lit * l.extra * l.extra / (far * far)
+}
+
+/// What to expose for.
+@derive(Copy)
+pub struct Metered {
+    /// The subject's own colour. White is kept from burning out, and black is opened up until it has shape.
+    pub color: draw.Color = draw.Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 }
+    /// Stops brighter or darker than that, for the mood.
+    pub stops: f64 = 0.0
+}
+
+/// Sets the camera's exposure for the subject. It measures the light, not the picture, so it doesn't
+/// flicker as the camera moves. Call it last, and not while lights fade: it would undo the fade.
+pub fn Scene.expose(mut s: Scene, on: Subject, how: Metered = Metered {}) {
+    s.camera.exposure = stops_for(s.meter(on).lead, bright(how.color)) + how.stops
+}
+
+/// Stops that bring a surface sending back `own` of the light `lead` to where people expect it: greys
+/// keep their tone, black and white come a third of the way in.
+fn stops_for(lead: f64, own: f64) -> f64 {
+    let own_ = std.f64.clamp(own, 0.01, 0.95)
+    let wanted = 0.18 * std.f64.pow(own_ / 0.18, 0.70)
+    std.f64.log2(wanted / (own_ * std.f64.max(lead, 1e-4)))
+}
+
+/// The shot in false colour. Purple has lost its shadows and blue is nearly black; green is middle grey,
+/// pink a stop over it, where a face or a hero belongs; grey is everything between; yellow is nearly
+/// white, and red is burnt out. A good frame has a hero in green to pink, mostly grey and blue around it,
+/// and red only on lamps and small glints.
+pub fn zones(mut c: draw.Canvas, picture: draw.Image, r: draw.Rect) needs { draw.Stage } {
+    let paint = draw.Stage.program("""
+        float4 zones(Spot s) {
+            float4 c = s.at(0, s.uv);
+            float y = dot(c.rgb, float3(0.2126, 0.7152, 0.0722));
+            float3 k = float3(y);
+            if (y < 0.03) k = float3(0.30, 0.10, 0.45);
+            else if (y < 0.12) k = float3(0.10, 0.22, 0.70);
+            else if (y > 0.985) k = float3(0.90, 0.08, 0.05);
+            else if (y > 0.93) k = float3(0.98, 0.86, 0.15);
+            else if (y > 0.43 && y < 0.50) k = float3(0.20, 0.65, 0.25);
+            else if (y > 0.56 && y < 0.64) k = float3(0.95, 0.60, 0.66);
+            return float4(k, 1);
+        }
+    """, "zones")
+    c.shade(paint, r, [], pictures: [picture])
+}
