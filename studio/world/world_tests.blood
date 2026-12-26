@@ -248,3 +248,30 @@ test "a turned glass shows what is behind it, not the triangles it is made of" {
         assert worst < 6.0
     }
 }
+
+/// A flat card filling the picture, coloured by a shader file.
+priv fn shaded_card(file: str) -> Scene needs { World } {
+    let s = Scene.new(Camera { at: (0.0, 0.0, 0.5), to: (0.0, 0.0, 0.0), lens: 500.0 }, Sky { level: 1.0 })
+    s.add(block(0.2, 0.2, 0.002, 0.0), Material { shine: 0.0, wear: 0.0, shader: .Some(shader(file, 0.0, [0.004])) })
+    s
+}
+
+test "a film's own shader paints a thing in metres, and a mistake in it is reported by its file and line" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let good = "/tmp/studio-world-test-good.metal"
+        std.sys.write_text(good, "void surface(thread Look &s, Spot p) { s.color = p.p.x > p.u[0] ? 0.8 : 0.0; }\n")?
+        let seen = columns(16) { => shaded_card(good) }?
+        std.sys.Fs.remove(good)?
+        // The picture is 24 mm by 500 mm lens: 4 mm right of the middle is a quarter of the way out
+        assert seen[36] < 10.0 && seen[60] > 100.0
+        let bad = "/tmp/studio-world-test-bad.metal"
+        std.sys.write_text(bad, "// a comment\nvoid surface(thread Look &s, Spot p) { s.colour = 1; }\n")?
+        let said = ""
+        try { let _ = columns(16) { => shaded_card(bad) }? } catch {
+            draw.Error { message } => { said = message.clone() }
+            _ => {}
+        }
+        std.sys.Fs.remove(bad)?
+        assert said.starts_with("$bad:2:")
+    }
+}

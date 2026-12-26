@@ -9,7 +9,7 @@ typedef intersector<triangle_data, instancing, world_space_data> Tracer;
 typedef Tracer::result_type Hit;
 
 constant uint WITH [[function_constant(0)]];
-constant bool GLOWS = WITH & WITH_GLOW, AIMS = WITH & WITH_AIM;
+constant bool GLOWS = WITH & WITH_GLOW, AIMS = WITH & WITH_AIM, SHADES = WITH & WITH_SHADER;
 
 struct MeshRef { const device Vertex *v; const device packed_uint3 *tri; const device Slot *slots; };
 struct Pic { texture2d<float> t; };
@@ -26,6 +26,7 @@ struct World {
     constant Frame &f;
     const device Glow *glows;
     const device float *picks; // per item: how many samples look for its light
+    const device float *dials; // what the film's shaders are given, `DIALS` for each
 };
 
 constant float PI = M_PI_F;
@@ -383,6 +384,17 @@ static Aim glow_aim(constant World &w, const device Glow &g, float3 p, float2 u)
     if (c <= 1e-4) return a;
     a.pdf = m.slots[k].share * 2 / twice * d2 / c;
     a.light = g.light.rgb;
+    const device Matter &q = w.items[g.refs.x].matter;
+    if (SHADES && q.live.x) { // it may glow unevenly
+        float b0 = 1 - b1 - b2;
+        const device float *dials = w.dials + q.live.y;
+        Spot at_ = {b0 * float3(va.px, va.py, va.pz) + b1 * float3(vb.px, vb.py, vb.pz) + b2 * float3(vc.px, vc.py, vc.pz),
+                    normalize(b0 * float3(va.nx, va.ny, va.nz) + b1 * float3(vb.nx, vb.ny, vb.nz) + b2 * float3(vc.nx, vc.ny, vc.nz)),
+                    pa + b1 * e1 + b2 * e2, b0 * float2(va.u, va.v) + b1 * float2(vb.u, vb.v) + b2 * float2(vc.u, vc.v), a.far * 0.02, dials[0], dials + 1};
+        Look k = {q.base.rgb, q.spec.x, q.base.w, q.coat.x, a.light};
+        film_surface(q.live.x, k, at_);
+        a.light = max(k.glow, 0.0);
+    }
     return a;
 }
 
@@ -511,6 +523,32 @@ static Surf surface(constant World &w, thread const Hit &h, float3 o, float3 d, 
         float3 k = t.sample(tile_smp, uv, level(log2(max(foot * grow * t.get_width(), 1e-6)))).xyz * 2 - 1;
         s.n = normalize(s.n * max(k.z, 0.05) + T * k.x * m.absorb.w - B * k.y * m.absorb.w);
         s.nc = s.n;
+    }
+    if (SHADES && m.live.x) {
+        const device float *u = w.dials + m.live.y;
+        Spot q = {po, normalize(no), s.on, s.uv, foot, u[0], u + 1};
+        Look k = {s.base, s.rough, s.metal, s.coat, s.glow};
+        film_surface(m.live.x, k, q);
+        s.base = max(k.color, 0.0); s.rough = saturate(k.rough); s.metal = saturate(k.metal); s.coat = saturate(k.coat); s.glow = max(k.glow, 0.0);
+        if (depth < 2 && m.absorb.w != 0) {
+            // How the height changes along two directions on the surface.
+            float e = max(foot, 2e-5), h0 = film_bump(m.live.x, q), rise[2];
+            float3 way[2];
+            basis(s.n, way[0], way[1]);
+            float3x3 back = float3x3(in[0], in[1], in[2]);
+            float3 du = float3x3(out[0], out[1], out[2]) * to, dv = float3x3(out[0], out[1], out[2]) * bo;
+            float uu = dot(du, du), uv_ = dot(du, dv), vv = dot(dv, dv), area = max(uu * vv - uv_ * uv_, 1e-24);
+            for (int k = 0; k < 2; k++) {
+                Spot r = q;
+                float x = dot(way[k], du), y = dot(way[k], dv);
+                r.p += back * way[k] * e; r.world += way[k] * e;
+                r.uv += float2(vv * x - uv_ * y, uu * y - uv_ * x) / area * e;
+                rise[k] = (film_bump(m.live.x, r) - h0) / e * m.absorb.w;
+            }
+            float3 k = way[0] * rise[0] + way[1] * rise[1];
+            s.nc = normalize(s.nc - k * m.coat.w);
+            s.n = normalize(s.n - k * side);
+        }
     }
     if (m.more.x) {
         texture2d<float> t = w.pics[m.more.x].t;

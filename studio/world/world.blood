@@ -50,6 +50,8 @@ pub service World {
     /// What took the grain out of the shots so far, or nothing if none was drawn. Open Image Denoise
     /// when this Mac has it, else the studio's own.
     fn denoiser() -> str;
+    /// Reads and checks a film's own material shader; 0 if it is wrong.
+    fn shader(path: str) -> u32;
     fn letters(text: str, face: draw.Type) -> Outline;
     fn trace(verbs: [u8], points: [f32], even_odd: bool, tolerance: f64) -> Outline;
     fn model(path: str) -> Model;
@@ -109,6 +111,34 @@ pub fn screen(name: str, w: f64, h: f64, paint: (mut draw.Canvas) -> () fails E)
     paint(mut c)?
     World.paint(name, c)
 }
+
+/// A material shader of the film's own, for [[Material.shader]]. `path` starts at the film's folder, `t`
+/// is what it sees as seconds, `u` up to 32 numbers. The file is Metal and has one or both of these:
+///
+/// ```metal
+/// // scene/marble.metal
+/// void surface(thread Look &s, Spot p) {              // starts as the material is, changes what it likes
+///     float vein = fbm(p.p * 30 + fbm(p.p * 60, p.size * 60), p.size * 30);
+///     s.color = mix(s.color, hex(0x4A5568), smoothstep(0.1, 0.0, abs(vein)) * p.u[0]);
+/// }
+/// float bump(Spot p) { return 0.0002 * noise(p.p * 400); }   // metres
+/// ```
+///
+/// `Look` has `color` (linear light), `rough`, `metal`, `coat` and `glow`. `Spot` has `p` and `n` (place
+/// and facing in the thing's own space, metres), `world`, `uv`, `size` (a pixel's width there), `t` and
+/// `u`. Helpers: `hex`, `chance`, `noise`, `fbm`, `cells`, `stripe`. A mistake stops `launch check` with
+/// the file's own line. Something that glows only in its shader is noisy as a light: give the material
+/// about that much `glow` too.
+pub fn shader(path: str, t: f64 = 0.0, u: Vec<f64> = []) -> Shader needs { World } {
+    let s = Shader { id: World.shader(path), dials: NO_DIALS }
+    s.dials[0] = t.to_f32()
+    for i in 0..std.num.min(u.len(), 32) { s.dials[i + 1] = u[i].to_f32() }
+    s
+}
+priv const NO_DIALS: [f32; 33] = [
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+]
 
 /// Letters as a flat outline to extrude: `slab(letters("studio", face).tall(0.04), 0.012, 0.0008)`.
 /// The type's size only sets the units; most callers rescale with [[Outline.tall]].

@@ -82,7 +82,13 @@ pub struct Material {
     /// A picture that gives off light: a screen.
     pub screen: Option<draw.Image> = .None
     pub screen_level: f64 = 1.0
+    /// The film's own Metal function, run last over everything above. See [[shader]].
+    pub shader: Option<Shader> = .None
 }
+
+/// A film's material shader and the numbers it runs with; made by [[shader]].
+@derive(Copy)
+pub struct Shader { id: u32, dials: [f32; 33] }
 
 /// A material from Blood's catalogue by its slug (`materials.all_slugs()` lists them).
 pub fn real(slug: str) -> Material {
