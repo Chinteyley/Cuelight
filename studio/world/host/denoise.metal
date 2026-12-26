@@ -2,7 +2,7 @@
 // and type stay as sharp as the camera saw them, then smoothed in five widening passes that stop at
 // edges and at anything the noise can't explain (after Dammertz 2010 and SVGF).
 
-struct Pass { uint step; float samples; float strength; uint which; float lit; };
+struct Pass { uint step; float samples; float strength; uint which; float lit; uint evened; };
 
 static float3 share(float3 sum, float3 albedo) { return sum / max(albedo, 1e-4); }
 
@@ -48,7 +48,7 @@ kernel void prepare_catcher(uint2 px [[thread_position_in_grid]], constant Pass 
                             texture2d<float> sums [[texture(0)]], texture2d<float, access::write> out [[texture(1)]]) {
     float4 c = sums.read(px);
     float n = max(p.lit, 1.0), got = c.x / n, full = c.y / n, r = full > 0 ? got / full : 1;
-    out.write(float4(got, full, 0, r * (1 - r) * full * full / n + 1e-6), px);
+    out.write(float4(got, full, 0, r * (1 - r) * full * full / (n * (p.evened ? c.w : 1)) + 1e-6), px);
 }
 
 // Diffuse and glossy light in one go: they share the guides, and reading those is most of the work.
@@ -219,7 +219,8 @@ kernel void hand_over(uint2 px [[thread_position_in_grid]], constant Pass &p [[b
 }
 // The denoiser takes rare bright samples for mistakes, so a place lit mostly by them (wax, mist, a dim corner)
 // comes back too dark. Over a wide area the light that went in is right: `owed` compares the two in tiles of
-// 16 pixels, and `take_back` returns the difference, up to a quarter.
+// 16 pixels, and `take_back` returns the difference, up to a quarter. Never less than there is: where few samples meet a
+// thin thing, what went in is the one that is too dark.
 kernel void owed(uint2 px [[thread_position_in_grid]], texture2d<float> given [[texture(0)]], texture2d<float> got [[texture(1)]], texture2d<float, access::write> out [[texture(2)]]) {
     uint small = min(4u, given.get_num_mip_levels() - 1);
     int2 most = int2(given.get_width(small), given.get_height(small)) - 1;
@@ -233,7 +234,7 @@ kernel void owed(uint2 px [[thread_position_in_grid]], texture2d<float> given [[
     }
     // One stray bright sample isn't light that is owed: only what stands clear of the noise is returned
     float off = sqrt(unsure / 100 / float(1u << (2 * small))), sure = saturate(1 - 1.5 * off / max(abs(luma(a) - luma(b)), 1e-9));
-    out.write(float4(clamp(mix(float3(1), a / b, sure), 0.8, 1.25), 0), px);
+    out.write(float4(clamp(mix(float3(1), a / b, sure), 1.0, 1.25), 0), px);
 }
 kernel void unpack(uint2 px [[thread_position_in_grid]], constant uint2 &size [[buffer(1)]], device const half4 *color [[buffer(2)]], texture2d<float, access::write> out [[texture(0)]]) {
     out.write(float4(max(float3(color[px.y * size.x + px.x].rgb), 0.0), 0), px);
