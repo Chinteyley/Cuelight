@@ -35,9 +35,55 @@ Give the film **one product-motivated centerpiece** viewers remember and share �
 - **Signature sound:** a real product switch, acoustic chime, or rhythmic motif woven into the mix.
 - **Hand-made soul (Anthropic/OpenAI/Apple-style):** warm paper or dip-pen ink, pointillist dust morphing between shapes, signified kinetic type, and tactile foley — via the Soul Cinema Toolkit (`references/soul.md`) for manifesto and emotional brand films.
 
+## Direction: what the film is made by
+
+A film's colour and concept can be new while its hand stays the same: a new picture 60 times a second, one easing curve, hard cuts, the name and a line at the end. That hand is what people recognise. So before a scene is written, choose how this film moves, what its camera may do and what it never does, and hold to it.
+
+### Find six, then let the owner point
+
+Asked for ideas one at a time, everyone gives the likeliest ones. Write them all in one sitting, each with how likely it is, and choose by distance:
+
+1. **Facts.** 8 to 12 things that are true of this product and not of its rivals, as someone who uses it would say them: what is touched, where, how long it takes, what it sounds like, what is awkward. No adjectives.
+2. **Seeds.** About 40, in **one** session, each `fact × field × limit`. The field is one that makes things and isn't film or design: signal flags, shoemaking, stage crews, tide tables, museum labels. The limit is hard and can be checked: one lamp, five pictures a second, nothing leaves the table. After each, write the chance (0 to 1) that another agent with the same facts would come up with it. Drop what is over 0.10. When three in a row share a field, change fields.
+3. **Directions.** Take the 8 to 10 that fit best and write each out whole (the table below). A direction no fact asks for is a costume: `because` names the fact.
+4. **`cue pitch <film>`** makes `pitch/pitch.json` and a scene the first time. Put the facts, seeds and directions there. It codes each direction on 12 axes (space, camera, cadence, force and material weigh double), takes the six farthest from each other and from the last five films, and refuses a pair under 0.55 or one that shares both camera and force.
+5. **Draw the same three seconds six ways**, the product's own moment, with the same events. Each cell gets its own function and its own layout, not a recoloured one. Look with `--at <event>` until each could be a different studio's work, then render.
+6. **Show the owner `pitch/grid.mp4`.** Each cell is framed and heard once. They answer "4, with 2's sound"; `cue pitch <film> --take 4 --sound 2` writes that into `cues.json`.
+
+`fit` (0 to 1) on a cell is how well it serves the product. It breaks ties; it doesn't outvote distance. Skip the pitch only when the owner already named a direction, or for another film in a series.
+
+### Write it once, in `direction`
+
+```json
+"direction": {
+  "name": "Stamp Room", "because": "every parcel is handled by four people", "from": "postal sorting offices", "limit": "two inks, nothing in between",
+  "chance": 0.04, "hold": 5, "force": "step", "metres": 0.4,
+  "space": "one sorting table from above", "camera": "locked", "light": { "side": -40, "kelvin": 4000, "sources": 1 },
+  "materials": ["kraft paper"], "inks": ["#1D3A8A", "#C8452F"], "type": "rubber stamps", "words": "stamped verbs",
+  "cuts": ["cut"], "sound": ["stamp thud", "paper"], "humour": "none",
+  "never": ["dissolve", "glass", "spring"], "frameTell": "two inks on kraft", "secondTell": "every change is a thump",
+  "break": { "event": "win", "rule": "hold", "to": 1 }
+}
+```
+
+| Field | What it holds |
+| --- | --- |
+| `hold` | Frames each picture stays: 1 new every frame, 2 drawn animation, 5 puppets, 12 slides. The count starts again on every event, so a hit is never late |
+| `force` | What moves things: `ease`, `pose`, `clockwork`, `swing`, `roll`, `slide`, `step` (`motion.md`). With numbers: `{ "law": "swing", "length": 0.6 }` |
+| `metres` | How wide the frame's short side is in the story's world, so falling and swinging take the right time |
+| `camera` | Starts with `locked`, `nudge` or `rail` when QA should measure it; any other words are for people |
+| `inks` | Every colour the film may show. QA expects 85% of the picture in them or where two overlap |
+| `never` | Kit calls, sounds, or plain words. Lint finds the first two in the scene and the sheet |
+| `break` | The one rule the payoff breaks, once. A film in fives that turns smooth for one second needs no other effect |
+| `frameTell`, `secondTell` | How to know this film from one frame, and from one second |
+
+`cue lint` and `cue qa` hold the film to it. They warn; only a direction that contradicts itself stops a render. A film without the block is checked as before.
+
+The example is there for its shape. Don't use it, and don't reuse a direction the studio has shipped.
+
 ## Sibling check (every film, before you choose)
 
-Run `cue siblings <any film dir>` first. It lists what every film in the studio used: palette, tempo, key, drum feel, foley kit, voice, typeface, accent hues, rendered ground, layout and cut rhythm. Two films for **different** products should differ on most of those axes, and `cue qa` flags a film that shares more than half of them with another product's film (`TOO CLOSE`). Films of the same product (`product` in `cues.json`) are a series and may share a world on purpose.
+Run `cue siblings <any film dir>` first. It lists what every film in the studio used: palette, tempo, key, drum feel, foley kit, voice, typeface, accent hues, rendered ground, layout, cut rhythm, and how it moves: cadence, force, camera, light side and whether it ends on a card. Two films for **different** products should differ on most of those axes, and `cue qa` flags a film that shares more than half of them with another product's film (`TOO CLOSE`). Films of the same product (`product` in `cues.json`) are a series and may share a world on purpose.
 
 Diverge through the product, never by dealing random choices: a near-black dev-tool ground is fine for a dev tool, but then its type, layout, opening move, tempo and sound have to come from *this* product, not from the last film. The most common repeat is the "dark ground, brand pill top-left, headline over a UI card, mono labels, mint accent" tableau. If the siblings already show it, pick a different composition.
 
