@@ -39,9 +39,9 @@ pub struct Body {
 priv fn still() -> (f64, f64, f64) { (0.0, 0.0, 0.0) }
 
 /// A finished fall: every body's place at every step.
-pub struct Fall { n: u64, poses: Vec<Pose> }
+pub struct Fall { n: u64, poses: Vec<Lying> }
 @derive(Copy)
-struct Pose { x: math.Vec3, q: math.Quat }
+struct Lying { x: math.Vec3, q: math.Quat }
 
 priv const RATE: f64 = 120.0
 priv const STEPS: u64 = 12
@@ -222,13 +222,13 @@ pub fn fall(bodies: [Body], seconds: f64) -> Fall {
     for b in bodies { all.push(rigid(b)) }
     // The floor is one more body, one that can't move.
     all.push(Rigid { light: 0.0, turn: math.Vec3.ZERO, x: math.Vec3.ZERO, x0: math.Vec3.ZERO, q: math.Quat.IDENTITY, q0: math.Quat.IDENTITY, v: math.Vec3.ZERO, w: math.Vec3.ZERO, solid: .Ball { r: 0.0 }, reach: 0.0, bounce: 1.0, grip: 0.45, calm: 0.0 })
-    let poses: Vec<Pose> = []
+    let poses: Vec<Lying> = []
     let points: Vec<math.Vec3> = []
     let touches: Vec<Touch> = []
     let h = (1.0 / RATE / STEPS.to_f64()).to_f32()
     let g: f32 = 9.81
     for k in 0..(std.f64.ceil(seconds * RATE).to_u64() + 1) {
-        for i in 0..n { poses.push(Pose { x: all[i].x, q: all[i].q }) }
+        for i in 0..n { poses.push(Lying { x: all[i].x, q: all[i].q }) }
         let now = k.to_f64() / RATE
         for _ in 0..STEPS {
             touches.clear()
