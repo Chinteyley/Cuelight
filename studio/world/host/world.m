@@ -39,6 +39,9 @@ static const char shader_change[] = {
 static const char shader_denoise[] = {
 #embed "denoise.metal"
     , 0};
+static const char shader_lens[] = {
+#embed "lens.metal"
+    , 0};
 
 typedef struct { uint64_t vertices, triangles, slots; } MeshRef;
 typedef struct { MTLResourceID color, slope, extra, coat; } RecipeRef;
@@ -135,7 +138,7 @@ static NSString *film_source(NSIndexSet *ids) {
 }
 
 static id<MTLLibrary> compile(NSIndexSet *ids) {
-    return library_of([NSString stringWithFormat:@"%@\n#line 1 \"trace.metal\"\n%s\n#line 1 \"change.metal\"\n%s\n#line 1 \"denoise.metal\"\n%s\n", film_source(ids), shader_trace, shader_change, shader_denoise], @"3D shader: ");
+    return library_of([NSString stringWithFormat:@"%@\n#line 1 \"trace.metal\"\n%s\n#line 1 \"change.metal\"\n%s\n#line 1 \"denoise.metal\"\n%s\n#line 1 \"lens.metal\"\n%s\n", film_source(ids), shader_trace, shader_change, shader_denoise, shader_lens], @"3D shader: ");
 }
 
 // A film's shaders and surroundings may have been edited since the last render.
@@ -696,6 +699,38 @@ static size_t glowing(const struct Item *items, const struct Body *bodies, size_
     return n;
 }
 
+// `finish`, seen through a lens (`lens.metal`).
+static void through_lens(id<MTLCommandBuffer> cb, const struct Frame *f, const Pass *p, id<MTLTexture> lit, id<MTLTexture> clean, id<MTLTexture> shade, id<MTLTexture> sums, id<MTLTexture> out) {
+    enum { MOST = 12 };
+    NSUInteger w = out.width, h = out.height;
+    MTLPixelFormat half = MTLPixelFormatRGBA16Float;
+    id<MTLTexture> size[MOST] = {plane(@"light", half, w, h)};
+    run(cb, @"lens_light", @[ lit, clean, size[0] ], f, sizeof *f, p, sizeof *p, w, h);
+    int last_ = 0, finest = MAX(1, 1 + (int)lround(log2(h / 1350.0))); // a master twice the size glows as wide
+    while (last_ + 1 < MOST && MIN(w, h) >> (last_ + 1) >= 6) {
+        float white = last_ ? 0 : 8.1f * MAX(f->size.w, 1); // `view_inverse` of white, exposed
+        last_++;
+        size[last_] = plane([NSString stringWithFormat:@"light%d", last_], half, w >> last_, h >> last_);
+        run(cb, @"lens_down", @[ size[last_ - 1], size[last_] ], &white, sizeof white, NULL, 0, w >> last_, h >> last_);
+    }
+    finest = MIN(finest, last_);
+    id<MTLTexture> bloom = size[last_], close = size[MIN(finest + 2, last_)], streak = close;
+    for (int k = last_ - 1; k >= finest; k--) {
+        id<MTLTexture> sum = plane([NSString stringWithFormat:@"glow%d", k], half, w >> k, h >> k);
+        run(cb, @"lens_up", @[ size[k], bloom, sum ], NULL, 0, NULL, 0, w >> k, h >> k);
+        bloom = sum;
+    }
+    if (f->veil.z > 0) for (uint32_t step = 1, k = 0; step <= 16; step *= 2, k ^= 1) {
+        id<MTLTexture> next = plane(k ? @"streak1" : @"streak0", half, close.width, close.height);
+        run(cb, @"lens_streak", @[ streak, next ], &step, sizeof step, NULL, 0, close.width, close.height);
+        streak = next;
+    }
+    struct Frame g = *f;
+    g.rim.w = f->veil.x;             // what is taken from the picture
+    g.veil.x /= last_ - finest + 1; // and given back: `bloom` is a sum of that many
+    run(cb, @"lens_finish", @[ size[0], bloom, close, streak, shade, sums, out ], &g, sizeof g, p, sizeof *p, w, h);
+}
+
 // `dials` holds what the films' shaders are given, `keys` rows of `DIALS` for each thing that has one.
 // A thing may stand in many places: `bodies` lists them all, thing by thing, and `moves` holds `keys`
 // rows-of-12 object-to-world matrices for each. `shapes` is each thing's mesh per key, `lamps` the whole list per key.
@@ -747,7 +782,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         for (size_t i = 0; i < ni; i++) if (items[i].matter.live.x) [shading addIndex:items[i].matter.live.x];
         Around3 *around = f->place.x ? arounds[f->place.x - 1] : nil;
         if (around && !around->picture) arounds[f->place.x - 1] = around = around_painted(f->place.x, queue);
-        uint32_t extra = (around ? WITH_AROUND : 0) | (f->fog.w > 0 ? WITH_FOG : 0);
+        uint32_t extra = (around ? WITH_AROUND : 0) | (f->fog.w > 0 ? WITH_FOG : 0) | (f->seed.w & FRAME_HDR ? WITH_HDR : 0) | (f->veil.w > 0 ? WITH_OVAL : 0);
         for (size_t i = 0; i < ni; i++) {
             const struct Matter *m = &items[i].matter;
             if (simd_reduce_max(m->deep.xyz) > 0) extra |= WITH_DEEP;
@@ -991,7 +1026,8 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         od.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
         od.storageMode = MTLStorageModePrivate;
         id<MTLTexture> out = [device newTextureWithDescriptor:od], plain = plane(@"plain", half, w, h);
-        run(cb, @"finish", @[ lit, clean, cp[turn], catcher, plain ], f, sizeof *f, &p, sizeof p, w, h);
+        if (f->rim.w) through_lens(cb, f, &p, lit, clean, cp[turn], catcher, plain);
+        else run(cb, @"finish", @[ lit, clean, cp[turn], catcher, plain ], f, sizeof *f, &p, sizeof p, w, h);
         run(cb, @"comb", @[ plain, depth, out ], &p, sizeof p, NULL, 0, w, h);
         id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
         [b generateMipmapsForTexture:out];

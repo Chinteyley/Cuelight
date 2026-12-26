@@ -109,6 +109,8 @@ pub service Stage {
     fn image(path: str) -> Image;
     /// The frame of a video showing at `seconds`. Reading forward is fast; jumping back reopens it.
     fn footage(path: str, seconds: f64) -> Image;
+    /// A `.cube` file from another grading tool, for [[Look]]: 3D, colours from 0 to 1 as sRGB.
+    fn lut(path: str) -> Lut;
     /// Metal source with `float4 name(Spot s)`, compiled once. See `Spot` in `host/draw.metal`.
     fn program(source: str, name: str) -> Program;
     /// An outline's id on the GPU, and its bounds.
@@ -175,6 +177,7 @@ pub layer Stage.Metal: Stage needs { Host } {
         let texture = Host.footage(path, seconds, mut w, mut h, mut stamp)
         Image { texture, w: w.to_f64(), h: h.to_f64(), stamp }
     }
+    fn lut(path: str) -> Lut { Lut { id: Host.lut(path) } }
     fn program(source: str, name: str) -> Program { Program { id: Host.program(source, name) } }
     fn outline(p: Outline) -> (u32, Rect) {
         let b: [f32; 4] = [0.0, 0.0, 0.0, 0.0]

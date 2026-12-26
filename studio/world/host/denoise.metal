@@ -181,7 +181,7 @@ kernel void finish(uint2 px [[thread_position_in_grid]], constant Frame &f [[buf
         // Where no gathering sample landed there is no answer, which is not the same as darkness.
         dark = k.y > 1e-5 ? sums.read(px).z / N * saturate(1 - k.x / k.y) : 0;
     }
-    float3 rgb = a > 0 ? srgb_encode(view_transform(light / a * f.size.w)) : 0;
+    float3 rgb = a > 0 ? srgb_encode(f.seed.w & FRAME_HDR ? view_hdr(light / a * f.size.w) : view_transform(light / a * f.size.w)) : 0;
     float4 o = float4(rgb * a, saturate(a + dark));
     // A flat background is a screen colour, not light: it goes behind the finished picture.
     if (f.seed.w & FRAME_OPAQUE) o = float4(o.rgb + f.back.rgb * (1 - o.a), 1);

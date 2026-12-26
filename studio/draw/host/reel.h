@@ -3,6 +3,10 @@
 #pragma once
 #import <AVFoundation/AVFoundation.h>
 
+// What Blood calls the codecs (`film.blood`), and the curve of an HDR file.
+enum { H264 = 0, HEVC, PRORES_4444, PRORES_422HQ };
+enum { SDR = 0, HLG, PQ };
+
 // An earlier version of the film, checked to be exactly the file it was when it was written.
 @interface Former : NSObject
 // Nil unless the file's SHA-256 is `sum` and each of its samples is one frame, in order, at an even pace.
@@ -12,12 +16,12 @@
 @end
 
 @interface Reel : NSObject
-// `quality` 0 to 1. `bgra` pictures (ProRes) keep their transparency, others are 4:2:0 video.
-- (instancetype)initWithPath:(NSString *)path codec:(uint32_t)codec quality:(float)quality width:(uint32_t)w height:(uint32_t)h step:(CMTime)step;
+// `curve` says what the numbers mean: `SDR`, or the HDR curves `HLG` and `PQ`. `quality` 0 to 1.
+- (instancetype)initWithPath:(NSString *)path codec:(uint32_t)codec curve:(uint32_t)curve quality:(float)quality width:(uint32_t)w height:(uint32_t)h step:(CMTime)step;
 - (bool)listen:(NSString *)path from:(double)from length:(double)length;
 @property Former *former;
-@property(readonly) bool bgra;
-// Somewhere to draw the next frame. The caller releases it.
+// Somewhere to draw the next frame: 4:2:0 in eight bits (H.264) or ten (HEVC), 4:2:2 or 4:4:4 with alpha
+// in sixteen (ProRes). The caller releases it.
 - (CVPixelBufferRef)blank;
 // The next frame is this picture, or everything up to frame `end` is what `former` has there. In order,
 // from one thread at a time.
