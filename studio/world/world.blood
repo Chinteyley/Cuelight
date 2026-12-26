@@ -122,6 +122,13 @@ priv fn widest_turn(a: Scene, b: Scene) -> f64 {
     for i in 0..a.things.len() {
         worst = std.f64.min(worst, facing_apart(a.things[i].m, b.things[i].m))
         for k in 0..a.things[i].crowd.len() { worst = std.f64.min(worst, facing_apart(a.things[i].crowd[k].m, b.things[i].crowd[k].m)) }
+        // Bones turn inside a thing that stands still
+        if a.things[i].shape.make is .Loaded { from: p, .. } && b.things[i].shape.make is .Loaded { from: q, .. } {
+            for k in 0..std.num.min(p.bones.len(), q.bones.len()) {
+                let d = std.f64.abs(p.bones[k].dot(q.bones[k]).to_f64())
+                worst = std.f64.min(worst, 2.0 * d * d - 1.0)
+            }
+        }
     }
     std.f64.acos(std.f64.clamp(worst, -1.0, 1.0)) * 180.0 / std.f64.PI
 }
@@ -184,6 +191,11 @@ priv fn put(mut to: Vec<f32>, x: f64, y: f64) { to.push(x.to_f32()); to.push((-y
 pub fn logo(d: str, even_odd: bool = false) -> Outline needs { World } {
     let buf = svg.path_buf_new(8)
     svg.parse_path_d(d, svg.Span { start: 0, end: d.len() }, mut buf)
+    traced(buf, even_odd)
+}
+
+/// A path's outline, turned y up. `tolerance` is how far a flat may be off the curve; 0 goes by its height.
+fn traced(buf: svg.PathBuf, even_odd: bool, tolerance: f64 = 0.0) -> Outline needs { World } {
     let verbs: Vec<u8> = []
     let xy: Vec<f32> = []
     let lo = 1e30
@@ -198,5 +210,5 @@ pub fn logo(d: str, even_odd: bool = false) -> Outline needs { World } {
         }
     }
     for i in 0..(xy.len() / 2) { lo = std.f64.min(lo, xy[i * 2 + 1].to_f64()); hi = std.f64.max(hi, xy[i * 2 + 1].to_f64()) }
-    World.trace(verbs, xy, even_odd, std.f64.max(hi - lo, 1e-9) / 3000.0)
+    World.trace(verbs, xy, even_odd, if tolerance > 0.0 { tolerance } else { std.f64.max(hi - lo, 1e-9) / 3000.0 })
 }

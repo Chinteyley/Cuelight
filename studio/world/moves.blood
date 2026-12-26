@@ -148,8 +148,8 @@ pub fn Actor.jump(a: Actor, u: f64, high: f64 = 0.5) -> Pose {
     let crouch = if u < 0.25 { soft(u / 0.17) * (1.0 - soft((u - 0.17) / 0.08)) } else if u < 0.75 { 0.0 } else { let k = (u - 0.75) / 0.25; 0.95 * soft(k / 0.16) * (1.0 - soft((k - 0.2) / 0.7)) }
     let air = std.f64.max(1.0 - std.f64.abs(u - 0.5) * 4.0, 0.0)
     let tuck = 0.05 * a.tall * soft(air)
-    let reach = if u < 0.25 { -crouch } else { soft((u - 0.2) / 0.12) * (1.0 - soft((u - 0.62) / 0.3)) }
-    let fast = if u > 0.25 && u < 0.75 { std.f64.pow(std.f64.abs(u - 0.5) * 4.0, 2.0) } else { 0.0 }
+    let reach = if u < 0.25 { -crouch } else { soft((u - 0.25) / 0.10) * (1.0 - soft((u - 0.62) / 0.3)) }
+    let fast = if u > 0.25 && u < 0.75 { std.f64.pow(std.f64.abs(u - 0.5) * 4.0, 2.0) * soft((u - 0.25) / 0.05) * soft((0.75 - u) / 0.05) } else { 0.0 }
     let p = Pose.new().stand(a.feet.0, y: up + tuck, z: -tuck * 0.4).stand(a.feet.1, y: up + tuck, z: -tuck * 0.4)
         .shift(a.hips, y: up - 0.07 * a.tall * crouch).turn(a.chest, x: 12.0 * crouch - 6.0 * soft(air)).turn(a.head, x: -8.0 * reach + 6.0 * crouch)
         .squash(1.0 - 0.16 * crouch + 0.09 * fast)

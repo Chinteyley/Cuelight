@@ -27,8 +27,8 @@ pub struct Word {
 
 /// Stands a word on the floor, its middle at `place`. `each` says where a letter goes from where it stands,
 /// about the middle of its foot, and tints it over the colour of `matter`.
-pub fn Scene.word(mut s: Scene, text: str, face: draw.Type, matter: Material, how: Word = Word {}, each: Glyph -> One) needs { World } {
-    let k = how.tall / letters("H", face).bounds().3
+pub fn Scene.word(mut s: Scene, text: str, face: draw.Type, matter: Material, how: Word = Word {}, each: Glyph -> One) needs { World, draw.Stage } {
+    let k = how.tall / capital(face)
     let (set, wide) = spaced(text, face, how.gap * how.tall / k)
     for i in 0..set.len() {
         let x = (set[i].1 - wide * 0.5) * k
@@ -40,30 +40,42 @@ pub fn Scene.word(mut s: Scene, text: str, face: draw.Type, matter: Material, ho
 }
 
 /// How wide a [[Scene.word]] is, for fitting a line to the frame.
-pub fn wide(text: str, face: draw.Type, how: Word = Word {}) -> f64 needs { World } {
-    let k = how.tall / letters("H", face).bounds().3
+pub fn wide(text: str, face: draw.Type, how: Word = Word {}) -> f64 needs { World, draw.Stage } {
+    let k = how.tall / capital(face)
     spaced(text, face, how.gap * how.tall / k).1 * k
 }
 
-/// Each letter about its own middle, the middle's place on the line, its width; and the line's width.
-priv fn spaced(text: str, face: draw.Type, gap: f64) -> (Vec<(Outline, f64, f64)>, f64) needs { World } {
-    let out: Vec<(Outline, f64, f64)> = []
-    let first = 0.0
-    let end = 0.0
-    let at_: u64 = 0
-    while at_ < text.len() {
-        let next = std.text.next_grapheme(text, at_)
-        let o = letters(text[at_..next], face)
-        at_ = next
-        if o.loops.is_empty() { continue } // a space
-        let b = o.bounds()
-        // The line up to here ends where this letter does, whatever the face kerns
-        let right = letters(text[0..at_], face).bounds().2 + gap * out.len().to_f64()
-        let middle = right - (b.2 - b.0) * 0.5
-        if out.is_empty() { first = right - (b.2 - b.0) }
-        end = right
-        out.push((o.shift(-(b.0 + b.2) * 0.5, 0.0), middle, b.2 - b.0))
+/// How tall a capital is. It comes from the same letters as the film's flat type: the system's face is cut
+/// differently for [[letters]], which asks for it at its size.
+priv fn capital(face: draw.Type) -> f64 needs { World, draw.Stage } {
+    let (set, _) = spaced("H", face, 0.0)
+    if set.is_empty() { face.size * 0.7 } else { std.f64.max(set[0].0.bounds().3, 1e-6) }
+}
+
+/// Each letter about its own middle, the middle's place on the line, its width; and the line's width. What
+/// belongs together stays one: a letter and its accent, a Khmer stack, Arabic letters that join.
+priv fn spaced(text: str, face: draw.Type, gap: f64) -> (Vec<(Outline, f64, f64)>, f64) needs { World, draw.Stage } {
+    let b = draw.Stage.layout(text, face, 0.0, .Left)
+    let whole: Vec<(u32, draw.Path)> = []
+    for g in b.glyphs {
+        let p = g.path(g.x.to_f64(), g.y.to_f64() - b.m.first_baseline.to_f64())
+        let n = whole.len()
+        if n > 0 { if whole[n - 1].0 == g.letter { whole[n - 1].1.add(p); continue } }
+        whole.push((g.letter, move p))
     }
-    for i in 0..out.len() { out[i].1 -= first }
-    (move out, end - first)
+    let out: Vec<(Outline, f64, f64)> = []
+    for (_, p) in whole {
+        let o = traced(p.buf, p.even_odd, face.size / 2500.0)
+        if o.loops.is_empty() { continue } // a space
+        let r = o.bounds()
+        out.push((o.shift(-(r.0 + r.2) * 0.5, 0.0), (r.0 + r.2) * 0.5, r.2 - r.0))
+    }
+    // As they stand from left to right, whichever way the line is read
+    out.sort_by({ p, q => if p.1 < q.1 { .Less } else if p.1 > q.1 { .Greater } else { .Equal } })
+    if out.is_empty() { return (out, 0.0) }
+    let first = out[0].1 - out[0].2 * 0.5
+    for i in 0..out.len() { out[i].1 += gap * i.to_f64() - first }
+    let end = 0.0
+    for o in out { end = std.f64.max(end, o.1 + o.2 * 0.5) }
+    (move out, end)
 }

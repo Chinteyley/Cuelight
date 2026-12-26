@@ -1216,8 +1216,10 @@ void studio_world_letters(const uint8_t *spec, size_t ns, const uint8_t *s, size
         CTFontDescriptorRef d = attrs[(id)kCTFontFamilyNameAttribute] ? CTFontDescriptorCreateWithAttributes((__bridge CFDictionaryRef)attrs)
                                                                      : CTFontDescriptorCreateCopyWithAttributes(now, (__bridge CFDictionaryRef)attrs);
         CTFontRef font = CTFontCreateWithFontDescriptor(d, size, NULL);
-        NSAttributedString *rich = [[NSAttributedString alloc] initWithString:text(s, n) attributes:@{
-            (id)kCTFontAttributeName : (__bridge id)font, (id)kCTKernAttributeName : @(part[3].doubleValue * size)}];
+        NSMutableDictionary *as = [@{(id)kCTFontAttributeName : (__bridge id)font} mutableCopy];
+        // Zero would switch the font's own kerning off
+        if (part[3].doubleValue != 0) as[(id)kCTKernAttributeName] = @(part[3].doubleValue * size);
+        NSAttributedString *rich = [[NSAttributedString alloc] initWithString:text(s, n) attributes:as];
         CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)rich);
         CGMutablePathRef all = CGPathCreateMutable();
         for (id item in (__bridge NSArray *)CTLineGetGlyphRuns(line)) {

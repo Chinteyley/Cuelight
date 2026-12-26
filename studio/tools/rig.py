@@ -50,7 +50,11 @@ def as_shown(o):
 
 triangles, mixed = 0, set()
 for o in [o for o in bpy.data.objects if o.type == "MESH" and o.visible_get()]:
+    if o.data.users > 1:
+        o.data = o.data.copy()  # parts that share a mesh, such as two eyes, each get their own
     still(o), still(o.data), still(o.data.shape_keys)
+    if o.data.shape_keys and not o.data.shape_keys.use_relative:
+        sys.exit(f"{o.name}: its shape keys are absolute; tick Relative in Blender first, .glb has no other kind")
     bends = [m.name for m in o.modifiers if m.type == "ARMATURE"]
     for m in bends:
         o.modifiers.remove(o.modifiers[m])
