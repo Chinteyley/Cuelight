@@ -14,6 +14,7 @@ static const char engine[] = {
 #embed "change.metal" prefix(, )
 #embed "denoise.metal" prefix(, )
 #embed "film.metal" prefix(, )
+#embed "lens.metal" prefix(, )
 #embed "look.metal" prefix(, )
 #embed "oidn.h" prefix(, )
 #embed "oidn.m" prefix(, )
