@@ -555,10 +555,16 @@ static void run(id<MTLCommandBuffer> cb, NSString *name, NSArray<id<MTLTexture>>
     [e endEncoding];
 }
 
-// Everyone gets a quarter of the samples, 8 at least. The unsure get up to all of them, in `steps` doublings.
-static uint32_t first_samples(uint32_t asked, uint32_t *steps) {
-    while (*steps < 2 && asked >> (*steps + 1) >= 8) ++*steps;
-    return asked >> *steps;
+// Everyone gets a quarter of the samples, or half of them if that would be under 8. The unsure get the rest, at
+// once or half of it: `rounds` has the first ones and each list's (see `round_of`).
+static uint32_t first_rounds(uint32_t samples, uint32_t rounds[3]) {
+    uint32_t steps = samples < 16 ? 0 : samples < 32 ? 1 : 2;
+    memcpy(rounds, (uint32_t[3][3]){{ROUND_ALL}, {5, 10}, {1, 4, 14}}[steps], 3 * sizeof *rounds);
+    return steps;
+}
+static bool any_due(uint32_t rounds, uint32_t from, uint32_t upto) {
+    for (uint32_t n = from; n < upto; n++) if (rounds >> round_of(n) & 1) return true;
+    return false;
 }
 
 // The same with buffers from index 2 on.
@@ -823,7 +829,8 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         id<MTLComputePipelineState> trace = dry ? nil : pipeline_with(@"trace", with, shading), look_ahead = trace, puff = trace, trace_more = trace;
         if (trace && f->fog.w > 0) { look_ahead = pipeline(@"fog_ahead"); puff = pipeline(@"fog_clouds"); }
         // The first samples may not settle every pixel, unless they are to stay as they are
-        uint32_t steps = 0, total = strength > 0 ? first_samples(f->count.z, &steps) : f->count.z;
+        uint32_t rounds[3] = {ROUND_ALL}, steps = strength > 0 ? first_rounds(f->count.z, rounds) : 0;
+        uint32_t samples = steps ? (f->count.z + 15) & ~15u : f->count.z, total = samples >> steps; // rounds come out even over 16
         if (trace && steps) trace_more = pipeline_with(@"trace_more", with, shading);
         if (!dry && (!trace || !look_ahead || !puff || !trace_more)) return;
         [last waitUntilCompleted]; // the sums are shared between frames, and so is this Mac
@@ -930,44 +937,45 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         id<MTLTexture> clouds = uneven ? volume(@"clouds", MTLPixelFormatR8Unorm, fine, fine, fine) : nil;
 
         // How far off a pixel may be on screen (0 to 1) before it is gone back to: the more samples a shot asks
-        // for, the less. Noise in the light counts for an eighth, since the denoiser takes most of it away.
-        More more = {total, (total + f->pace.x - 1) / f->pace.x, f->size.w, 0.036f / sqrtf(f->count.z), 0.125f, steps, foggy, catches, f->seed.w & FRAME_HDR};
+        // for, the less. Noise in the light counts for a seventh, since the denoiser takes most of it away.
+        More more = {total, (total + f->pace.x - 1) / f->pace.x, f->size.w, 0.036f / sqrtf(samples), 0.15f, steps, foggy, catches, f->seed.w & FRAME_HDR};
         id<MTLTexture> had = nil;
         id<MTLBuffer> counts = nil;
         // While the shutter is open a moving scene is drawn at up to 16 moments, one per dispatch,
         // or more when there would be over 32 samples in each: `trace` marks them in 32 bits.
-        // Then once more in the same way for the pixels that need it.
-        uint32_t longest = total * ((1u << steps) - 1); // the longest list's
-        uint32_t early = moving ? MAX(MIN(total, 16), (total + 31) / 32) : MAX((total + f->seed.z - 1) / f->seed.z, 1);
-        uint32_t late = moving ? MAX(MIN(longest, 16), (longest + 31) / 32) : (longest + f->seed.z - 1) / f->seed.z;
+        // Then once more in the same way for the pixels that need it: one that gets every round has had the very
+        // samples it would have had at once.
+        uint32_t turns = moving ? MAX(MIN(samples, 16), (samples + 31) / 32) : MAX((samples + f->seed.z - 1) / f->seed.z, 1);
         // Everything is put in place again for each, in the same room, so a build never overlaps with tracing
         // (that slows the tracing down several times).
         id<MTLAccelerationStructure> top = nil;
-        // Unless it is small and no shape changes: then each moment's is kept for the second time, if that has the same ones.
-        NSMutableArray<id<MTLAccelerationStructure>> *tops = [NSMutableArray new];
+        // Unless it is small and no shape changes: then each moment's is kept for the second time.
+        NSMutableDictionary<NSNumber *, id<MTLAccelerationStructure>> *tops = [NSMutableDictionary new];
         bool keeps = false;
         id<MTLBuffer> room = nil;
-        for (uint32_t go = 0; go < early + late; go++) {
-            bool second = go >= early;
-            uint32_t turn = second ? go - early : go, turns = second ? late : early;
-            if (go == early) ask_for_more(&more, sums, fog, &counts, &had);
+        bool start = true;
+        for (uint32_t go = 0; go < (steps ? 2 * turns : turns); go++) {
+            bool second = go >= turns;
+            uint32_t turn = go % turns, from = samples * turn / turns, upto = samples * (turn + 1) / turns;
+            if (go == turns) ask_for_more(&more, sums, fog, &counts, &had);
+            if (!any_due(second ? rounds[1] | rounds[2] : rounds[0], from, upto)) continue;
             // One submission each, so the display and other apps get their time on the GPU.
             id<MTLCommandBuffer> cb = [queue commandBuffer];
-            if (second && turn < tops.count) top = tops[turn];
-            else if (moving || go == 0) {
+            if (second && tops[@(turn)]) top = tops[@(turn)];
+            else if (moving || start) {
                 float t = moving ? (turn + 0.5f) / turns : 0;
                 MTLInstanceAccelerationStructureDescriptor *d = placed(parts, which, items, bodies, nb, moves, keys, t);
                 if (!top || keeps) {
                     MTLAccelerationStructureSizes size = [device accelerationStructureSizesWithDescriptor:d];
                     top = [device newAccelerationStructureWithSize:size.accelerationStructureSize];
                     if (!room) room = [device newBufferWithLength:MAX(size.buildScratchBufferSize, 16) options:MTLResourceStorageModePrivate];
-                    keeps = late == early && changing.count == 0 && top.size * turns < 64 << 20;
-                    if (keeps) [tops addObject:top];
+                    keeps = steps && moving && changing.count == 0 && top.size * turns < 64 << 20;
+                    if (keeps) tops[@(turn)] = top;
                 }
                 for (Limb3 *l in changing) shape_at(cb, l, t);
                 id<MTLAccelerationStructureCommandEncoder> e = [cb accelerationStructureCommandEncoder];
                 for (Limb3 *l in changing) {
-                    if (go == 0) [e buildAccelerationStructure:l->accel descriptor:l->how scratchBuffer:l->room scratchBufferOffset:0];
+                    if (start) [e buildAccelerationStructure:l->accel descriptor:l->how scratchBuffer:l->room scratchBufferOffset:0];
                     else [e refitAccelerationStructure:l->accel descriptor:l->how destination:nil scratchBuffer:l->room scratchBufferOffset:0];
                 }
                 [e endEncoding];
@@ -988,25 +996,28 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
             if (moving) g.around.x = at_time((const float *)&eyes[0].back + 3, sizeof *eyes / 4, keys, (turn + 0.5f) / turns);
             g.ground.w = moving ? (float)turn / turns : 0;
             g.back.w = moving ? 1.0f / turns : 1;
+            g.count.z = samples;
+            g.pace.y = (samples + g.pace.x - 1) / g.pace.x;
+            g.seed.y = from;
+            g.seed.z = upto - from;
             NSMutableArray<id<MTLBuffer>> *frames = [NSMutableArray new];
             id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
             for (id<MTLResource> x in used) [e useResource:x usage:MTLResourceUsageRead];
             for (id<MTLResource> x in @[ top, b_lamps, now_glows, now_picks, b_dials ]) [e useResource:x usage:MTLResourceUsageRead];
-            // Everyone's first samples, or for each list the ones that follow, spread over the shutter: a pixel
-            // that gets them all has had the very samples it would have without this.
+            if (keeps && !second) [e useResource:room usage:MTLResourceUsageRead]; // so the next build waits for this
+            bool led = false; // the fog ahead of the camera has been added up
             for (uint32_t k = second; k <= (second ? steps : 0); k++) {
-                uint32_t these = second ? total * ((1u << k) - 1) : total, from = these * turn / turns;
-                g.seed.y = second ? total + from : from;
-                g.seed.z = these * (turn + 1) / turns - from;
-                if (g.seed.z == 0) continue;
+                if (!any_due(rounds[k], from, upto)) continue;
+                g.place.w = rounds[k] | (start ? ROUND_START : 0);
                 id<MTLBuffer> b_frame = shared_bytes(&g, sizeof g);
                 [frames addObject:b_frame];
                 WorldRef r = {top.gpuResourceID, b_items.gpuAddress, b_bodies.gpuAddress, b_meshes.gpuAddress, b_lamps.gpuAddress, b_eyes.gpuAddress, b_pics.gpuAddress, b_recipes.gpuAddress, b_frame.gpuAddress, now_glows.gpuAddress, now_picks.gpuAddress, b_dials.gpuAddress, around ? around->cells.gpuAddress : 0, around ? around->picture.gpuResourceID : (MTLResourceID){0}, ahead.gpuResourceID, clouds.gpuResourceID};
                 [e useResource:b_frame usage:MTLResourceUsageRead];
                 [e setBytes:&r length:sizeof r atIndex:0];
-                if (uneven && k == second) {
+                if (uneven && !led) {
+                    led = true;
                     [e useResource:b_eyes usage:MTLResourceUsageRead];
-                    if (go == 0 && f->mist.w > 0) {
+                    if (start && f->mist.w > 0) {
                         [e setComputePipelineState:puff];
                         [e setTexture:clouds atIndex:0];
                         [e dispatchThreads:MTLSizeMake(fine, fine, fine) threadsPerThreadgroup:MTLSizeMake(8, 8, 8)];
@@ -1034,6 +1045,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
                 if (done.error) fail([NSString stringWithFormat:@"3D: %@", done.error.localizedDescription]);
             }];
             [cb commit];
+            start = false;
         }
         if (steps) {
             id<MTLCommandBuffer> cb = [queue commandBuffer];
