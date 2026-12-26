@@ -85,7 +85,8 @@ pub struct Direction {
     pub frame_tell: str
     pub second_tell: str
     pub broken: Option<Break>
-    /// Where the count of held pictures starts again: every event, so a hit is never shown late.
+    /// Where the count of held pictures starts again: every event, so a hit is never shown late, and
+    /// the end of a break in the hold, so no picture from before it comes back.
     pub starts: Vec<i64>
     /// As written.
     pub raw: std.json.Value
@@ -193,6 +194,7 @@ pub fn read_direction(raw: std.json.Value, path: str, fps: f64, beat_sec: f64, t
     if out.cuts.len() > 1 && out.cuts.contains("none") { fail Error { at: "$at.cuts", message: "\"none\" and other cuts can't both be true" } }
     out.agrees(at)?
     out.broken = out.read_break(o, at, fps, total_frames, events, acts)?
+    if out.broken is .Some(b) { if b.rule == "hold" && !out.starts.contains(b.to_frame) { out.starts.push(b.to_frame); out.starts.sort() } }
     out
 }
 

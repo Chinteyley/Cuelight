@@ -1,22 +1,41 @@
 namespace studio.qa.report
 
-test "a film's look is remembered for the same file and for a copy of it" {
+test "what a render shows is remembered for the same file and for a copy of it" {
     provide { std.sys.Host } {
         let (pid, nonce) = std.sys.Fs.temp_seed("qa")
         let dir = "${std.sys.temp_dir()}/qa-$pid-$nonce"
         std.sys.Fs.make_dir_all(dir)?
         defer { let _ = std.sys.Fs.remove_tree(dir) ?? () }
         std.sys.write_text("$dir/out.mp4", "a film")?
-        let look = studio.qa.Look { ground: studio.qa.Ground { level: "dark", hue: .Some(3) }, layout: [0.5], accents: [7] }
-        remember("$dir/cache", "look", "$dir/out.mp4", digest("$dir/out.mp4")?, std.json.encode(look))
-        let known = std.json.encode(std.Option.Some(look))
+        let seen = Seen {
+            look: .Some(studio.qa.Look { ground: studio.qa.Ground { level: "dark", hue: .Some(3) }, layout: [0.5], accents: [7] })
+            manner: .Some(studio.qa.Manner { moves: studio.qa.Moves { hold: 5, sure: 1.0, stands: 0.5 }, plain: 0.25 })
+        }
+        seen.save("$dir/cache", "$dir/out.mp4", digest("$dir/out.mp4")?)
         std.sys.write_text("$dir/copy.mp4", "a film")?
-        // Neither is a video, so a look can only have come from the cache
+        // Neither is a video, so it can only have come from the cache
         for name in ["out.mp4", "copy.mp4"] {
-            let got = look_of("$dir/cache", "$dir/$name")?
-            assert std.json.encode(got) == known
+            let got = seen_in("$dir/cache", "$dir/$name")?
+            assert std.json.encode(got.look) == std.json.encode(seen.look) && std.json.encode(got.manner) == std.json.encode(seen.manner)
         }
         std.sys.write_text("$dir/copy.mp4", "another")?
-        assert (try look_of("$dir/cache", "$dir/copy.mp4")) is .Err(_)
+        assert (try seen_in("$dir/cache", "$dir/copy.mp4")) is .Err(_)
+        // And a file that isn't there is no film that stands still
+        assert (try moves("$dir/nothing.mp4")) is .Err(_)
+    }
+}
+
+test "a film is compared by the render that was asked about, not by its out.mp4" {
+    provide { std.sys.Host } {
+        let (pid, nonce) = std.sys.Fs.temp_seed("qa")
+        let dir = "${std.sys.temp_dir()}/qa-$pid-$nonce"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.write_text("$dir/cues.json", "{\"title\": \"T\"}")?
+        for (name, hold) in [("out", 1u64), ("new", 5)] {
+            std.sys.write_text("$dir/$name.mp4", name)?
+            let seen = Seen { look: .None, manner: .Some(studio.qa.Manner { moves: studio.qa.Moves { hold, sure: 1.0, stands: 0.5 }, plain: 0.25 }) }
+            if fingerprint(dir, "$dir/cache", .Some(seen), .None)? is .Some(f) { assert f.hold == .Some(hold) } else { std.r#test.fail_msg("no fingerprint") }
+        }
     }
 }

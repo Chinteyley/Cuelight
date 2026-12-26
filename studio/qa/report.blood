@@ -289,10 +289,10 @@ priv fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Std
     }
     let t4 = std.perf.now_ns()
 
-    let look = studio.qa.Look.of(p.looks)
     let cache = cache_dir(o)
-    if look is .Some(l) { remember(cache, "look", o.mp4, video_sum, std.json.encode(l)) }
-    let kin = siblings(o.film, o.films, cache, look, .Some(studio.qa.pace_of(p.cuts.len(), p.seen, v.fps)))?
+    let own = Seen { look: studio.qa.Look.of(p.looks), manner: studio.qa.Manner.of(p.meter, p.last) }
+    own.save(cache, o.mp4, video_sum)
+    let kin = siblings(o.film, o.films, cache, .Some(own), .Some(studio.qa.pace_of(p.cuts.len(), p.seen, v.fps)))?
     if kin is .Some(k) { say(""); for l in k.lines { say(l) } }
     let t5 = std.perf.now_ns()
 

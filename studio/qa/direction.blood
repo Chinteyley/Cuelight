@@ -14,11 +14,13 @@ pub struct Film.Direction {
     pub to: str
     pub from_frame: i64
     pub to_frame: i64
+    /// The frames where the count of held pictures starts again: each event, and the end of a break.
+    pub starts: Vec<i64>
 }
 
-priv fn read_direction(v: std.json.Value) -> Option<Film.Direction> {
+priv fn read_direction(v: std.json.Value, move starts: Vec<i64>) -> Option<Film.Direction> {
     let .Some(d) = part(v, "direction") else { return .None }
-    let out = Film.Direction { hold: whole(d, "hold", 1), camera: std.text.lower(text(d, "camera")), inks: [], cuts: strings(d, "cuts"), rule: "", to: "", from_frame: 0, to_frame: 0 }
+    let out = Film.Direction { hold: whole(d, "hold", 1), camera: std.text.lower(text(d, "camera")), inks: [], cuts: strings(d, "cuts"), rule: "", to: "", from_frame: 0, to_frame: 0, starts: move starts }
     for s in strings(d, "inks") {
         out.inks.push(parts_of(std.num.parse_i64_radix(s.replace("#", "").replace("0x", ""), 16) ?? 0))
     }
@@ -27,6 +29,7 @@ priv fn read_direction(v: std.json.Value) -> Option<Film.Direction> {
         if part(b, "to") is .Some(x) { out.to = x.as_str() ?? fix(x.as_f64() ?? 0.0, 0) }
     }
     if part(v, "directionBreak") is .Some(b) { out.from_frame = whole(b, "fromFrame", 0); out.to_frame = whole(b, "toFrame", 0) }
+    if out.rule == "hold" { out.starts.push(out.to_frame) }
     .Some(out)
 }
 
@@ -39,6 +42,18 @@ priv fn strings(v: std.json.Value, key: str) -> Vec<str> {
 /// Whether `frame` is where the film lets `rule` go.
 priv fn breaks(d: Film.Direction, rule: str, frame: u64) -> bool {
     d.rule == rule && frame.to_i64() >= d.from_frame && frame.to_i64() < d.to_frame
+}
+
+/// Per frame: whether the film's own count puts a new picture there.
+priv fn due(d: Film.Direction, frames: u64) -> Vec<bool> {
+    let out: Vec<bool> = []
+    let from: u64 = 0
+    for i in 0..frames {
+        if d.starts.contains(i.to_i64()) { from = i }
+        let hold = if breaks(d, "hold", i) { std.num.parse_u64(d.to) ?? 1 } else { d.hold.to_u64() }
+        out.push((i - from) % std.num.max(hold, 1) == 0)
+    }
+    out
 }
 
 /// Whether the camera's rule can be measured, which costs a pass of optical flow.
@@ -144,13 +159,13 @@ priv fn Direction.says(mut r: Direction, rule: str, kept: bool, what: str, fix: 
 pub fn Direction.check(d: Film.Direction, p: Picture) -> Direction {
     let r = Direction { lines: [], findings: [] }
     let fresh = new_pictures(p.mean)
-    match usual_gap(fresh, { i => !breaks(d, "hold", i) }) {
-        .None => r.lines.push("  --   hold: too little moves to tell")
-        .Some(found) => r.says("hold", found.0.to_i64() == d.hold, "a new picture every ${found.0} frame${plural(found.0)} (${fix(found.1 * 100.0, 0)}% of them), declared ${d.hold}", "draw from s.film.direction.at(at), and keep grain, clocks and cameras on it too")
-    }
+    let due = due(d, fresh.len())
+    if held(fresh, due, { i => !breaks(d, "hold", i) }) is .Some(found) {
+        r.says("hold", found.0, "${found.1}, declared ${d.hold}", "draw from s.film.direction.at(at), and keep grain, clocks and cameras on it too")
+    } else { r.lines.push("  --   hold: too little moves to tell") }
     if d.rule == "hold" {
-        if usual_gap(fresh, { i => breaks(d, "hold", i) }) is .Some(found) {
-            r.says("break", "${found.0}" == d.to, "from ${seconds(d.from_frame.to_u64(), p.fps)} a new picture every ${found.0} frame${plural(found.0)}, declared ${d.to}", "the break is what the film was saving up for: let it show", .Some(d.from_frame.to_u64()))
+        if held(fresh, due, { i => breaks(d, "hold", i) }) is .Some(found) {
+            r.says("break", found.0, "from ${seconds(d.from_frame.to_u64(), p.fps)} ${found.1}, declared ${d.to}", "the break is what the film was saving up for: let it show", .Some(d.from_frame.to_u64()))
         }
     }
     if p.pan is .Some(pan) { r.camera(d, pan, fresh) }
@@ -171,6 +186,17 @@ pub fn Direction.check(d: Film.Direction, p: Picture) -> Direction {
     r
 }
 
+/// Whether new pictures come when they are `due`, and usually every time, and what was seen. `.None`
+/// when too little moves to say. The gaps alone can't tell: an event starts the count again.
+priv fn held(fresh: [bool], due: [bool], counted: u64 -> bool) -> Option<(bool, str)> {
+    let .Some((gap, share)) = usual_gap(fresh, counted) else { return .None }
+    let came = [due[i] for i in 0..fresh.len() if fresh[i] && counted(i)]
+    let late = came.count({ on => !on }).to_f64() / came.len().to_f64()
+    let every = usual_gap([fresh[i] for i in 0..fresh.len() if due[i] && counted(i)], { _ => true }) ?? (1, 1.0)
+    let off = if late > 0.1 { ", ${fix(late * 100.0, 0)}% of them off the film's count" } else { "" }
+    .Some((late <= 0.1 && every.0 == 1, "a new picture every $gap frame${plural(gap)} (${fix(share * 100.0, 0)}% of them)$off"))
+}
+
 priv fn plural(n: u64) -> str { if n == 1 { "" } else { "s" } }
 
 /// Whether a cut of this name may look like a hard one: any does that isn't known to be drawn out.
@@ -189,8 +215,6 @@ priv fn Direction.camera(mut r: Direction, d: Film.Direction, pan: Camera, fresh
         return
     }
     if d.camera.starts_with("nudge") {
-        let most = 0.0
-        for i in used { if !breaks(d, "camera", i + 1) && pan.speeds[i] < 60.0 { most = std.f64.max(most, pan.speeds[i]) } }
         let jogs = [i for i in used if fresh[i + 1] && pan.speeds[i] > 0.3].len()
         r.says("camera", jogs > 0, "jogged with $jogs new pictures, declared nudge", "shift the frame by s.film.direction.nudge(at)")
         return
@@ -199,7 +223,8 @@ priv fn Direction.camera(mut r: Direction, d: Film.Direction, pan: Camera, fresh
     let along: Vec<f64> = []
     let off: u64 = 0
     for i in used {
-        if pan.speeds[i] < STANDS { continue }
+        // Something that crosses a standing frame is no camera
+        if pan.speeds[i] < STANDS || !pan.carried[i] { continue }
         let (x, y) = (std.f64.abs(pan.drift[i].0), std.f64.abs(pan.drift[i].1))
         let (long, short) = if x > y { (x, y) } else { (y, x) }
         if short > std.f64.max(0.5, long * 0.12) { off += 1 }

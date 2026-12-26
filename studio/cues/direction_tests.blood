@@ -23,6 +23,11 @@ test "pictures hold, start again on a hit, and run free in the break" {
     std.r#test.assert_eq("pictures", shown, [0, 5, 60, 63, 63, 68, 118, 121, 179, 180])
 }
 
+test "the end of a break starts a new picture, and never shows an old one again" {
+    let s = compile(film("\"events\": [{ \"id\": \"win\", \"at\": \"10f\", \"durFrames\": 7 }], \"direction\": { \"hold\": 5, \"break\": { \"event\": \"win\", \"rule\": \"hold\", \"to\": 1 } }"))?
+    std.r#test.assert_eq("pictures", [s.direction.picture(f) for f in 14i64..24], [14, 15, 16, 17, 17, 17, 17, 17, 22, 22])
+}
+
 test "a force takes its own numbers" {
     let d = compile(directed("\"frameTell\": \"cloth\", \"force\": { \"law\": \"swing\", \"length\": 0.9 }"))?.direction
     assert d.hand.force == .Swing { length: 0.9, damping: 0.2 }
