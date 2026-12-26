@@ -31,6 +31,8 @@ pub struct Sheet {
     pub duration_sec: f64
     pub seed: f64
     pub master_target_lufs: f64
+    /// It plays round and round, so its end has to run into its start. `cue qa` checks that.
+    pub loops: bool
     /// The film's treatment, as written.
     pub treatment: std.json.Value
     /// The rules the film set itself, or what films do without any.

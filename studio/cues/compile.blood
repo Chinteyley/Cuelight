@@ -155,6 +155,7 @@ pub fn compile(source: str, inputs: Inputs = Inputs {}) -> Sheet fails { Error }
         duration_sec: grid.secs(total_frames)
         seed: num(raw, "seed", "")? ?? 7.0
         master_target_lufs: num(raw, "masterTargetLufs", "")? ?? -13.5
+        loops: flag(raw, "loop", "")? ?? false
         treatment: move treatment
         direction: move direction
         acts: move sheet_acts

@@ -23,6 +23,8 @@ pub struct Film {
     pub payoff_shape: str
     /// The rules it set itself, when it did.
     pub direction: Option<Film.Direction>
+    /// It says it plays round and round: see [[Loop]].
+    pub loops: bool
 }
 
 pub struct Film.Event {
@@ -165,5 +167,6 @@ pub fn Film.parse(source: str) -> Film fails { std.json.Bad } {
         payoff: move payoff,
         payoff_shape: if shape == "" { "lift" } else { move shape },
         direction: move direction,
+        loops: flag(v, "loop", false),
     }
 }
