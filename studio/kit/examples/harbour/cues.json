@@ -1,0 +1,28 @@
+{
+  "title": "harbour",
+  "slug": "harbour",
+  "product": "harbour",
+  "schema": 3,
+  "width": 1080,
+  "height": 1350,
+  "fps": 60,
+  "sampleRate": 48000,
+  "bpm": 120,
+  "beatsPerBar": 4,
+  "durationSec": 32,
+  "seed": 11,
+  "treatment": { "key": "D major", "product": "Harbour, one drawing shown through every effect, bend, transition and particle of the kit", "ending": "end card on paper" },
+  "acts": [{ "id": "film", "from": "0s", "to": "32s", "label": "Film", "energy": 0.5 }],
+  "score": { "sections": [], "chords": [], "bassline": [], "melody": [] },
+  "events": [
+    { "id": "title", "at": "1.2s", "visual": { "text": "One drawing, many ways" } },
+    { "id": "lens", "at": "3.5s" },
+    { "id": "air", "at": "9s" },
+    { "id": "print", "at": "14.5s" },
+    { "id": "paper", "at": "18s" },
+    { "id": "glass", "at": "21.5s" },
+    { "id": "dust", "at": "25.5s", "visual": { "text": "Harbour" } },
+    { "id": "form", "at": "28.4s" },
+    { "id": "away", "at": "30s" }
+  ]
+}

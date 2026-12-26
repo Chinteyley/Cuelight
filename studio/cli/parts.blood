@@ -1,7 +1,8 @@
 /// `launch parts`: what a scene can use, read from the engine itself.
 namespace studio.cli
 
-priv const SHELVES: str = "kit    moving type, windows, phones, cursor, camera, paper, charts, clocks, cuts, end cards
+priv const SHELVES: str = "kit    moving type, windows, phones, cursor, camera, paper, charts, clocks, cuts, end cards,
+       effects, warps, particles
 draw   the canvas under it all: shapes, text, pictures, footage, layers, clips, shaders
 world  3D: objects, materials, lights and lenses, path traced
 cues   when things happen: events, beats, how long since

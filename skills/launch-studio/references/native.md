@@ -112,7 +112,9 @@ c.image(pic, rect(0.0, 0.0, c.w, c.h))
 - `c.layer(draw.Layer { opacity: 0.4, blur: 12.0 }) { mut c => ... }` treats overlapping things as one picture. Use it to fade a card with its contents.
 - `c.clip(r, radius)` and `c.clip_path(path)` cut to a shape. For the shape of a word, draw the picture in a layer, then the word with `c.blend(.Keep)`. It keeps only what lies under the word, in the whole layer.
 - `c.backdrop(r, radius, blur)` is frosted glass. `c.surface(w, h) { ... }` draws a separate sheet and returns it as a picture, to tilt or to put on a 3D screen.
-- `draw.Stage.program(source, "name")` with `c.shade(...)` runs a Metal shader of your own over a rectangle, up to 32 numbers and one picture in. Keep it a pure function of those.
+- Looks, bends and particles are ready parts: `kit.effects` (lens blurs, glass, liquid, prints, screens, grades, mesh gradients, dissolves), `kit.warps` (corner pin, mesh warp, flag, fold, page curl) and `kit.particles` (`spray`, `scatter`, `gather`, `reform`). Most wrap a closure and treat what it draws as one picture. `studio/kit/examples/harbour` shows each once. One per scene, with a reason, is plenty.
+- `whip_to`, `zoom_through`, `dissolve_to`, `melt_to`, `glass_wipe` and `turn_page` in `kit.cuts` are over at 0, with the next scene whole and at rest. To start on a cue, pass `t - over`.
+- `draw.Stage.program(source, "name")` with `c.shade(...)` runs a Metal shader of your own over a rectangle, and `c.effect(...)` runs it over anything drawn. It takes several pictures, 32 numbers and any amount of `data:`, and has noise, shapes and colour in `fx::`; `launch parts draw.Canvas.effect` and the top of `studio/draw/shade.blood` list them. Keep it a pure function of what it is given, time included (`t:`). `launch check` names a mistake by the scene's file and line.
 
 ## Blood in a scene
 

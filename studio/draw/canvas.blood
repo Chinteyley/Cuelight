@@ -25,10 +25,12 @@ priv const FLAG_OUTLINE: u32 = 4
 priv const CMD_DRAW: u32 = 1
 priv const CMD_LAYER_BEGIN: u32 = 2
 priv const CMD_LAYER_END: u32 = 3
-priv const CMD_BACKDROP: u32 = 4
-priv const CMD_SURFACE_BEGIN: u32 = 5
-priv const CMD_SURFACE_END: u32 = 6
-priv const CMD_SHADER: u32 = 7
+const CMD_BACKDROP: u32 = 4
+const CMD_SURFACE_BEGIN: u32 = 5
+const CMD_SURFACE_END: u32 = 6
+const CMD_SHADER: u32 = 7
+const CMD_MESH: u32 = 8
+const CMD_SWARM: u32 = 9
 
 /// Mirrors `struct Inst` in `host/abi.h`.
 @repr(C) @derive(Copy)
@@ -100,7 +102,7 @@ pub struct Layer {
 }
 
 @derive(Copy)
-priv struct Pen {
+struct Pen {
     m: Mat
     alpha: f64
     clip: u32
@@ -122,12 +124,12 @@ pub struct Canvas {
     priv scale: f64
 }
 
-priv fn v4(a: f64, b: f64, c: f64, d: f64) -> simd<f32, 4> {
+fn v4(a: f64, b: f64, c: f64, d: f64) -> simd<f32, 4> {
     std.simd.f32x4.from_array([a.to_f32(), b.to_f32(), c.to_f32(), d.to_f32()])
 }
-priv fn u4(a: u32, b: u32, c: u32, d: u32) -> simd<u32, 4> { std.simd.u32x4.from_array([a, b, c, d]) }
-priv const ZERO8: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-priv const ZERO32: [f32; 32] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+fn u4(a: u32, b: u32, c: u32, d: u32) -> simd<u32, 4> { std.simd.u32x4.from_array([a, b, c, d]) }
+const ZERO8: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+const ZERO32: [f32; 32] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
 /// `scale` is device pixels per canvas unit: 1 for the film, less for a contact sheet.
 pub fn Canvas.new(w: f64, h: f64, scale: f64 = 1.0) -> Canvas {
@@ -303,7 +305,7 @@ pub fn Canvas.inset(mut c: Canvas, r: Rect, radius: f64, how: Shadow = Shadow {}
 
 // --- paints -----------------------------------------------------------------------------------
 
-priv fn Canvas.gradient(mut c: Canvas, kind: u32, geo: simd<f32, 4>, stops: [Stop]) -> Paint {
+fn Canvas.gradient(mut c: Canvas, kind: u32, geo: simd<f32, 4>, stops: [Stop]) -> Paint {
     let f = Fill { geo, meta: u4(kind, std.num.min(stops.len(), 8).to_u32(), 0, 0), pos: ZERO8, col: ZERO32 }
     for i in 0..std.num.min(stops.len(), 8) {
         let s = stops[i]
@@ -341,22 +343,6 @@ pub fn Canvas.image(mut c: Canvas, image: Image, r: Rect, how: Fit = Fit {}) {
     let place = r.fit(image.w, image.h, how.cover)
     let p = c.picture(image, place).fade(how.opacity)
     c.round(if how.cover { r } else { place }, how.radius, p)
-}
-
-/// Fills `r` with a film's own shader. `u` is up to 32 numbers it reads as `s.u`.
-pub fn Canvas.shade(mut c: Canvas, program: Program, r: Rect, u: [f64], image: Option<Image> = .None) {
-    if program.id == 0 { return }
-    let f = Fill { geo: v4(r.x, r.y, r.w, r.h), meta: u4(0, 0, 0, 0), pos: ZERO8, col: ZERO32 }
-    for i in 0..std.num.min(u.len(), 32) { f.col[i] = u[i].to_f32() }
-    if image is .Some(p) { f.meta = u4(0, p.stamp, p.texture, 0) }
-    c.fills.push(f)
-    let before = c.insts.len()
-    c.open = false
-    c.rect(r, Paint { color: WHITE, fill: c.fills.len().to_u32() - 1 })
-    if c.insts.len() == before { return }
-    // The draw just added becomes a shader draw.
-    c.cmds.truncate(c.cmds.len() - 3)
-    c.cmd([CMD_SHADER, program.id, before.to_u32(), 1])
 }
 
 // --- text and paths ---------------------------------------------------------------------------
@@ -471,7 +457,7 @@ priv fn push2(mut v: Vec<f32>, x: f64, y: f64) {
 }
 
 /// Device pixels per unit under the current transform, at its strongest.
-priv fn Canvas.reach(c: Canvas) -> f64 {
+fn Canvas.reach(c: Canvas) -> f64 {
     let m = c.pen.m
     std.f64.max(std.f64.hypot(m.a, m.d), std.f64.hypot(m.b, m.e)) / std.f64.max(std.f64.abs(m.i), 1e-6)
 }
@@ -510,17 +496,17 @@ pub fn Canvas.stroke(mut c: Canvas, p: Path, width: f64, paint: Paint, how: Stro
 
 // --- layers -----------------------------------------------------------------------------------
 
-priv fn Canvas.cmd(mut c: Canvas, words: [u32]) {
+fn Canvas.cmd(mut c: Canvas, words: [u32]) {
     for w in words { c.cmds.push(w) }
     c.open = false
 }
 
-priv fn Canvas.slot(mut c: Canvas) -> u32 {
+fn Canvas.slot(mut c: Canvas) -> u32 {
     c.slots += 1
     c.slots
 }
 
-priv fn bits(x: f64) -> u32 { x.to_f32().to_bits() }
+fn bits(x: f64) -> u32 { x.to_f32().to_bits() }
 
 /// Draws a group as one picture, then puts it down with a single opacity, blur, blend or grade.
 pub fn Canvas.layer(mut c: Canvas, how: Layer, draw: (mut Canvas) -> () fails E) fails E {
@@ -534,9 +520,14 @@ pub fn Canvas.layer(mut c: Canvas, how: Layer, draw: (mut Canvas) -> () fails E)
     c.cmd([CMD_LAYER_END, slot, bits(how.blur * k), bits(how.saturation), bits(how.brightness), bits(how.contrast),
         bits(how.tint.r), bits(how.tint.g), bits(how.tint.b), bits(how.tint.a)])
     c.pen = Pen { m: IDENTITY, alpha: pen.alpha * clamp01(how.opacity), clip: 0, blend: blend_code(how.blend), smooth: false }
+    c.whole(slot)
+    c.pen = pen
+}
+
+/// Puts down a picture that covers the canvas pixel for pixel. The transform must be [[IDENTITY]].
+fn Canvas.whole(mut c: Canvas, slot: u32) {
     let full = rect(0.0, 0.0, c.w * c.scale, c.h * c.scale)
     c.rect(full, c.picture(Image { texture: slot, w: full.w, h: full.h }, full))
-    c.pen = pen
 }
 
 priv fn Canvas.reach_of(_: Canvas, m: Mat) -> f64 { std.f64.hypot(m.a, m.d) }
@@ -549,29 +540,32 @@ pub fn Canvas.backdrop(mut c: Canvas, r: Rect, radius: f64, blur: f64) {
     let pen = c.pen
     c.clip(r, radius)
     c.pen.m = IDENTITY
-    let full = rect(0.0, 0.0, c.w * c.scale, c.h * c.scale)
-    c.rect(full, c.picture(Image { texture: slot, w: full.w, h: full.h }, full))
+    c.whole(slot)
     c.pen = pen
 }
 
 /// Draws onto a separate sheet of its own size and hands it back as a picture: a phone's screen to
 /// tilt, a window to put on a laptop.
-pub fn Canvas.surface(mut c: Canvas, w: f64, h: f64, draw: (mut Canvas) -> () fails E) -> Image fails E {
+pub fn Canvas.surface(mut c: Canvas, w: f64, h: f64, draw: (mut Canvas) -> () fails E) -> Image fails E { c.onto(rect(0.0, 0.0, w, h), 1.0, draw)? }
+
+/// Draws what lies in `r` onto its own sheet with `k` pixels to the unit.
+fn Canvas.onto(mut c: Canvas, r: Rect, k: f64, draw: (mut Canvas) -> () fails E) -> Image fails E {
     let slot = c.slot()
     let pen = c.pen
     let size = (c.w, c.h, c.scale)
+    let (w, h) = (r.w * k, r.h * k)
     c.cmd([CMD_SURFACE_BEGIN, slot, bits(w), bits(h)])
-    c.w = w
-    c.h = h
-    c.scale = 1.0
-    c.pen = Pen { m: IDENTITY, alpha: 1.0, clip: 0, blend: 0, smooth: pen.smooth }
+    c.w = r.w
+    c.h = r.h
+    c.scale = k
+    c.pen = Pen { m: if k == 1.0 { Mat.shift(-r.x, -r.y) } else { Mat.scale(k, k).mul(Mat.shift(-r.x, -r.y)) }, alpha: 1.0, clip: 0, blend: 0, smooth: pen.smooth }
     draw(mut c)?
     c.cmd([CMD_SURFACE_END, slot])
     c.w = size.0
     c.h = size.1
     c.scale = size.2
     c.pen = pen
-    Image { texture: slot, w, h }
+    Image { texture: slot, w: r.w, h: r.h }
 }
 
 // --- comparing lists --------------------------------------------------------------------------
@@ -591,7 +585,7 @@ fn motion_between(a: Canvas, b: Canvas) -> Option<f64> {
         let (p, q) = (a.clips[i], b.clips[i])
         worst = std.f64.max(worst, gap(rows(p.n0, p.n1, p.n2).inverse(), box_of(p.rect), rows(q.n0, q.n1, q.n2).inverse(), box_of(q.rect)))
     }
-    .Some(worst)
+    .Some(std.f64.max(worst, motion_inside(a, b)))
 }
 
 /// How far an outline that changes shape is taken to move, in device pixels.
