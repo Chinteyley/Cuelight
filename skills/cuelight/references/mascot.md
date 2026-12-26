@@ -38,6 +38,26 @@ This sits in a scene file with `namespace world`; elsewhere every name starts wi
 - **Clips too:** `puppet(path, p, t, clip: "Walk")` plays a clip and puts the pose on top.
 - **Many of them:** build the `puppet` once a pose, then place it as often as you like; copies cost little, new poses cost some.
 
+## Rubber: poses a small body can't make
+
+The ready-made moves are quiet, and a recorded dance stays inside a stubby body: round, with its arms at its sides, he looks nearly the same on every frame. For a film that has to be sent on, draw the poses yourself, as big as this:
+
+```blood
+fn lunge(s: f64) -> Pose {                                  // s is 1 to the right, -1 to the left
+    Pose.new().stand("foot.L", x: 0.6).stand("foot.R", x: -0.6).shift("hips", x: 0.4 * s, y: 0.2).rubbery(3.0)
+        .turn("chest", z: -24.0 * s).turn("head", z: 20.0 * s)
+        .aim("upper_arm.L", (1.0, 0.85, 0.15)).stretch("upper_arm.L", 2.3).stretch("forearm.L", 2.3)
+}
+let act = bear().alive(0.0, 10.0, quick: 2.6) { t => bear().pop(t, [key_pose(0.0, flat), key_pose(0.5, lunge(1.0)), key_pose(1.0, lunge(-1.0))]) }
+```
+
+- **`rubbery` lets legs and arms grow to where they `stand` or `reach`**, so the hips can go a fifth of his height up or to the side with both feet down. `stretch` makes one bone longer. Hands and feet keep their size; `grow("hand.L", ...)` makes the one that matters bigger.
+- **`pop` snaps:** a draw back, four frames, past it, and a ring. `act` is for a character that thinks. `ring: 0.2` wobbles on, 0.7 stops dead. Without `quick: 2.6` in `alive` the springs make it soft again.
+- **Look at one frame a beat, small, side by side.** Two that have the same outline are one pose: change the second. Squash to 0.4 on a landing, 1.1 and long legs on the way up, a diagonal from foot to hand for the rest.
+- **Something for the lens.** `reach` a hand to just in front of the camera with a 24 mm lens and it fills the frame; `turn("hand.L", x: -80.0)` shows the palm. Keep it beside the face, unless it is there to cover the picture.
+- **The camera is a quarter to a third as far as feels safe, low, at 22 to 26 mm**, and tilts against the lunge. The room answers: balls on the floor that jump when he lands say how heavy he is.
+- **Then the in-betweens:** a sheet of every second frame round each hit. That is where a hand goes through a face, a ball covers the lens, or nothing overshoots.
+
 ## A real dance
 
 A recorded performance has the weight and the small delays nobody poses by hand. One command makes it a file, one line in the setup puts it on the character:

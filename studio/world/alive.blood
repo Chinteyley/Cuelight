@@ -64,12 +64,16 @@ priv fn Swing3.now(a: Swing3) -> math.Vec3 { v3(a.x.0, a.y.0, a.z.0) }
 /// Steps in a second while it is worked out; every other one is kept.
 const FINE: f64 = 240.0
 
+/// How tight the body holds itself. `quick` 1 is a soft toy; 2 snaps into its poses, for keys that hit in a few frames.
+@derive(Copy)
+pub struct Living { pub quick: f64 = 1.0 }
+
 /// A performance worked out ahead. See [[Actor.alive]].
 pub struct Alive { from: f64, first: f64, last: f64, poses: Vec<Pose>, arms: (str, str), chest: str, head: str, hips: str }
 
 /// Loosens what `each` poses between two seconds. It is asked for every moment from a second before `from`,
 /// so that nothing starts from rest in view. Outside the two seconds it stands as at the nearer one.
-pub fn Actor.alive(a: Actor, from: f64, to: f64, each: f64 -> Pose) -> Alive {
+pub fn Actor.alive(a: Actor, from: f64, to: f64, how: Living = Living {}, each: f64 -> Pose) -> Alive {
     let start = from - 1.0
     let end = std.f64.max(to, from)
     let n = std.f64.ceil((end - start + 0.1) * FINE).to_u64() + 2
@@ -90,7 +94,8 @@ pub fn Actor.alive(a: Actor, from: f64, to: f64, each: f64 -> Pose) -> Alive {
     let now: (f64, f64) = (said[0].kept, 0.0)
     let kept = Vec.with_capacity<f64>(n)
     for p in said { now = ease.on(now, p.kept); kept.push(std.f64.clamp(now.0, 0.0, 1.0)) }
-    for (bone, feel) in feels {
+    for (bone, slow) in feels {
+        let feel = Feel { hz: slow.hz * how.quick, damp: slow.damp, late: slow.late / how.quick }
         if said.any({ p => found(p.held, bone).is_some() }) { swing_turns(mut out, said, kept, bone, feel) }
         if said.any({ p => found(p.aimed, bone).is_some() }) { swing_aims(mut out, said, kept, bone, feel) }
     }
