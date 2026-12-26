@@ -8,19 +8,29 @@ typedef instance_acceleration_structure Accel;
 typedef intersector<triangle_data, instancing, world_space_data> Tracer;
 typedef Tracer::result_type Hit;
 
-struct MeshRef { const device Vertex *v; const device packed_uint3 *tri; };
+constant uint WITH [[function_constant(0)]];
+constant bool GLOWS = WITH & WITH_GLOW, AIMS = WITH & WITH_AIM, SHADES = WITH & WITH_SHADER;
+constant bool FOG = WITH & WITH_FOG, AROUND = WITH & WITH_AROUND, DEEP = WITH & WITH_DEEP, RAINBOW = WITH & WITH_RAINBOW, SPOTS = WITH & WITH_SPOT;
+
+struct MeshRef { const device Vertex *v; const device packed_uint3 *tri; const device Slot *slots; };
 struct Pic { texture2d<float> t; };
 struct Recipe { texture2d<float> color, slope, extra, coat; };
 
 struct World {
     Accel accel;
     const device Item *items;
+    const device Body *bodies;
     const device MeshRef *meshes;
     constant Lamp *lamps;
     constant Eye *eyes;
     const device Pic *pics;
     const device Recipe *recipes;
     constant Frame &f;
+    const device Glow *glows;
+    const device float *picks; // per body: how many samples look for its light
+    const device float *dials; // what the film's shaders are given, `DIALS` for each
+    const device Slot *cells;
+    texture2d<float> around;
 };
 
 constant float PI = M_PI_F;
@@ -93,19 +103,38 @@ static float noise3(float3 p) {
 // --- surfaces -------------------------------------------------------------------------------
 
 struct Surf {
-    float3 p, ng, n, nc, t, b; // position (pushed off curved facets), true, shading and coat normals, tangents
+    float3 p, on, ng, n, nc, t, b; // position (pushed off curved facets, and on the triangle), true, shading and coat normals, tangents
     float3 base, f0, fuzz, glow, absorb;
     float metal, ax, ay, rough, diffuse, coat, ca, coat_rough, coat_f0, fuzz_w, fuzz_r, trans, sss, ior;
     float2 uv;
-    uint item;
+    float3 deep;
+    float film, prism;
+    uint item, body;
     bool thin, back, catcher;
 };
+
+// The tint of one of a crowd.
+static float3 tinted(uint c) { return (c & 0xFFFFFF) == 0xFFFFFF ? 1 : srgb_decode(unpack_unorm4x8_to_float(c).rgb); }
 
 // Split-sum fit of how much GGX reflects in total (Karis): F0 * x + y.
 static float2 env_fit(float rough, float nv) {
     float4 r = rough * float4(-1, -0.0275, -0.572, 0.022) + float4(1, 0.0425, 1.04, -0.04);
     float a = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
     return float2(-1.04, 1.04) * a + r.zw;
+}
+
+// What a clear film `nm` thick does to a surface that reflects `f0`: its two sides interfere, each colour
+// at its own thickness (oil on water, a soap bubble, anodised titanium).
+static float3 filmed(float c, float nm, float3 f0) {
+    const float N = 1.33;
+    float c1 = sqrt(1 - (1 - c * c) / (N * N)), top = sq((N - 1) / (N + 1)), a = sqrt(top + (1 - top) * pow5(1 - c));
+    float3 r = sqrt(min(f0, 0.98)), n = (1 + r) / (1 - r), g = (n - N) / (n + N), b = sign(g) * sqrt(g * g + (1 - g * g) * pow5(1 - c1));
+    float3 sum = 0;
+    for (int k = -1; k <= 1; k++) {
+        float3 w = cos(4 * PI * N * nm * c1 / (float3(610, 545, 455) + 28.0 * k));
+        sum += (a * a + b * b + 2 * a * b * w) / (1 + a * a * b * b + 2 * a * b * w);
+    }
+    return saturate(sum / 3);
 }
 
 static float3 to_local(float3 v, thread const Surf &s) { return float3(dot(v, s.t), dot(v, s.b), dot(v, s.n)); }
@@ -280,6 +309,12 @@ static float3 lamp_light(constant World &w, constant Lamp &l, float2 uv) {
     return c;
 }
 
+// How much of a spot's light goes the way that a ray toward it, `d`, came from.
+static float beam(constant Lamp &l, float3 d) {
+    if (!SPOTS || uint(l.at.w) != LAMP_SPOT) return 1;
+    return smoothstep(l.ey.w, mix(l.ey.w, 1.0, 0.35), -dot(d, l.ey.xyz));
+}
+
 // The lamp a ray runs into before `far`, if any.
 static float lamp_hit(constant Lamp &l, float3 o, float3 d, thread float2 &uv, thread float &pdf) {
     uint kind = uint(l.at.w);
@@ -289,7 +324,7 @@ static float lamp_hit(constant Lamp &l, float3 o, float3 d, thread float2 &uv, t
         uv = 0;
         return 1e9;
     }
-    if (kind == LAMP_SPHERE) {
+    if (kind == LAMP_SPHERE || (SPOTS && kind == LAMP_SPOT)) {
         float3 q = l.at.xyz - o;
         float b = dot(q, d), c = dot(q, q) - sq(l.ex.w), h = b * b - c;
         if (h < 0 || c <= 0 || b < 0) return -1;
@@ -316,10 +351,10 @@ struct Aim { float3 d; float far, pdf; float3 light; };
 static Aim lamp_aim(constant World &w, constant Lamp &l, float3 p, float2 u) {
     Aim a = {0, 0, 0, 0};
     uint kind = uint(l.at.w);
-    if (kind == LAMP_SUN || kind == LAMP_SPHERE) {
+    if (kind == LAMP_SUN || kind == LAMP_SPHERE || (SPOTS && kind == LAMP_SPOT)) {
         float3 axis = l.at.xyz;
         float cm = l.ex.w, dist = 1e9;
-        if (kind == LAMP_SPHERE) {
+        if (kind != LAMP_SUN) {
             float3 q = l.at.xyz - p;
             float d2 = dot(q, q);
             if (d2 <= sq(l.ex.w)) return a;
@@ -331,7 +366,7 @@ static Aim lamp_aim(constant World &w, constant Lamp &l, float3 p, float2 u) {
         float3 t, b;
         basis(axis, t, b);
         a.d = normalize(r * cos(f) * t + r * sin(f) * b + z * axis);
-        a.far = dist; a.pdf = 1 / (2 * PI * (1 - cm)); a.light = l.color.rgb;
+        a.far = dist; a.pdf = 1 / (2 * PI * (1 - cm)); a.light = l.color.rgb * beam(l, a.d);
         return a;
     }
     float3 n = cross(l.ex.xyz, l.ey.xyz);
@@ -352,10 +387,98 @@ static Aim lamp_aim(constant World &w, constant Lamp &l, float3 p, float2 u) {
     return a;
 }
 
+// A point on something that glows, chosen evenly over its surface.
+static Aim glow_aim(constant World &w, const device Glow &g, float3 p, float2 u) {
+    Aim a = {0, 0, 0, 0};
+    const device MeshRef &m = w.meshes[g.refs.y];
+    float at = u.x * float(g.refs.z);
+    uint k = min(uint(at), g.refs.z - 1);
+    at -= float(k);
+    float keep = m.slots[k].keep;
+    if (at < keep) at /= keep; else { at = (at - keep) / (1 - keep); k = m.slots[k].other; }
+    uint3 tri = uint3(m.tri[k]);
+    Vertex va = m.v[tri.x], vb = m.v[tri.y], vc = m.v[tri.z];
+    float3 pa = {va.px, va.py, va.pz}, e1 = float3(vb.px, vb.py, vb.pz) - pa, e2 = float3(vc.px, vc.py, vc.pz) - pa;
+    bool flip = (dot(cross(e1, e2), float3(va.nx, va.ny, va.nz)) < 0) != bool(g.refs.w & GLOW_FLIP);
+    float3x3 M = float3x3(g.x.xyz, g.y.xyz, g.z.xyz);
+    pa = M * pa + g.o.xyz; e1 = M * e1; e2 = M * e2;
+    float r = sqrt(saturate(at)), b1 = r * (1 - u.y), b2 = r * u.y;
+    float3 d = pa + b1 * e1 + b2 * e2 - p, n = cross(e1, e2);
+    float d2 = dot(d, d), twice = length(n);
+    if (d2 < 1e-12 || twice < 1e-16) return a;
+    a.far = sqrt(d2);
+    a.d = d / a.far;
+    float c = -dot(a.d, n) / twice * (flip ? -1 : 1);
+    if (g.refs.w & GLOW_BOTH) c = abs(c);
+    if (c <= 1e-4) return a;
+    a.pdf = m.slots[k].share * 2 / twice * d2 / c;
+    a.light = g.light.rgb;
+    const device Matter &q = w.items[g.refs.x].matter;
+    if (SHADES && q.live.x) { // it may glow unevenly
+        float b0 = 1 - b1 - b2;
+        const device float *dials = w.dials + q.live.y;
+        Spot at_ = {b0 * float3(va.px, va.py, va.pz) + b1 * float3(vb.px, vb.py, vb.pz) + b2 * float3(vc.px, vc.py, vc.pz),
+                    normalize(b0 * float3(va.nx, va.ny, va.nz) + b1 * float3(vb.nx, vb.ny, vb.nz) + b2 * float3(vc.nx, vc.ny, vc.nz)),
+                    pa + b1 * e1 + b2 * e2, b0 * float2(va.u, va.v) + b1 * float2(vb.u, vb.v) + b2 * float2(vc.u, vc.v), a.far * 0.02, dials[0], dials + 1, (g.refs.w >> 8) - q.live.z};
+        Look k = {q.base.rgb * tinted(w.bodies[g.refs.w >> 8].tint), q.spec.x, q.base.w, q.coat.x, a.light};
+        film_surface(q.live.x, k, at_);
+        a.light = max(k.glow, 0.0);
+    }
+    return a;
+}
+
+// The chance `glow_aim` had of choosing the point a ray ran into.
+static float glow_pdf(constant World &w, thread const Hit &h, float3 d) {
+    const device MeshRef &m = w.meshes[w.items[w.bodies[h.instance_id].item].refs.x];
+    uint3 tri = uint3(m.tri[h.primitive_id]);
+    Vertex va = m.v[tri.x], vb = m.v[tri.y], vc = m.v[tri.z];
+    float3 pa = {va.px, va.py, va.pz};
+    float4x3 out = h.object_to_world_transform;
+    float3x3 M = float3x3(out[0], out[1], out[2]);
+    float3 n = cross(M * (float3(vb.px, vb.py, vb.pz) - pa), M * (float3(vc.px, vc.py, vc.pz) - pa));
+    float twice = max(length(n), 1e-16);
+    return m.slots[h.primitive_id].share * 2 / twice * sq(h.distance) / max(abs(dot(d, n)) / twice, 1e-4);
+}
+
 static float3 sky(constant Frame &f, float3 d) {
     float up = d.y, band = max(f.horizon.w, 0.02);
     float t = smoothstep(0.0, 1.0, saturate(up / band)), g = smoothstep(0.0, 1.0, saturate(-up / band));
     return mix(mix(f.horizon.rgb, f.sky.rgb, t), f.ground.rgb, g);
+}
+
+// Straight ahead of a camera that looks along -z is the middle of the picture.
+static float2 around_uv(constant World &w, float3 d) {
+    return float2(fract((atan2(d.x, -d.z) + w.f.around.x) / (2 * PI) + 0.5), acos(clamp(d.y, -1.0, 1.0)) / PI);
+}
+constexpr sampler around_smp(filter::linear, mip_filter::linear, s_address::repeat, t_address::clamp_to_edge);
+
+// What is far away in direction `d`; `soft` from 0 to 1 blurs it.
+static float3 far_light(constant World &w, float3 d, float soft) {
+    if (!AROUND) return sky(w.f, d);
+    return w.around.sample(around_smp, around_uv(w, d), level(soft * float(w.around.get_num_mip_levels()))).rgb * w.f.around.y;
+}
+static float around_pdf(constant World &w, float3 d) {
+    float2 uv = around_uv(w, d);
+    uint2 c = min(uint2(uv * float2(AROUND_W, AROUND_H)), uint2(AROUND_W - 1, AROUND_H - 1));
+    float solid = 2 * PI / AROUND_W * (cos(PI * float(c.y) / AROUND_H) - cos(PI * float(c.y + 1) / AROUND_H));
+    return w.cells[c.y * AROUND_W + c.x].share / solid;
+}
+// A direction to look for light in, the brighter the likelier.
+static Aim around_aim(constant World &w, float2 u) {
+    float at = u.x * float(AROUND_W * AROUND_H);
+    uint k = min(uint(at), uint(AROUND_W * AROUND_H - 1));
+    at -= float(k);
+    float keep = w.cells[k].keep;
+    if (at < keep) at /= keep; else { at = (at - keep) / (1 - keep); k = w.cells[k].other; }
+    uint x = k % AROUND_W, y = k / AROUND_W;
+    float top = cos(PI * float(y) / AROUND_H), low = cos(PI * float(y + 1) / AROUND_H), c = mix(top, low, u.y), r = sqrt(max(0.0, 1 - c * c));
+    float a = 2 * PI * ((float(x) + at) / AROUND_W - 0.5) - w.f.around.x;
+    Aim o;
+    o.d = float3(r * sin(a), c, -r * cos(a));
+    o.far = 1e9;
+    o.pdf = w.cells[k].share / (2 * PI / AROUND_W * (top - low));
+    o.light = far_light(w, o.d, 0);
+    return o;
 }
 
 // --- from a hit to a surface ----------------------------------------------------------------
@@ -366,8 +489,9 @@ struct Patch { float3 mid, right, down; float blur; };
 
 static Surf surface(constant World &w, thread const Hit &h, float3 o, float3 d, float spread, uint depth, thread const Patch *near_) {
     Surf s;
-    s.item = h.instance_id;
-    const device Item &it = w.items[h.instance_id];
+    s.body = h.instance_id;
+    s.item = w.bodies[s.body].item;
+    const device Item &it = w.items[s.item];
     const device Matter &m = it.matter;
     const device MeshRef &mesh = w.meshes[it.refs.x];
     uint3 tri = uint3(mesh.tri[h.primitive_id]);
@@ -397,7 +521,8 @@ static Surf surface(constant World &w, thread const Hit &h, float3 o, float3 d, 
     float3 ka = po - pa, kb = po - pb, kc = po - pc;
     ka -= min(0.0, dot(ka, na) * side) * side * na; kb -= min(0.0, dot(kb, nb) * side) * side * nb; kc -= min(0.0, dot(kc, nc) * side) * side * nc;
     float3 pushed = po + bz * ka + bc.x * kb + bc.y * kc;
-    s.p = out * float4(mix(po, pushed, 1.0), 1);
+    s.p = out * float4(pushed, 1);
+    s.on = out * float4(po, 1);
 
     float3 e1 = pb - pa, e2 = pc - pa;
     float2 d1 = tb - ta, d2 = tc - ta;
@@ -420,11 +545,12 @@ static Surf surface(constant World &w, thread const Hit &h, float3 o, float3 d, 
 
     float foot = spread / max(abs(dot(d, s.n)), 0.15); // size of the ray's footprint in metres
 
-    s.base = m.base.rgb; s.metal = m.base.w;
+    float3 tint = tinted(w.bodies[s.body].tint);
+    s.base = m.base.rgb * tint; s.metal = m.base.w;
     s.rough = m.spec.x; s.diffuse = m.spec.y; s.ior = m.spec.z;
     s.coat = m.coat.x; s.coat_rough = m.coat.y;
     s.fuzz = m.fuzz.rgb; s.fuzz_w = m.fuzz.w; s.fuzz_r = m.misc.x;
-    s.sss = m.misc.y; s.trans = m.misc.z; s.glow = m.glow.rgb; s.absorb = m.absorb.rgb;
+    s.sss = m.misc.y; s.trans = m.misc.z; s.glow = m.glow.rgb * tint; s.absorb = m.absorb.rgb;
     s.thin = it.refs.w & ITEM_THIN; s.catcher = it.refs.w & ITEM_CATCHER;
     s.nc = s.n;
     float2 uv = s.uv * m.uv.xy + m.uv.zw;
@@ -464,6 +590,32 @@ static Surf surface(constant World &w, thread const Hit &h, float3 o, float3 d, 
         s.n = normalize(s.n * max(k.z, 0.05) + T * k.x * m.absorb.w - B * k.y * m.absorb.w);
         s.nc = s.n;
     }
+    if (SHADES && m.live.x) {
+        const device float *u = w.dials + m.live.y;
+        Spot q = {po, normalize(no), s.on, s.uv, foot, u[0], u + 1, s.body - m.live.z};
+        Look k = {s.base, s.rough, s.metal, s.coat, s.glow};
+        film_surface(m.live.x, k, q);
+        s.base = max(k.color, 0.0); s.rough = saturate(k.rough); s.metal = saturate(k.metal); s.coat = saturate(k.coat); s.glow = max(k.glow, 0.0);
+        if (depth < 2 && m.absorb.w != 0) {
+            // How the height changes along two directions on the surface.
+            float e = max(foot, 2e-5), h0 = film_bump(m.live.x, q), rise[2];
+            float3 way[2];
+            basis(s.n, way[0], way[1]);
+            float3x3 back = float3x3(in[0], in[1], in[2]);
+            float3 du = float3x3(out[0], out[1], out[2]) * to, dv = float3x3(out[0], out[1], out[2]) * bo;
+            float uu = dot(du, du), uv_ = dot(du, dv), vv = dot(dv, dv), area = max(uu * vv - uv_ * uv_, 1e-24);
+            for (int k = 0; k < 2; k++) {
+                Spot r = q;
+                float x = dot(way[k], du), y = dot(way[k], dv);
+                r.p += back * way[k] * e; r.world += way[k] * e;
+                r.uv += float2(vv * x - uv_ * y, uu * y - uv_ * x) / area * e;
+                rise[k] = (film_bump(m.live.x, r) - h0) / e * m.absorb.w;
+            }
+            float3 k = way[0] * rise[0] + way[1] * rise[1];
+            s.nc = normalize(s.nc - k * m.coat.w);
+            s.n = normalize(s.n - k * side);
+        }
+    }
     if (m.more.x) {
         texture2d<float> t = w.pics[m.more.x].t;
         float lod = depth ? 4 : log2(max(foot * grow * t.get_width(), 1e-6)) - 0.5;
@@ -498,6 +650,10 @@ static Surf surface(constant World &w, thread const Hit &h, float3 o, float3 d, 
     float r0 = sq((s.ior - 1) / (s.ior + 1)) * m.spec.w;
     s.f0 = mix(r0 * m.tint.rgb, s.base, s.metal);
     s.coat_f0 = sq((m.coat.z - 1) / (m.coat.z + 1));
+    s.deep = DEEP ? m.deep.rgb : 0;
+    s.film = RAINBOW ? m.deep.w : 0;
+    s.prism = RAINBOW ? m.prism.x : 0;
+    if (s.film > 0) s.f0 = filmed(clamp(-dot(d, s.n), 0.02, 1.0), s.film, s.f0);
     return s;
 }
 
@@ -523,12 +679,84 @@ static float3 reach(constant World &w, float3 p, float3 d, float far) {
     for (int k = 0; k < 6; k++) {
         Hit h = cast(w, r, SEE_GLASS, false);
         if (h.type == intersection_type::none) break;
-        const device Matter &m = w.items[h.instance_id].matter;
-        pass *= mix(float3(1), sqrt(m.base.rgb), 1.0) * 0.94;
+        Body b = w.bodies[h.instance_id];
+        pass *= sqrt(w.items[b.item].matter.base.rgb * tinted(b.tint)) * 0.94;
         r.min_distance = h.distance + 2e-6;
         if (r.min_distance >= far) break;
     }
     return pass;
+}
+
+// --- fog ------------------------------------------------------------------------------------
+
+static float fog_at(constant Frame &f, float3 p) {
+    float k = f.fog.w * exp(-max(p.y - f.mist.x, 0.0) * f.mist.y);
+    if (f.mist.w > 0) k *= mix(1.0, saturate(1 + 2.2 * fbm((p - f.cloud.xyz) * f.cloud.w, 0.1)), f.mist.w);
+    return k;
+}
+
+// How much of it lies along a ray. Even fog has an answer; clouds are felt out in a few places.
+static float fog_along(constant Frame &f, float3 o, float3 d, float far, float jitter) {
+    far = min(far, f.around.z);
+    if (f.mist.y == 0 && f.mist.w == 0) return f.fog.w * far;
+    float sum = 0;
+    const int STEPS = 5;
+    for (int k = 0; k < STEPS; k++) sum += fog_at(f, o + d * far * (float(k) + jitter) / STEPS);
+    return sum * far / STEPS;
+}
+
+static float onward(float g, float c) { return (1 - g * g) / (4 * PI * pow(max(1 + g * g - 2 * g * c, 1e-3), 1.5)); }
+
+// Light the fog sends toward the eye, from one place along the ray. The place is picked by how much
+// fog there is before it, or close to a lamp, where the light changes fastest.
+static float3 fog_light(constant World &w, thread Rand &q, float3 o, float3 d, float far) {
+    constant Frame &f = w.f;
+    far = min(far, f.around.z);
+    float2 u = q.two(), v = q.two(), c = q.two();
+    float thick = f.fog.w, all = 1 - exp(-thick * far);
+    uint near_ = 0, glows = GLOWS ? min(f.pace.z, uint(GLOW_MOST)) : 0;
+    for (uint i = 0; i < f.count.x; i++) near_ += uint(w.lamps[i].at.w) != LAMP_SUN;
+    near_ += glows;
+    #define FOCUS(i, at_) float3 at_; if (i < glows) at_ = w.glows[i].o.xyz; else { uint k_ = i - glows; for (uint j_ = 0; j_ < f.count.x; j_++) if (uint(w.lamps[j_].at.w) != LAMP_SUN && k_-- == 0) at_ = w.lamps[j_].at.xyz; }
+    float t;
+    if (near_ && u.y < 0.5) {
+        uint pick = min(uint(u.y * 2 * near_), near_ - 1);
+        FOCUS(pick, at)
+        float mid = dot(at - o, d), off = max(length(at - o - d * mid), 1e-3), a = atan(-mid / off), b = atan((far - mid) / off);
+        t = clamp(mid + off * tan(mix(a, b, u.x)), 0.0, far);
+    } else t = -log(1 - u.x * all) / thick;
+    float pdf = thick * exp(-thick * t) / all;
+    if (near_) {
+        float sum = 0;
+        for (uint i = 0; i < near_; i++) {
+            FOCUS(i, at)
+            float mid = dot(at - o, d), off = max(length(at - o - d * mid), 1e-3), a = atan(-mid / off), b = atan((far - mid) / off);
+            sum += off / ((b - a) * (off * off + sq(t - mid)));
+        }
+        pdf = 0.5 * pdf + 0.5 * sum / near_;
+    }
+    float3 p = o + d * t;
+    float here = fog_at(f, p);
+    if (here <= 0) return 0;
+
+    float total = 0, roll = c.x, mine = 0, reach_ = 0;
+    float3 light = 0, to = 0;
+    #define OFFER(a, times) do { if (a.pdf > 0) { float3 l_ = a.light / (a.pdf * (times)) * onward(f.mist.z, dot(a.d, d)); float k_ = luma(l_); if (k_ > 0) { \
+        total += k_; float chance_ = k_ / total; if (roll < chance_) { light = l_; to = a.d; reach_ = a.far; mine = k_; roll /= chance_; } else roll = (roll - chance_) / (1 - chance_); } } } while (0)
+    for (uint i = 0; i < f.count.x; i++) { Aim a = lamp_aim(w, w.lamps[i], p, fract(v + float2(i * 0.7548777, i * 0.5698403))); OFFER(a, 1); }
+    if (GLOWS) for (uint i = 0; i < glows; i++) {
+        uint which = i;
+        if (f.pace.z > GLOW_MOST) which = min(uint(fract(c.y + float(i) / GLOW_MOST) * f.pace.z), f.pace.z - 1);
+        Aim a = glow_aim(w, w.glows[which], p, fract(v + float2((i + f.count.x) * 0.7548777, (i + f.count.x) * 0.5698403)));
+        OFFER(a, f.pace.z > GLOW_MOST ? float(GLOW_MOST) / f.pace.z : 1);
+    }
+    Aim wide = {0, 1e9, 1 / (4 * PI), 0};
+    if (AROUND) wide = around_aim(w, fract(v + 0.37));
+    else { float2 e = fract(v + 0.37); float z = 1 - 2 * e.x, r = sqrt(max(0.0, 1 - z * z)); wide.d = float3(r * cos(2 * PI * e.y), z, r * sin(2 * PI * e.y)); wide.light = sky(f, wide.d); }
+    OFFER(wide, 1);
+    if (total <= 0) return 0;
+    float3 open = reach(w, p, to, reach_ * 0.9999) * exp(-fog_along(f, p, to, reach_, c.y));
+    return f.fog.rgb * here * exp(-fog_along(f, o, d, t, c.y)) * light * open * total / mine / pdf;
 }
 
 static float fresnel(float c, float eta) { // eta: outside over inside, along the ray
@@ -541,7 +769,7 @@ static float fresnel(float c, float eta) { // eta: outside over inside, along th
 
 // --- one frame's worth of light ---------------------------------------------------------------
 
-struct Sums { float4 diff, spec, clean, albedo, gloss, normal, lit_albedo, lit_gloss; float2 catcher; float catch_cover, heft; };
+struct Sums { float4 diff, spec, clean, albedo, gloss, normal, lit_albedo, lit_gloss; float2 catcher; float catch_cover, heft; float4 fog; };
 
 static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
     constant Frame &f = w.f;
@@ -576,6 +804,8 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
     float width = 0;
     float3 thr = 1, thr_d = 0, thr_s = 0; // after the first hit, split by how it left the surface
     float last = -1;                       // chance of the last bounce; below 0 lights count in full
+    float hue = -1;                        // where in the rainbow, once glass has split the light
+    float aimed = 0, sought = 0;           // share of bounces aimed at what glows, and how far this one's target is
     bool first = true, soft = false;
     float3 inside = 0;
     uint mask = SEE_CAMERA;
@@ -590,6 +820,15 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
         (void)mask;
         Hit h = cast(w, r4, see, false);
         float far = h.type == intersection_type::none ? 1e9 : h.distance;
+        if (AIMS && aimed > 0) {
+            if (sought > 0 && abs(far - sought) > sought * 1e-3) break; // something else is in the way: that is the other bounces' to find
+            // Two ways led here; divide by the chance of either.
+            float blind = last * (1 - aimed);
+            last = blind;
+            if (h.type != intersection_type::none && w.picks[h.instance_id] > 0) last += aimed * w.picks[h.instance_id] / min(float(f.pace.z), float(GLOW_MOST)) * glow_pdf(w, h, d);
+            thr /= last;
+            aimed = 0;
+        }
 
         #define ADD(L) do { float3 c_ = (L); if (first) { z.clean.rgb += thr * c_; } else { float m_ = max3(c_.r * thr.r, c_.g * thr.g, c_.b * thr.b); \
             float cap_ = depth > 1 ? limit : limit * 4; if (m_ > cap_) c_ *= cap_ / m_; z.diff.rgb += thr_d * thr * c_; z.spec.rgb += thr_s * thr * c_; } } while (0)
@@ -605,17 +844,31 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
             float t = lamp_hit(l, o, d, uv, pdf);
             if (t > 0 && t < far) { far = t; hit_lamp = int(k); lamp_uv = uv; lamp_pdf = pdf; }
         }
+        if (FOG && !soft) { // on the way to the camera; light that has bounced is close to home
+            float end = hit_lamp >= 0 ? far : h.type == intersection_type::none ? 1e9 : h.distance;
+            Rand mist = {q.index, f.seed.x, 120 + 4 * through};
+            if (first && through == 0) {
+                if (gather) { float3 c_ = fog_light(w, mist, o, d, end); float l_ = luma(c_); z.fog += float4(c_, l_ * l_); }
+            }
+            float left = exp(-fog_along(f, o, d, end, mist.two().x));
+            thr *= left;
+            if (first && end > 1e8 && !(f.seed.w & FRAME_SKY)) z.clean.a += 1 - left;
+        }
         if (hit_lamp >= 0) {
             float weight = last < 0 ? 1 : last / (last + lamp_pdf);
-            ADD(lamp_light(w, w.lamps[hit_lamp], lamp_uv) * weight);
+            ADD(lamp_light(w, w.lamps[hit_lamp], lamp_uv) * beam(w.lamps[hit_lamp], d) * weight);
             if (first) z.clean.a += 1;
             break;
         }
         if (h.type == intersection_type::none) {
             if (first) {
-                if (f.seed.w & FRAME_SKY) z.clean += float4(sky(f, d), 1);
+                if (f.seed.w & FRAME_SKY) z.clean += float4(thr * far_light(w, d, 0), 1);
                 z.normal.w += 1e3;
-            } else ADD(sky(f, d));
+            } else {
+                float3 far_ = far_light(w, d, soft ? 0.25 : 0);
+                if (AROUND && last >= 0) far_ *= last / (last + around_pdf(w, d));
+                ADD(far_);
+            }
             break;
         }
 
@@ -656,7 +909,7 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
                 }
                 float2 e = disk(ub);
                 float3 l = e.x * s.t + e.y * s.b + sqrt(max(0.0, 1 - dot(e, e))) * s.n;
-                float c = luma(sky(f, l));
+                float c = luma(far_light(w, l, 0.4));
                 full += c;
                 got += c * luma(reach(w, p, l, 1e6));
                 z.catcher += float2(got, full);
@@ -672,7 +925,7 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
             if (last >= 0 && which) {
                 float2 uv; float pdf;
                 if (lamp_hit(w.lamps[which - 1], o, d, uv, pdf) > 0) weight = last / (last + pdf);
-            }
+            } else if (GLOWS && last >= 0 && w.picks[s.body] > 0) weight = last / (last + w.picks[s.body] * glow_pdf(w, h, d));
             ADD(s.glow * weight);
         }
 
@@ -691,29 +944,81 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
             z.lit_gloss += float4(clear ? float3(1) : k.spec_albedo, 0) * part;
         }
 
+        // Light that goes in wanders until it comes out somewhere else, and is lit from there. (Random walk
+        // after Chiang et al. 2016.)
+        if (DEEP && max3(s.deep.r, s.deep.g, s.deep.b) > 0 && depth < 2 && k.diff > 0) {
+            Rand r = {q.index, f.seed.x, 200 + 100 * depth};
+            if (r.two().x >= k.diff) { thr /= 1 - k.diff; s.base = 0; k = shares(s, v); }
+            else {
+                float3 A = min(k.diff_albedo / max((1 - luma(k.spec_albedo)), 0.1), 0.99), keep = 1 - exp(-5.09406 * A + 2.61188 * A * A - 4.31805 * A * A * A);
+                float3 way = 1.9 - A + 3.5 * (A - 0.8) * (A - 0.8), thick = 1 / max(s.deep * way, 1e-7), left = 1;
+                float2 e = disk(r.two());
+                d = normalize(e.x * s.t + e.y * s.b - sqrt(max(0.0, 1 - dot(e, e))) * s.n);
+                if (dot(d, s.ng) > -0.01) d = -s.ng;
+                o = lift(s.on, -s.ng);
+                bool out = false;
+                for (int n = 0; n < 64 && !out; n++) {
+                    float3 odds = left * keep / max(dot(left * keep, float3(1)), 1e-9);
+                    float2 x = r.two(), y = r.two();
+                    float by = x.x < odds.r ? thick.r : x.x < odds.r + odds.g ? thick.g : thick.b, t = -log(1 - x.y) / by;
+                    h = cast(w, ray(o, d, 0, t), SEE_DEEP, false);
+                    out = h.type != intersection_type::none;
+                    float3 pass = exp(-thick * (out ? h.distance : t));
+                    if (out) left *= pass / max(dot(odds, pass), 1e-12);
+                    else {
+                        left *= keep * thick * pass / max(dot(odds, thick * pass), 1e-12);
+                        o += d * t;
+                        float z_ = 1 - 2 * y.x, w_ = sqrt(max(0.0, 1 - z_ * z_));
+                        d = float3(w_ * cos(2 * PI * y.y), w_ * sin(2 * PI * y.y), z_);
+                        float go = min(max3(left.r, left.g, left.b), 1.0);
+                        if (n > 6) { if (r.two().x > go) break; left /= go; }
+                    }
+                }
+                if (!out) return;
+                thr *= left * (1 - luma(k.spec_albedo)) / k.diff;
+                s = surface(w, h, o, d, width, 2, nullptr);
+                if (s.back) { s.ng = -s.ng; s.n = -s.n; s.p = s.on; }
+                basis(s.n, s.t, s.b);
+                s.nc = s.n; s.base = 1; s.f0 = 0; s.metal = s.trans = s.coat = s.fuzz_w = s.sss = 0; s.glow = 0; s.diffuse = 0;
+                v = s.n;
+                k = {0, 0, 1, float3(1), float3(0)};
+            }
+        }
+
         // Clear things bend light instead of scattering it.
         if (s.trans > 0 && uc.x < s.trans * (1 - s.metal)) {
             float3 V = to_local(v, s);
             float3 m = ggx_sample(normalize(float3(V.xy, max(V.z, 0.01))), s.ax, s.ay, ub);
             float3 mw = normalize(m.x * s.t + m.y * s.b + m.z * s.n);
-            float eta = s.back ? s.ior : 1 / s.ior;
+            float ior = s.ior;
+            if (RAINBOW && s.prism > 0 && !s.thin) {
+                // From the first bend on, a ray is of one colour.
+                if (hue < 0) { hue = q.two().x; thr *= max(0.0, 1 - abs(2 * hue - float3(0, 1, 2))) * float3(4, 2, 4); }
+                ior += s.prism * (hue - 0.5);
+            }
+            float eta = s.back ? ior : 1 / ior;
             float c = saturate(dot(v, mw));
             float F = fresnel(c, s.thin ? 1 / s.ior : eta);
             if (s.thin) F = 2 * F / (1 + F);
-            float3 color = 1;
-            bool bounce = uc.y < F;
-            if (bounce) d = reflect(d, mw);
-            else {
-                if (!s.thin) {
-                    float3 t = refract(d, mw, eta);
-                    if (dot(t, t) < 0.5) { t = reflect(d, mw); bounce = true; }
-                    d = normalize(t);
-                    inside = s.back || bounce ? float3(0) : s.absorb;
-                }
-                color = s.thin ? s.base : sqrt(s.base);
+            float3 color = 1, sheen = 1;
+            if (RAINBOW && s.film > 0 && F < 1) {
+                sheen = filmed(max(c, 0.02), s.film, s.thin ? 0 : sq((ior - 1) / (ior + 1))); // a thin thing is all film: air behind it
+                F = clamp(luma(sheen), 0.02, 0.98);
             }
+            bool bounce = uc.y < F;
+            float3 t = bounce || s.thin ? d : refract(d, mw, eta);
+            if (dot(t, t) < 0.5) bounce = true;
+            if (bounce) { d = reflect(d, mw); if (RAINBOW && s.film > 0 && uc.y < F) color = sheen / F; }
+            else {
+                d = normalize(t);
+                if (!s.thin) inside = s.back ? float3(0) : s.absorb;
+                color = s.thin ? s.base : sqrt(s.base);
+                if (RAINBOW && s.film > 0) color *= (1 - sheen) / (1 - F);
+            }
+            // Going through starts on the triangle itself: from the curve it stands for, the ray would
+            // meet the same triangle again and count as having gone in twice.
             bool up = dot(d, s.ng) > 0;
-            o = lift(s.p, up ? s.ng : -s.ng);
+            o = up ? lift(s.p, s.ng) : lift(s.on, -s.ng);
             thr *= color;
             if (first) { thr_s = 1; thr_d = 0; first = false; }
             last = -1;
@@ -728,25 +1033,43 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
         float3 pick_d = 0, pick_diff = 0, pick_spec = 0;
         float pick_far = 0, pick_w = 0, roll = uc.x;
         if (s.trans > 0) roll = q.two().x;
+        float share_ = AIMS && depth == 0 ? 0.01 * float(f.pace.w) * (k.diff + (s.rough > 0.25 ? k.spec : 0)) : 0; // of the bounces to come, how many head for what glows
         for (uint i = 0; i < f.count.x; i++) {
             constant Lamp &l = w.lamps[i];
             if (l.more.y == s.item + 1) continue;
             Aim a = lamp_aim(w, l, p, fract(ul + float2(i * 0.7548777, i * 0.5698403)));
             if (a.pdf <= 0) continue;
-            Scatter e = scatter(s, k, v, a.d);
-            if (e.pdf <= 0) continue;
-            float3 light = a.light / (a.pdf + e.pdf); // light/pdf, times its share against bounced rays
-            float3 dd = e.diff * light, ss = e.spec * light;
-            float ww = luma(dd + ss);
-            if (ww <= 0) continue;
-            total += ww;
-            float chance = ww / total;
-            if (roll < chance) { pick_d = a.d; pick_far = a.far; pick_diff = dd; pick_spec = ss; pick_w = ww; roll /= chance; }
-            else roll = (roll - chance) / (1 - chance);
+            #define ASK(a, times, also) do { \
+            Scatter e = scatter(s, k, v, a.d); \
+            if (e.pdf <= 0) break; \
+            float3 light = a.light / (a.pdf * (times + also) + e.pdf * (1 - share_)); /* light/pdf, times its share against bounced rays */ \
+            float3 dd = e.diff * light, ss = e.spec * light; \
+            float ww = luma(dd + ss); \
+            if (ww <= 0) break; \
+            total += ww; \
+            float chance = ww / total; \
+            if (roll < chance) { pick_d = a.d; pick_far = a.far; pick_diff = dd; pick_spec = ss; pick_w = ww; roll /= chance; } \
+            else roll = (roll - chance) / (1 - chance); } while (0)
+            ASK(a, 1, 0);
         }
+        if (GLOWS) for (uint i = 0; i < min(f.pace.z, uint(GLOW_MOST)); i++) {
+            float2 u = fract(ul + float2((i + f.count.x) * 0.7548777, (i + f.count.x) * 0.5698403));
+            uint which = i;
+            if (f.pace.z > GLOW_MOST) { // too many to ask each: the brighter, the more often
+                float at = (float(i) + fract(uc.x * 7.13 + uc.y)) / GLOW_MOST;
+                uint lo = 0, hi = f.pace.z - 1;
+                while (lo < hi) { uint mid = (lo + hi) / 2; if (w.glows[mid].y.w < at) lo = mid + 1; else hi = mid; }
+                which = lo;
+            }
+            const device Glow &g = w.glows[which];
+            Aim a = glow_aim(w, g, p, u);
+            if (a.pdf > 0) ASK(a, g.x.w, share_ * g.x.w / min(float(f.pace.z), float(GLOW_MOST)));
+        }
+        if (AROUND) { Aim a = around_aim(w, fract(ul + float2(0.31, 0.73))); ASK(a, 1, 0); }
         if (total > 0) {
             float3 from = dot(pick_d, s.ng) > 0 ? p : lift(s.p, -s.ng);
             float3 open = reach(w, from, pick_d, pick_far * 0.9999);
+            if (FOG) open *= exp(-fog_along(f, from, pick_d, pick_far, uc.y));
             if (any(open > 0)) {
                 float3 g = open * total / pick_w;
                 if (first) { z.diff.rgb += thr * pick_diff * g; z.spec.rgb += min(thr * pick_spec * g, limit * 8); }
@@ -755,18 +1078,31 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
         }
 
         if (depth + 1 == f.count.w) { // stand in for all the light that would still follow
-            if (!first) ADD((k.diff_albedo + k.spec_albedo) * sky(f, s.n) * 0.8);
+            if (!first) ADD((k.diff_albedo + k.spec_albedo) * far_light(w, s.n, 0.75) * 0.8);
             break;
         }
         float3 l;
         float pick = s.trans > 0 ? q.two().x : uc.y;
-        if (!sample_scatter(s, k, v, float3(ub, pick), l)) break;
+        bool seek = false;
+        if (AIMS && share_ > 0) {
+            float2 which = q.two(), u = q.two();
+            if (which.x < share_) {
+                uint n = f.pace.z, lo = min(uint(which.y * n), n - 1), hi = n - 1;
+                if (n > GLOW_MOST) for (lo = 0; lo < hi;) { uint mid = (lo + hi) / 2; if (w.glows[mid].y.w < which.y) lo = mid + 1; else hi = mid; }
+                Aim a = glow_aim(w, w.glows[lo], p, u);
+                if (a.pdf <= 0) break;
+                l = a.d; sought = a.far; seek = true;
+            } else sought = 0;
+            aimed = share_;
+        }
+        if (!seek && !sample_scatter(s, k, v, float3(ub, pick), l)) break;
         Scatter e = scatter(s, k, v, l);
         if (e.pdf <= 1e-9) break;
+        if (AIMS && share_ > 0) { e.diff *= e.pdf; e.spec *= e.pdf; } // the chance is known once it lands
         if (first) { thr_d = e.diff / e.pdf; thr_s = e.spec / e.pdf; first = false; }
         else thr *= (e.diff + e.spec) / e.pdf;
         last = e.pdf;
-        bool wide = s.rough > 0.25 || pick >= k.coat + k.spec;
+        bool wide = seek || s.rough > 0.25 || pick >= k.coat + k.spec;
         if (depth == 0 && wide && halve) { if (!follow) break; thr *= 2; }
         if (wide) soft = true;
         cone = max(cone, wide ? 0.12 : s.rough * 0.25);
@@ -786,7 +1122,8 @@ static float looks(float4 albedo, float4 gloss, float4 clean, float4 normal) {
 }
 
 kernel void trace(uint2 px [[thread_position_in_grid]], constant World &w [[buffer(0)]],
-                  texture2d_array<float, access::read_write> sums [[texture(0)]], texture2d<float, access::read_write> catcher [[texture(1)]]) {
+                  texture2d_array<float, access::read_write> sums [[texture(0)]], texture2d<float, access::read_write> catcher [[texture(1)]],
+                  texture2d<float, access::read_write> fog [[texture(2)]]) {
     Sums z = {};
     float2 square = 0;
     float seen = 0;
@@ -803,6 +1140,7 @@ kernel void trace(uint2 px [[thread_position_in_grid]], constant World &w [[buff
     bool start = w.f.seed.y == 0;
     float4 all_[8] = {z.diff, z.spec, z.clean, z.albedo, z.gloss, z.normal, z.lit_albedo, z.lit_gloss};
     for (uint k = 0; k < 8; k++) sums.write(start ? all_[k] : all_[k] + sums.read(px, k), px, k);
+    if (FOG) fog.write(start ? z.fog : z.fog + fog.read(px), px);
     if (w.f.seed.w & FRAME_CATCHER) {
         float4 c = float4(z.catcher, z.catch_cover, 0);
         catcher.write(start ? c : c + catcher.read(px), px);

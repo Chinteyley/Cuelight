@@ -4,10 +4,11 @@
 Package {
     name: "world"
     caps: []
-    test_caps: [.Fs, .Env, .Process, .Stdio]
+    test_caps: [.Fs, .Env, .Process, .Stdio, .Clock]
     deps: [
         Dep { name: "cues" },
         Dep { name: "draw", allow_ffi: true },
+        Dep { name: "image", source: .Blood },
         Dep { name: "materials", source: .Blood },
         Dep { name: "math", source: .Blood },
         Dep { name: "noise", source: .Blood },
@@ -16,7 +17,7 @@ Package {
     ffi: Ffi {
         symbols: ["studio_*"]
         macos: Link {
-            c_sources: ["host/world.m"]
+            c_sources: ["host/world.m", "host/oidn.m", "host/around.m"]
             include_dirs: ["host"]
             c_flags: ["-std=c23", "-fobjc-arc", "-O2"]
             frameworks: ["Foundation", "Metal", "CoreText", "CoreGraphics", "ImageIO"]

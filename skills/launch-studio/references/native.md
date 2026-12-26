@@ -1,6 +1,6 @@
 # The native engine: scenes in Blood
 
-New films are drawn by Launch Studio's own renderer. A film is `cues.json` (every time and every word) plus `scene/scene.blood` (a function that paints any moment). `launch` compiles the scene to a small program and draws it on the GPU: no browser, one process. A 24-second 2D film at 1080×1350 renders in about 10 s and 300 MB, graphics memory included; 3D takes about 1.2 GB.
+New films are drawn by Launch Studio's own renderer. A film is `cues.json` (every time and every word) plus `scene/scene.blood` (a function that paints any moment). `launch` compiles the scene to a small program and draws it on the GPU: no browser, one process. A 24-second 2D film at 1080×1350 renders in about 10 s and 300 MB, graphics memory included; 3D takes about 1.5 GB.
 
 Films with an `assets/scene.js` were made for the browser. `launch render` still renders those with the old engine (`hyperframes-engine.md`); don't convert one unless asked.
 
@@ -104,7 +104,13 @@ c.image(pic, rect(0.0, 0.0, c.w, c.h))
 - Motion blur follows the film's `--shutter`; `Shot.shutter` overrides it for one shot.
 - Light and roughness follow the same rules as in Blender: `baku-3d.md` §3.
 - Weak spots: thin rims fray a little, glass throws no focused light, and there are no people or ready-made rooms.
-- `studio/world/examples/shots` is one film with seven shots to copy from, an event each.
+- `studio/world/examples/shots` is one film with seven shots to copy from, an event each, and `examples/looks` is seven more for the parts below.
+- **Your own material**: `Material { shader: .Some(world.shader("scene/glaze.metal", t)) }` runs `void surface(thread Look &s, Spot p)`, and `float bump(Spot p)` for relief. `launch check` names a mistake by the file's own line.
+- **Air**: `s.fog = .Some(world.Fog { density: 0.3 })`, with `clouds` and `drift` for mist, and `s.spot(...)` for a beam in it. **Surroundings**: `Sky { around: .Some(world.STUDIO) }`, `WINDOW`, `DUSK`, or `world.environment("assets/room.hdr")`; they light the scene and show only with `s.behind = .Sky`.
+- **Light through things**: `skin()`, `wax()`, `marble()` and `milk()`, or `deep` in metres on any closed shape. `film` (nanometres) is a soap film's colours, `prism` splits light in glass. All are quiet by default; keep them so.
+- **Crowds**: `s.crowd(shape, material, 20000) { i => world.One { place, tint } }` costs about what a desk scene does. **Changing shapes**: `.fine(step)`, then `.twist`, `.bend`, `.ripple`, `.flag` or `.toward(other, k)`, all with motion blur. `toward` needs both shapes to have the same triangles.
+- Low light, fog and wax cost up to half as much again. Open Image Denoise cleans the grain when Blender is installed, and `launch` names the denoiser it used. Set `LAUNCH_DENOISER=own` when two Macs must draw the same pixels.
+- **Simulated smoke and steam** come from Bloodshot, if you have it. Put a Bloodshot film in `bloodshot/steam.blood` and draw `world.bloodshot("steam", s.cue.since(at, s.go))`. `launch` makes the clip when the shot changes and keeps it: half size until the first full `render`. A path-traced shot is cut out when it has a `ground` parameter, as in `studio/world/examples/steam`. Without Bloodshot, `launch` says what to run. Expect 2 to 5 seconds for each full-size frame.
 
 ## Layers, masks, shaders
 

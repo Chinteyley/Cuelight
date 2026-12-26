@@ -62,6 +62,15 @@ pub struct Material {
     pub clear: f64 = 0.0
     /// What clear material absorbs per metre: tints thick glass.
     pub absorb: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Light wanders about this far inside before it comes out again, in metres: skin 0.002, wax and
+    /// marble 0.005 to 0.01. Costs time; needs a closed shape. `deep_color` is how far each colour gets.
+    pub deep: f64 = 0.0
+    pub deep_color: draw.Color = draw.Color { r: 1.0, g: 0.75, b: 0.6, a: 1.0 }
+    /// A clear film this many nanometres thick, whose colours turn with the angle: 250 to 600 for a soap
+    /// bubble, oil or tempered metal.
+    pub film: f64 = 0.0
+    /// How much more blue bends than red in clear things: 0.01 window glass, 0.03 crystal, 0.044 diamond.
+    pub prism: f64 = 0.0
     /// Gives off light of this colour; 1.0 is as bright as a white card under a level-1 light.
     pub glow: f64 = 0.0
     pub glow_color: draw.Color = draw.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
@@ -82,7 +91,13 @@ pub struct Material {
     /// A picture that gives off light: a screen.
     pub screen: Option<draw.Image> = .None
     pub screen_level: f64 = 1.0
+    /// The film's own Metal function, run last over everything above. See [[shader]].
+    pub shader: Option<Shader> = .None
 }
+
+/// A film's material shader and the numbers it runs with; made by [[shader]].
+@derive(Copy)
+pub struct Shader { id: u32, dials: [f32; 33] }
 
 /// A material from Blood's catalogue by its slug (`materials.all_slugs()` lists them).
 pub fn real(slug: str) -> Material {
@@ -150,6 +165,20 @@ pub fn glass() -> Material { Material { color: draw.WHITE, rough: 0.02, clear: 1
 pub fn gold(rough: f64 = 0.28) -> Material { Material { color: draw.Color { r: 1.0, g: 0.86, b: 0.57, a: 1.0 }, metal: 1.0, rough, wear: 0.3 } }
 pub fn steel(rough: f64 = 0.3) -> Material { Material { color: draw.Color { r: 0.77, g: 0.78, b: 0.78, a: 1.0 }, metal: 1.0, rough, wear: 0.3 } }
 pub fn copper(rough: f64 = 0.3) -> Material { Material { color: draw.Color { r: 0.98, g: 0.82, b: 0.76, a: 1.0 }, metal: 1.0, rough, wear: 0.3 } }
+/// Skin, lit through. The colour is what you see, not a tint over it.
+pub fn skin(color: draw.Color = draw.Color { r: 0.85, g: 0.66, b: 0.56, a: 1.0 }) -> Material {
+    Material { color, rough: 0.48, shine: 0.7, deep: 0.0024, deep_color: draw.Color { r: 1.0, g: 0.64, b: 0.47, a: 1.0 }, wear: 0.3 }
+}
+pub fn wax(color: draw.Color = draw.Color { r: 0.94, g: 0.89, b: 0.79, a: 1.0 }) -> Material {
+    Material { color, rough: 0.45, shine: 0.6, ior: 1.44, deep: 0.007, deep_color: draw.Color { r: 1.0, g: 0.84, b: 0.62, a: 1.0 }, wear: 0.3 }
+}
+/// Honed white marble. Veins are a [[shader]]'s work.
+pub fn marble(color: draw.Color = draw.Color { r: 0.93, g: 0.925, b: 0.91, a: 1.0 }) -> Material {
+    Material { color, rough: 0.36, shine: 0.8, deep: 0.0045, deep_color: draw.Color { r: 1.0, g: 0.95, b: 0.86, a: 1.0 }, wear: 0.3 }
+}
+pub fn milk() -> Material {
+    Material { color: draw.Color { r: 0.975, g: 0.965, b: 0.94, a: 1.0 }, rough: 0.08, shine: 1.0, ior: 1.35, deep: 0.006, deep_color: draw.Color { r: 1.0, g: 0.88, b: 0.72, a: 1.0 }, wear: 0.0 }
+}
 /// Something that only shines.
 pub fn light(level: f64, color: draw.Color = draw.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }) -> Material {
     Material { color: draw.BLACK, shine: 0.0, glow: level, glow_color: color, wear: 0.0 }
