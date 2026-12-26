@@ -102,12 +102,20 @@ static void upload(Clip *c, CMSampleBufferRef s, double until) {
                  toTexture:t destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
     if (t.mipmapLevelCount > 1) [b generateMipmapsForTexture:t];
     [b endEncoding];
+    // What was decoded, not which file it came from: that may be another one next time.
+    Hash print = hash_new();
+    hash_add(&print, (size_t[2]){w, h}, 2 * sizeof w);
+    hash_add(&print, &c->back, sizeof c->back);
+    CVPixelBufferLockBaseAddress(px, kCVPixelBufferLock_ReadOnly);
+    for (size_t y = 0; y < h; y++) hash_add(&print, (uint8_t *)CVPixelBufferGetBaseAddress(px) + y * CVPixelBufferGetBytesPerRow(px), w * 4);
+    CVPixelBufferUnlockBaseAddress(px, kCVPixelBufferLock_ReadOnly);
     CVPixelBufferRetain(px);
     [cb addCompletedHandler:^(id<MTLCommandBuffer> done) { (void)done; CFRelease(view); CVPixelBufferRelease(px); }];
     [cb commit];
     Shown *k = room(c, studio.epoch);
     if (k->id) [studio replace:k->id with:t];
     else k->id = [studio addTexture:t];
+    [studio picture:k->id is:hash_end(print)];
     k->from = starts(s);
     k->until = until;
     k->stamp = ++c->shown;

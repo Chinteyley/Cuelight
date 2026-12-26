@@ -58,10 +58,11 @@ static void flat_visit(void *ctx, const CGPathElement *e) {
     NSUInteger _limit;
 }
 
-typedef struct { uint64_t used; uint32_t segs, live; } Mark;
+typedef struct { uint64_t used; uint32_t segs, live; Print print; } Mark;
 - (Mark *)mark:(uint32_t)index { return (Mark *)_marks.mutableBytes + index; }
 - (void)keep:(uint32_t)index { if (index < _shapeCount) [self mark:index]->used = Studio.shared.epoch; }
 - (bool)has:(uint32_t)index { return index < _shapeCount && [self mark:index]->live; }
+- (Print)print:(uint32_t)index { return [self has:index] ? [self mark:index]->print : (Print){0, 0}; }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device {
     self = [super init];
@@ -165,6 +166,7 @@ typedef struct { uint64_t used; uint32_t segs, live; } Mark;
         _segCount += total;
         segs = (uint32_t)total;
     }
+    Print print = print_of(f.items, f.count * sizeof(Seg));
     free(f.items);
     uint32_t id = (uint32_t)_shapeCount;
     if (_gone.count) {
@@ -176,7 +178,7 @@ typedef struct { uint64_t used; uint32_t segs, live; } Mark;
         _marks.length = _shapeCount * sizeof(Mark);
     }
     ((struct Shape *)_shapes.contents)[id] = s;
-    *[self mark:id] = (Mark){Studio.shared.epoch, segs, 1};
+    *[self mark:id] = (Mark){Studio.shared.epoch, segs, 1, print};
     return id;
 }
 @end

@@ -9,6 +9,7 @@
 #include "world_abi.h"
 #include "oidn.h"
 #include "around.h"
+#include "../../draw/host/prints.h"
 
 // From the 2D host (`draw/host/host.h`).
 void *studio_device(void);
@@ -45,7 +46,7 @@ typedef struct { MTLResourceID accel; uint64_t items, bodies, meshes, lamps, eye
 typedef struct { uint32_t step; float samples, strength; uint32_t which; float lit; } Pass;
 
 // `seen` is the last render that wanted it; `kept` ones can't be made again, so they stay.
-@interface Mesh3 : NSObject { @public id<MTLBuffer> v, t, slots; id<MTLAccelerationStructure> accel; double area; uint32_t seen; bool kept, borrowed; }
+@interface Mesh3 : NSObject { @public Print print; id<MTLBuffer> v, t, slots; id<MTLAccelerationStructure> accel; double area; uint32_t seen; bool kept, borrowed; }
 @end
 @implementation Mesh3
 @end
@@ -56,7 +57,7 @@ typedef struct { uint32_t step; float samples, strength; uint32_t which; float l
 @implementation Limb3
 @end
 
-@interface Baked : NSObject { @public id<MTLTexture> color, slope, extra, coat; }
+@interface Baked : NSObject { @public Print print; id<MTLTexture> color, slope, extra, coat; }
 @end
 @implementation Baked
 @end
@@ -107,6 +108,7 @@ void studio_world_fail(const uint8_t *m, size_t n) { @autoreleasepool { fail(tex
 static NSMutableArray<Film3 *> *films;
 static NSMutableArray<Around3 *> *arounds;             // the painted ones first, then files
 static NSMutableDictionary<NSString *, NSNumber *> *around_by_path;
+#include "prints.h"
 
 static id<MTLLibrary> library_of(NSString *source, NSString *what) {
     MTLCompileOptions *o = [MTLCompileOptions new];
@@ -264,6 +266,7 @@ uint32_t studio_world_mesh(uint64_t key) {
 
 static uint32_t enter(uint64_t key, Mesh3 *m) {
     m->seen = renders;
+    m->print = mesh_print(m->v, m->t);
     meshes[@(++mesh_count)] = m;
     mesh_by_key[@(key)] = @(mesh_count);
     return mesh_count;
@@ -419,6 +422,7 @@ uint32_t studio_world_recipe_add(uint64_t key, uint32_t n, const float *texels, 
         }
         id<MTLCommandBuffer> cb = [queue commandBuffer];
         Baked *b = [Baked new];
+        b->print = print_of(texels, area * 48);
         b->color = tile(MTLPixelFormatRGBA16Float, n, color.bytes, 8, cb);
         b->slope = tile(MTLPixelFormatRG16Float, n, slope.bytes, 4, cb);
         b->extra = tile(MTLPixelFormatRGBA8Unorm, n, extra.bytes, 4, cb);
@@ -463,6 +467,11 @@ uint32_t studio_world_file(uint64_t key, const uint8_t *bytes, size_t n) {
         [cb commit];
         uint32_t made = studio_texture(0, (__bridge void *)t);
         files[@(key)] = @(made);
+        Hash print = hash_new();
+        hash_add(&print, (size_t[2]){w, h}, 2 * sizeof w);
+        hash_add(&print, px.bytes, px.length);
+        Print seen = hash_end(print);
+        studio_picture_is(made, (uint64_t *)&seen);
         return made;
     }
 }
@@ -710,6 +719,12 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         [drawn appendBytes:eyes length:ne * sizeof *eyes];
         [drawn appendBytes:f length:sizeof *f];
         [drawn appendBytes:&strength length:sizeof strength];
+        const char *whose = getenv("LAUNCH_DENOISER");
+        // Not worth its time on a draft's few samples.
+        bool trained = !blank && strength > 0 && f->count.z >= 16 && !(whose && !strcmp(whose, "own")) && oidn_ready(device, queue);
+        if (strength > 0) denoiser = trained ? oidn_name() : @"Cuelight's own denoiser";
+        Print print = shot_print(drawn, ni, nb, ns, nm, nd, all, ne, trained ? oidn_print() : print_of("own", 3));
+        bool empty = blank || studio_dry();
         if (s->ready && [s->drawn isEqualToData:drawn]) { s->frame = frame; *picture = s->picture; *stamp = s->stamp; return; }
 
         bool moving = false;
@@ -736,9 +751,10 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         }
         for (size_t i = 0; i < nl; i++) if (lamps[i].at.w == LAMP_SPOT) extra |= WITH_SPOT;
         uint32_t with = extra | (glows ? WITH_GLOW : 0) | (aim ? WITH_AIM : 0) | (shading.count ? WITH_SHADER : 0);
-        id<MTLComputePipelineState> trace = pipeline_with(@"trace", with, shading);
-        id<MTLComputePipelineState> look_ahead = f->fog.w > 0 ? pipeline(@"fog_ahead") : trace, puff = f->fog.w > 0 ? pipeline(@"fog_clouds") : trace;
-        if (!trace || !look_ahead || !puff) return;
+        bool dry = studio_dry();
+        id<MTLComputePipelineState> trace = dry ? nil : pipeline_with(@"trace", with, shading), look_ahead = trace, puff = trace;
+        if (trace && f->fog.w > 0) { look_ahead = pipeline(@"fog_ahead"); puff = pipeline(@"fog_clouds"); }
+        if (!dry && (!trace || !look_ahead || !puff)) return;
         [last waitUntilCompleted]; // the sums are shared between frames, and so is this Mac
 
         // --- shapes: the ones this shot uses, each in one place in the list
@@ -758,7 +774,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
                 changes = changes || (m != steps[0] && same_triangles(m, steps[0]));
             }
             for (uint32_t k = 1; k < keys && changes; k++) changes = same_triangles(steps[k], steps[0]);
-            if (changes && !blank) { which[i] = ~(uint32_t)changing.count; [changing addObject:limb(changing.count, steps)]; continue; }
+            if (changes && !empty) { which[i] = ~(uint32_t)changing.count; [changing addObject:limb(changing.count, steps)]; continue; }
             NSNumber *id = @(shapes[i * keys]);
             if (!sort_of[id]) { sort_of[id] = @(sorts.count); [sorts addObject:steps[0]]; }
             which[i] = sort_of[id].unsignedIntValue;
@@ -777,7 +793,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         NSMutableArray<id<MTLResource>> *used = [NSMutableArray new];
         NSMutableArray<id<MTLAccelerationStructure>> *parts = [NSMutableArray new];
         for (Mesh3 *m in sorts) {
-            if (!blank) [parts addObject:accel_of(m)];
+            if (!empty) [parts addObject:accel_of(m)];
             *mr++ = (MeshRef){m->v.gpuAddress, m->t.gpuAddress, m->slots.gpuAddress};
             if (m->slots) [used addObject:m->slots];
             [used addObjectsFromArray:@[ m->v, m->t ]];
@@ -811,9 +827,10 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         [used addObjectsFromArray:@[ b_items, b_bodies, b_eyes, b_meshes, b_pics, b_recipes ]];
         if (around) [used addObjectsFromArray:@[ around->picture, around->cells ]];
 
-        if (blank) {
+        if (empty) {
             MTLTextureDescriptor *bd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:1 height:1 mipmapped:NO];
             s->picture = studio_texture(s->picture, (__bridge void *)[device newTextureWithDescriptor:bd]);
+            studio_picture_is(s->picture, (uint64_t *)&print);
             s->stamp = ++stamps;
             s->w = f->place.y;
             s->h = f->place.z;
@@ -928,10 +945,6 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         id<MTLTexture> cp[2] = {catcher, catcher}, spare = nil;
         Pass p = {1, total, strength, foggy, f->pace.y};
         id<MTLTexture> lit = plane(@"lit", half, w, h);
-        const char *whose = getenv("LAUNCH_DENOISER");
-        // Not worth its time on a draft's few samples.
-        bool trained = strength > 0 && total >= 16 && !(whose && !strcmp(whose, "own")) && oidn_ready(device, queue);
-        if (strength > 0) denoiser = trained ? oidn_name() : @"Cuelight's own denoiser";
         run(cb, @"prepare", @[ diff, spec, lit_albedo, lit_gloss, normal, dp[0], sp[0], guide, depth, gloss, clean, albedo, gloss ], &p, sizeof p, NULL, 0, w, h);
         if (catches) {
             cp[0] = plane(@"c0", half, w, h);
@@ -989,6 +1002,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         last = cb;
 
         s->picture = studio_texture(s->picture, (__bridge void *)out);
+        studio_picture_is(s->picture, (uint64_t *)&print);
         s->stamp = ++stamps;
         s->w = f->place.y;
         s->h = f->place.z;
@@ -1096,6 +1110,17 @@ static void keep(CGPathRef path, bool even_odd, double tolerance) {
 // Letters as outlines, y up, first baseline at 0. `spec` is `family|weight|italic|tracking`.
 void studio_world_letters(const uint8_t *spec, size_t ns, const uint8_t *s, size_t n, float size, float tolerance, uint32_t *points, uint32_t *ends) {
     @autoreleasepool {
+        // A scene asks for the same letters on every frame, and finding a font takes most of a millisecond.
+        static NSMutableDictionary<NSString *, NSArray<NSData *> *> *known;
+        if (!known || known.count > 500) known = [NSMutableDictionary new];
+        NSString *key = [NSString stringWithFormat:@"%@|%a|%a|%@", text(spec, ns), size, tolerance, text(s, n)];
+        NSArray<NSData *> *hit = known[key];
+        if (hit) {
+            kept_points = hit[0]; kept_ends = hit[1];
+            *points = (uint32_t)(kept_points.length / 4);
+            *ends = (uint32_t)(kept_ends.length / 4);
+            return;
+        }
         NSArray<NSString *> *part = [text(spec, ns) componentsSeparatedByString:@"|"];
         NSString *family = part[0];
         double weight = part[1].doubleValue;
@@ -1103,7 +1128,8 @@ void studio_world_letters(const uint8_t *spec, size_t ns, const uint8_t *s, size
             : [family isEqual:@"mono"] ? CTFontCreateUIFontForLanguage(kCTFontUIFontUserFixedPitch, size, NULL)
             : CTFontCreateWithName((__bridge CFStringRef)family, size, NULL);
         NSString *got = CFBridgingRelease(CTFontCopyFamilyName(base)), *ps = CFBridgingRelease(CTFontCopyPostScriptName(base));
-        if (![family isEqual:@"system"] && ![family isEqual:@"mono"] && [got caseInsensitiveCompare:family] && [ps caseInsensitiveCompare:family])
+        bool found = [family isEqual:@"system"] || [family isEqual:@"mono"] || ![got caseInsensitiveCompare:family] || ![ps caseInsensitiveCompare:family];
+        if (!found)
             fail([NSString stringWithFormat:@"font \"%@\" isn't installed (got \"%@\")", family, got]);
         NSMutableDictionary *attrs = [NSMutableDictionary new];
         bool variable = false;
@@ -1143,6 +1169,7 @@ void studio_world_letters(const uint8_t *spec, size_t ns, const uint8_t *s, size
         keep(all, false, tolerance);
         CGPathRelease(all);
         CFRelease(line); CFRelease(font); CFRelease(d); CFRelease(now); CFRelease(base);
+        if (found) known[key] = @[ kept_points, kept_ends ];
         *points = (uint32_t)(kept_points.length / 4);
         *ends = (uint32_t)(kept_ends.length / 4);
     }
