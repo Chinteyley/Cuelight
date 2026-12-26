@@ -34,7 +34,7 @@ priv fn top(t: f64, once: bool = false, file: str = STRIP) -> math.Vec3 fails { 
     let g = std.json.Value.parse(file)?
     let bin = strip_bin()
     let now = resting(g)
-    act(mut now, g, bin, 0, clips_of(g)[0].second(t, once))
+    run_clip(mut now, g, bin, 0, clips_of(g)[0].second(t, once))
     let (all, places) = pieces(g, now)
     let .Some(prim) = prim_of(g, all[0]) else { return math.Vec3.ZERO }
     posed(g, prim, bin, now[0].weights, bones(g, all[0], bin, places)).verts[2].p

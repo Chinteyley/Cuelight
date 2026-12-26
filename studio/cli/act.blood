@@ -1,0 +1,543 @@
+/// `cue act`: a real performance as a small file a mascot can play (`world.act`). It reads a motion library's
+/// `.bvh`, or a video of someone dancing, which `pose.swift` tracks with what macOS has built in.
+///
+/// Both end as the same seventeen joints and a few more, thirty times a second, in metres, y up, facing +z; with
+/// them when each foot stands, and when the body stops for a moment, which is what the eye takes for a beat.
+namespace studio.cli
+
+priv const ACT_USAGE: str = "cue act <dance.bvh | dance.mov> [--from seconds] [--to seconds] -o assets/dance.act"
+
+/// The joints, in the order `world/act.blood` reads them.
+priv const JOINTS: [str; 19] = ["root", "spine", "neck", "head", "nose", "shoulder.L", "shoulder.R", "elbow.L", "elbow.R", "wrist.L", "wrist.R", "hip.L", "hip.R", "knee.L", "knee.R", "ankle.L", "ankle.R", "toe.L", "toe.R"]
+/// What each hangs on, from the hips outward.
+priv const HANGS_ON: [u64; 19] = [0, 0, 1, 2, 3, 2, 2, 5, 6, 7, 8, 0, 0, 11, 12, 13, 14, 15, 16]
+priv const NOSE_: u64 = 4
+priv const WRIST_: u64 = 9
+priv const HIP: u64 = 11
+priv const KNEE: u64 = 13
+priv const ANKLE: u64 = 15
+priv const TOE: u64 = 17
+
+/// Frames kept for each second.
+priv const KEPT: f64 = 30.0
+/// Thigh and shin of an ordinary adult, in metres. Everyone is taken to be one: files don't say their unit.
+priv const LEG: f64 = 0.84
+
+/// A body on every frame, and standing at rest.
+struct Recorded { fps: f64, rest: Vec<math.Vec3>, frames: Vec<Vec<math.Vec3>> }
+
+pub fn act(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let w = Words { list: args }
+    let from = w.number("--from", ACT_USAGE)? ?? 0.0
+    let to = w.number("--to", ACT_USAGE)?
+    let short = w.value("-o", ACT_USAGE)?
+    let long = w.value("--out", ACT_USAGE)?
+    let .Some(file) = w.word() else { fail misused("the recording is missing", ACT_USAGE) }
+    w.done(ACT_USAGE)?
+    let .Some(out_name) = if short.is_some() { short } else { long } else { fail misused("-o is missing: where the act goes", ACT_USAGE) }
+    let source = absolute(file)?
+    let out = absolute(out_name)?
+    if !std.sys.Fs.exists(source)? { fail misused("there is no $source", ACT_USAGE) }
+    let overlay = "${out[0..(out.len() - extension(leaf(out)).len())]}.check.mp4"
+    // Each run writes over what the last one made, but a recording may be the only one there is
+    for made in [out.clone(), overlay.clone()] { if same_file(source, made) { fail misused("$made is the recording itself; give the act another name", ACT_USAGE) } }
+    if from < 0.0 || (to ?? from + 1.0) <= from { fail misused("--to must come after --from", ACT_USAGE) }
+    let what = std.text.lower(extension(leaf(source)))
+    if what == ".bvh" { return write_act(source, out, recorded_bvh(read_text(source)?)?, from, to, from)? }
+    if what != ".mov" && what != ".mp4" && what != ".m4v" { fail misused("$source is neither a .bvh nor a video", ACT_USAGE) }
+    // Beside where it goes, in a folder of this run's own, until all went well
+    let (pid, nonce) = std.sys.Fs.temp_seed("act")
+    let own = "$overlay.$pid-$nonce"
+    std.sys.Fs.create_dir_mode(own, 448)?
+    defer delete_tree(own)
+    let drawn = "$own/check.mp4"
+    let (all, told) = filmed(source, drawn, from, to)?
+    // A video is tracked only from `from` on
+    write_act(source, out, all, from, to, 0.0)?
+    std.sys.Fs.rename(drawn, overlay)?
+    say("look at $overlay before you use it: $told")?
+}
+
+/// Writes what was recorded from `from` to `to`, `start` being where `from` is in it.
+priv fn write_act(source: str, out: str, all: Recorded, from: f64, to: Option<f64>, start: f64) needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let seconds = (all.frames.len() - 1).to_f64() / all.fps
+    let end = std.f64.min(seconds, if to is .Some(t) { t - from + start } else { seconds })
+    if end - start < 0.5 - 1e-6 { fail Stop { why: "$source has ${fixed(seconds, 1)}s; half a second between --from and --to is the least" } }
+    let a = kept(all, start, end)
+    let made = noted(a, "${leaf(source)} ${fixed(from, 2)}..${fixed(from + end - start, 2)}")
+    std.sys.Fs.write_atomic(out, std.bytes.of_str(made.text))?
+    say("act -> $out: ${fixed(end - start, 1)}s, ${made.beats} hits, feet down ${fixed(made.down * 100.0, 0)}% of the time, ${made.text.len() / 1024} KB")?
+}
+
+// --- a motion library's file ----------------------------------------------------------------
+
+struct Bone { name: str, up: Option<u64>, off: math.Vec3, first: u64, ways: Vec<str>, adds: bool }
+
+/// What files call the two halves of an arm and of a leg, plain letters only and without the side.
+priv const ARMS: [(str, str); 5] = [("arm", "forearm"), ("shoulder", "elbow"), ("upperarm", "lowerarm"), ("upperarm", "forearm"), ("shldr", "forearm")]
+priv const LEGS: [(str, str); 5] = [("upleg", "leg"), ("hip", "knee"), ("upperleg", "lowerleg"), ("thigh", "shin"), ("thigh", "calf")]
+
+/// `mixamorig:LeftUpLeg` as `leftupleg`.
+priv fn bare(name: str) -> str {
+    let parts = name.split(":")
+    let out = ""
+    for c in std.text.lower(parts[parts.len() - 1]).chars() { if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { out.push_char(c) } }
+    out
+}
+
+/// The first of `names` that a bone has.
+priv fn bone_called(all: [Bone], names: [str]) -> Option<u64> {
+    for n in names { for i in 0..all.len() { if bare(all[i].name) == n { return .Some(i) } } }
+    .None
+}
+priv fn on_side(all: [Bone], side: str, names: [str]) -> Option<u64> { for n in names { if bone_called(all, ["$side$n", "${side[0..1]}$n"]) is .Some(i) { return .Some(i) } }; .None }
+
+/// Both halves of a limb in the first family of names that has them.
+priv fn limb(all: [Bone], side: str, families: [(str, str)]) -> Option<(u64, u64)> {
+    for f in families { if on_side(all, side, [f.0.clone()]) is .Some(a) { if on_side(all, side, [f.1.clone()]) is .Some(b) { return .Some((a, b)) } } }
+    .None
+}
+
+/// The bone of each of `JOINTS`; the head's stands for the nose, and a foot without toes for its own.
+priv fn who_is(all: [Bone]) -> Vec<u64> fails { Stop } {
+    let known = ""
+    for b in all { known = "$known${if known == "" { "" } else { ", " }}${b.name}" }
+    let head = bone_called(all, ["head"]) ?? fail Stop { why: "the .bvh has no head; it has $known" }
+    let neck = bone_called(all, ["neck1", "neck"]) ?? all[head].up ?? fail Stop { why: "the .bvh has no neck; it has $known" }
+    let spine = bone_called(all, ["spine1", "chest", "spine", "abdomen"]) ?? fail Stop { why: "the .bvh has no spine; it has $known" }
+    // The end of the head, where the file has one
+    let crown = head
+    for i in 0..all.len() { if all[i].up == .Some(head) { crown = i } }
+    let out: Vec<u64> = [bone_called(all, ["hips", "pelvis", "root"]) ?? 0, spine, neck, crown, head]
+    let ends: Vec<[u64; 7]> = []
+    for side in ["left", "right"] {
+        let arm = limb(all, side, ARMS) ?? fail Stop { why: "the .bvh has no $side arm; it has $known" }
+        let leg = limb(all, side, LEGS) ?? fail Stop { why: "the .bvh has no $side leg; it has $known" }
+        let hand = on_side(all, side, ["hand", "wrist"]) ?? fail Stop { why: "the .bvh has no $side hand; it has $known" }
+        let foot = on_side(all, side, ["foot", "ankle"]) ?? fail Stop { why: "the .bvh has no $side foot; it has $known" }
+        ends.push([arm.0, arm.1, hand, leg.0, leg.1, foot, on_side(all, side, ["toebase", "toe", "toes"]) ?? foot])
+    }
+    for k in 0..7u64 { out.push(ends[0][k]); out.push(ends[1][k]) }
+    out
+}
+
+/// The skeleton of a `.bvh`, and its frames as the file has them.
+priv fn read_bvh(text: str) -> (Vec<Bone>, Vec<Vec<f64>>, f64) fails { Stop } {
+    let all: Vec<Bone> = []
+    let open: Vec<u64> = []
+    let columns: u64 = 0
+    let lines = text.split("\n")
+    let n: u64 = 0
+    let damaged = "the .bvh is damaged"
+    while n < lines.len() {
+        let w = [x.clone() for x in lines[n].trim().replace("\t", " ").split(" ") if x != ""]
+        n += 1
+        if w.is_empty() { continue }
+        match w[0] {
+            "MOTION" => break
+            "ROOT" | "JOINT" | "End" => {
+                let up: Option<u64> = if open.is_empty() { .None } else { .Some(open[open.len() - 1]) }
+                all.push(Bone { name: if w[0] == "End" || w.len() < 2 { "" } else { w[1].clone() }, up, off: math.Vec3.ZERO, first: columns, ways: [], adds: false })
+            }
+            "{" => { if all.is_empty() { fail Stop { why: damaged.clone() } }; open.push(all.len() - 1) }
+            "}" => { let _ = open.pop() catch { _ => fail Stop { why: damaged.clone() } } }
+            "OFFSET" => {
+                if open.is_empty() || w.len() < 4 { fail Stop { why: damaged.clone() } }
+                all[open[open.len() - 1]].off = v3(read_number(w[1])?, read_number(w[2])?, read_number(w[3])?)
+            }
+            "CHANNELS" => {
+                if open.is_empty() || w.len() < 3 { fail Stop { why: damaged.clone() } }
+                let b = open[open.len() - 1]
+                if !all[b].ways.is_empty() { fail Stop { why: "$damaged: ${all[b].name} has its channels twice" } }
+                all[b].first = columns
+                for c in w.slice(2, w.len()) { all[b].ways.push(std.text.lower(c)); columns += 1 }
+            }
+            _ => {}
+        }
+    }
+    let step = 0.0
+    let said: Option<f64> = .None
+    let frames: Vec<Vec<f64>> = []
+    while n < lines.len() {
+        let line = lines[n].trim()
+        n += 1
+        if line == "" { continue }
+        if line.starts_with("Frames:") { said = .Some(read_number(line[7..line.len()].trim())?); continue }
+        if line.starts_with("Frame Time:") { step = read_number(line[11..line.len()].trim())?; continue }
+        let row = Vec.with_capacity<f64>(columns)
+        for x in line.replace("\t", " ").split(" ") { if x != "" { row.push(read_number(x)?) } }
+        if row.len() != columns { fail Stop { why: "$damaged: a frame has ${row.len()} numbers, not $columns" } }
+        frames.push(move row)
+    }
+    if all.is_empty() || frames.len() < 3 || !(step > 0.0) { fail Stop { why: "the .bvh has no motion in it" } }
+    if step > 1.0 { fail Stop { why: "the .bvh has a frame every ${plain(step)} seconds, which shows no motion" } }
+    if said is .Some(x) { if x != frames.len().to_f64() { fail Stop { why: "$damaged: it says it has ${plain(x)} frames, and has ${frames.len()}" } } }
+    (move all, move frames, 1.0 / step)
+}
+priv fn read_number(s: str) -> f64 fails { Stop } {
+    let x = std.num.parse_f64(s) catch { _ => fail Stop { why: "the .bvh is damaged: \"$s\" is no number" } }
+    if !std.f64.is_finite(x) { fail Stop { why: "the .bvh is damaged: \"$s\" is no number" } }
+    x
+}
+priv fn v3(x: f64, y: f64, z: f64) -> math.Vec3 { math.Vec3.new(x.to_f32(), y.to_f32(), z.to_f32()) }
+
+/// The format doesn't say what a joint's own position channels mean, and programs differ: to some they are the
+/// whole way from its parent, to others what comes on top of its OFFSET. Whichever they are nearer to over the
+/// file, OFFSET or nothing, they are. The hips have no parent, and theirs is always the whole way.
+priv fn on_top(all: Vec<Bone>, rows: [Vec<f64>]) -> Vec<Bone> {
+    [{
+        let (whole, extra) = (0.0f64, 0.0f64)
+        for k in 0..b.ways.len() {
+            let off = match b.ways[k] { "xposition" => b.off.x, "yposition" => b.off.y, "zposition" => b.off.z, _ => continue }
+            for r in rows { whole += std.f64.abs(r[b.first + k] - off.to_f64()); extra += std.f64.abs(r[b.first + k]) }
+        }
+        Bone { adds: b.up.is_some() && extra < whole, ..b.clone() }
+    } for b in all]
+}
+
+/// Where every joint is with a row of the file applied, or at rest with none.
+priv fn stood(all: [Bone], who: [u64], row: [f64], nose: math.Vec3) -> Vec<math.Vec3> {
+    let places: Vec<(math.Vec3, math.Quat)> = []
+    for b in all {
+        let (at_, turn) = (b.off, math.Quat {})
+        if !row.is_empty() { for k in 0..b.ways.len() {
+            let x = row[b.first + k].to_f32()
+            let r = x * (std.f64.PI / 180.0).to_f32()
+            match b.ways[k] {
+                "xposition" => at_.x = if b.adds { b.off.x + x } else { x }, "yposition" => at_.y = if b.adds { b.off.y + x } else { x }, "zposition" => at_.z = if b.adds { b.off.z + x } else { x }
+                "xrotation" => turn = turn.mul(math.Quat.from_rotation_x(r))
+                "yrotation" => turn = turn.mul(math.Quat.from_rotation_y(r))
+                "zrotation" => turn = turn.mul(math.Quat.from_rotation_z(r))
+                _ => {}
+            }
+        } }
+        places.push(match b.up { .None => (at_, turn), .Some(u) => (places[u].0.add(places[u].1.mul_vec3(at_)), places[u].1.mul(turn)) })
+    }
+    [if k == 4 { places[who[3]].0.add(places[who[4]].1.mul_vec3(nose)) } else { places[who[k]].0 } for k in 0..who.len()]
+}
+
+fn recorded_bvh(text: str) -> Recorded fails { Stop } {
+    let (bones, rows, fps) = read_bvh(text)?
+    let all = on_top(bones, rows)
+    let who = who_is(all)?
+    let none: Vec<f64> = []
+    let rest = stood(all, who, none, math.Vec3.ZERO)
+    let tall = rest[KNEE].distance(rest[HIP]) + rest[ANKLE].distance(rest[KNEE])
+    if !(tall > 0.0) { fail Stop { why: "the .bvh has a leg of no length" } }
+    // Ahead at rest, as far as a nose
+    let ahead = rest[HIP].sub(rest[HIP + 1]).cross(rest[3].sub(rest[0])).normalize_or_zero().scale(tall * 0.12)
+    let frames = [stood(all, who, r, ahead) for r in rows]
+    // Many files start with one frame of arms held out, to line the skeleton up. Nobody danced that
+    if far(frames[0], frames[1]) > 0.08 * tall.to_f64() + 2.0 * far(frames[1], frames[2]) { frames = [f.clone() for f in frames.slice(1, frames.len())] }
+    let k = LEG.to_f32() / tall
+    let out = Recorded { fps, rest: [p.scale(k) for p in stood(all, who, none, ahead)], frames: [[p.scale(k) for p in f] for f in frames] }
+    // Some files rest folded up, or lying down: those are measured, and stood up
+    let r = out.rest.view_of()
+    if (r[3].y - r[0].y) < 0.3 || (r[HIP].y - r[ANKLE].y) < 0.5 { out.rest = standing(out.frames) }
+    out
+}
+
+/// The farthest any joint is from where it was, seen from the hips.
+priv fn far(p: [math.Vec3], q: [math.Vec3]) -> f64 {
+    let most = 0.0
+    for k in 0..p.len() { most = std.f64.max(most, p[k].sub(p[0]).distance(q[k].sub(q[0])).to_f64()) }
+    most
+}
+
+// --- the same body for both -----------------------------------------------------------------
+
+/// An upright body with the bones these frames have, arms out to its sides, facing +z.
+priv fn standing(frames: [Vec<math.Vec3>]) -> Vec<math.Vec3> {
+    let ways: [math.Vec3; 19] = [
+        v3(0.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0)
+        v3(1.0, 0.0, 0.0), v3(-1.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(-1.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(-1.0, 0.0, 0.0)
+        v3(1.0, 0.0, 0.0), v3(-1.0, 0.0, 0.0), v3(0.0, -1.0, 0.0), v3(0.0, -1.0, 0.0), v3(0.0, -1.0, 0.0), v3(0.0, -1.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, 0.0, 1.0)
+    ]
+    let out = [math.Vec3.ZERO]
+    for j in 1..19u64 {
+        let long = middle_of([f[j].distance(f[HANGS_ON[j]]).to_f64() for f in frames], 0.5)
+        out.push(out[HANGS_ON[j]].add(ways[j].scale(long.to_f32())))
+    }
+    out
+}
+
+/// The value that share `q` of a list is below.
+priv fn middle_of(move l: Vec<f64>, q: f64) -> f64 {
+    if l.is_empty() { return 0.0 }
+    std.slice.sort_unstable(mut l.view_of_mut())
+    l[((l.len() - 1).to_f64() * q + 0.5).to_u64()]
+}
+
+/// From `start` to `end` seconds, thirty times a second, on the ground and facing the viewer.
+fn kept(all: Recorded, start: f64, end: f64) -> Recorded {
+    // A file's 0.0333333 is a thirtieth, and its last frame is there
+    let n = ((end - start) * KEPT + 0.05).to_u64() + 1
+    let frames: Vec<Vec<math.Vec3>> = []
+    // Between two kept frames lie several of the file's, and each has a say: one alone would flicker
+    let wide = std.f64.max(1.0 / KEPT, 1.0 / all.fps)
+    for i in 0..n {
+        let t = start + i.to_f64() / KEPT
+        let sum = Vec.filled(19, math.Vec3.ZERO)
+        let much = 0.0
+        let from = std.f64.max(std.f64.ceil((t - wide) * all.fps), 0.0).to_u64()
+        for k in from..std.num.min(std.f64.max((t + wide) * all.fps, 0.0).to_u64() + 1, all.frames.len()) {
+            let w = 1.0 - std.f64.abs(k.to_f64() / all.fps - t) / wide
+            if w <= 0.0 { continue }
+            much += w
+            for j in 0..19u64 { sum[j] = sum[j].add(all.frames[k][j].scale(w.to_f32())) }
+        }
+        frames.push(if much > 0.0 { [p.scale((1.0 / much).to_f32()) for p in sum] } else { all.frames[all.frames.len() - 1].clone() })
+    }
+    let across = math.Vec3.ZERO
+    for f in frames { across = across.add(f[HIP].sub(f[HIP + 1]).add(f[5].sub(f[6]))) }
+    let turn = math.Quat.from_rotation_y(std.f64.atan2(across.z.to_f64(), across.x.to_f64()).to_f32())
+    let rest_turn = math.Quat.from_rotation_y({ let x = all.rest[HIP].sub(all.rest[HIP + 1]); std.f64.atan2(x.z.to_f64(), x.x.to_f64()).to_f32() })
+    // Of all of it: somebody who hops from `start` to `end` stands somewhere else in the file
+    let floor = middle_of([std.f32.min(f[TOE].y, f[TOE + 1].y).to_f64() for f in all.frames], 0.1)
+    let middle = v3(middle_of([f[0].x.to_f64() for f in frames], 0.5), floor, middle_of([f[0].z.to_f64() for f in frames], 0.5))
+    let r = all.rest[0]
+    let sole = math.Vec3.new(r.x, std.f32.min(all.rest[TOE].y, all.rest[TOE + 1].y), r.z)
+    Recorded { fps: KEPT, rest: [rest_turn.mul_vec3(p.sub(sole)) for p in all.rest], frames: [[turn.mul_vec3(p.sub(middle)) for p in f] for f in frames] }
+}
+
+/// How fast a joint goes on every frame.
+priv fn speeds(a: Recorded, j: u64) -> Vec<f64> {
+    let last = a.frames.len() - 1
+    [{ let (p, q) = (if i == 0 { 0 } else { i - 1 }, std.num.min(i + 1, last)); a.frames[q][j].distance(a.frames[p][j]).to_f64() * a.fps / (q - p).to_f64() } for i in 0..(last + 1)]
+}
+
+/// From when to when a foot stands: its heel or its toes slow and near the ground, for 80 ms or more.
+fn stands(a: Recorded, s: u64) -> Vec<(f64, f64)> {
+    let n = a.frames.len()
+    let on = Vec.filled(n, false)
+    for j in [ANKLE + s, TOE + s] {
+        let v = speeds(a, j)
+        // The ground is where the lower foot comes to: one held up all along doesn't stand there
+        let low = middle_of([std.f32.min(f[j].y, f[if s == 0 { j + 1 } else { j - 1 }].y).to_f64() for f in a.frames], 0.1) + 0.06
+        for i in 0..n { if v[i] < 0.35 && a.frames[i][j].y.to_f64() < low { on[i] = true } }
+    }
+    let out: Vec<(f64, f64)> = []
+    let i: u64 = 0
+    while i < n {
+        if !on[i] { i += 1; continue }
+        let j = i
+        // One frame off the ground is a mistake
+        while j < n && (on[j] || (j + 1 < n && on[j + 1])) { j += 1 }
+        if j - i >= 3 { out.push((i.to_f64() / a.fps, (j - 1).to_f64() / a.fps)) }
+        i = j
+    }
+    out
+}
+
+/// When the body stops for a moment: where hands, elbows, knees, feet and hips together are slowest. It has to
+/// slow down by a fifth to be seen, and have moved at all: somebody who only stands and breathes hits nothing.
+fn hits(a: Recorded) -> Vec<f64> {
+    let n = a.frames.len()
+    let sum = Vec.filled<f64>(n, 0.0)
+    for j in [0u64, 7, 8, 9, 10, KNEE, KNEE + 1, ANKLE, ANKLE + 1] { let v = speeds(a, j); for i in 0..n { sum[i] += v[i] } }
+    let w = 0.045 * a.fps
+    let v = [{
+        let (total, much) = (0.0f64, 0.0f64)
+        for k in (if i < 5 { 0 } else { i - 5 })..std.num.min(i + 6, n) { let d = (k.to_f64() - i.to_f64()) / w; let g = std.f64.exp(-0.5 * d * d); total += sum[k] * g; much += g }
+        total / much
+    } for i in 0..n]
+    // The slowest frame since it was last fast, and how fast it was before and has been since
+    let out: Vec<f64> = []
+    let (low, before, since) = (0u64, v[0], v[0])
+    for i in 1..n {
+        if v[i] < v[low] { low = i; since = v[i]; continue }
+        since = std.f64.max(since, v[i])
+        if std.f64.min(before, since) > 0.3 && v[low] < 0.8 * std.f64.min(before, since) {
+            // Between two frames, where the curve through three of them is lowest
+            let bow = v[low - 1] - 2.0 * v[low] + v[low + 1]
+            out.push((low.to_f64() + if bow > 1e-9 { std.f64.clamp(0.5 * (v[low - 1] - v[low + 1]) / bow, -0.5, 0.5) } else { 0.0 }) / a.fps)
+            before = since; low = i; since = v[i]
+        } else if v[i] > before { before = v[i]; low = i; since = v[i] }
+    }
+    out
+}
+
+/// The file's text, with how many hits it has and how much of the time a foot stands.
+struct Noted { text: str, beats: u64, down: f64 }
+fn noted(a: Recorded, source: str) -> Noted {
+    let at_ = hits(a)
+    let down = [stands(a, 0), stands(a, 1)]
+    let sum = 0.0
+    let runs = ""
+    for s in 0..2u64 {
+        let l = ""
+        for r in down[s] { sum += r.1 - r.0; l = "$l${if l == "" { "" } else { "," }}[${fixed(r.0, 3)},${fixed(r.1, 3)}]" }
+        runs = "$runs${if s == 0 { "" } else { "," }}[$l]"
+    }
+    let beats = ""
+    for b in at_ { beats = "$beats${if beats == "" { "" } else { "," }}${fixed(b, 3)}" }
+    let names = ""
+    for j in JOINTS { names = "$names${if names == "" { "" } else { "," }}\"$j\"" }
+    let text = "{\"act\":1,\"from\":${json_text(str_value(source)).trim()},\"fps\":${plain(a.fps)},\"joints\":[$names],\n\"beats\":[$beats],\n\"down\":[$runs],\n\"rest\":${numbers_of(a.rest)},\n\"frames\":[\n"
+    for i in 0..a.frames.len() { text.push(numbers_of(a.frames[i])); text.push(if i + 1 < a.frames.len() { ",\n" } else { "\n]}\n" }) }
+    Noted { text, beats: at_.len(), down: sum / 2.0 / std.f64.max((a.frames.len() - 1).to_f64() / a.fps, 1e-6) }
+}
+
+/// Places in whole millimetres.
+priv fn numbers_of(l: [math.Vec3]) -> str {
+    let out = "["
+    for i in 0..l.len() { for x in [l[i].x, l[i].y, l[i].z] { if out.len() > 1 { out.push(",") }; out.push("${round(x.to_f64() * 1000.0).to_i64()}") } }
+    out.push("]")
+    out
+}
+
+// --- a video --------------------------------------------------------------------------------
+
+/// What `tools/pose.swift` saw in one frame: where the joints are from the hips, and in the picture.
+struct Seen { t: f64, joints: Vec<math.Vec3>, places: Vec<(f64, f64)> }
+
+/// Which of the tracker's joints each of ours is, up to the ankles. It has no nose and no toes.
+priv const TRACKED: [u64; 17] = [0, 1, 2, 3, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+/// Tracks the dancer in a video, writes the video with the skeleton on it to `overlay`, and says how well it went.
+priv fn filmed(source: str, overlay: str, from: f64, to: Option<f64>) -> (Recorded, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let program = tracker()?
+    std.sys.Stdio.eprintln("tracking ${leaf(source)}: each second of it takes about six")
+    let done = quiet(program, [source.clone(), overlay.clone(), "$from", "${to ?? 0.0}"])
+    if !done.ok { fail Stop { why: "can't track $source: ${done.err.trim()}" } }
+    let all: Vec<Seen> = []
+    let shape = 1.0
+    for line in done.out.split("\n") {
+        if line.trim() == "" { continue }
+        let v = json(line, "the tracker's answer")?
+        let one = Seen { t: number_at(v, "t") ?? 0.0, joints: [], places: [] }
+        if v.get_view("p") is .Some(p) { if v.get_view("i") is .Some(i) { if p.len() == 48 && i.len() == 32 {
+            shape = number_at(v, "a") ?? shape
+            for k in 0..16u64 {
+                one.joints.push(v3(nth_of(p, k * 3), nth_of(p, k * 3 + 1), nth_of(p, k * 3 + 2)))
+                one.places.push((nth_of(i, k * 2) * shape, nth_of(i, k * 2 + 1)))
+            }
+        } } }
+        all.push(move one)
+    }
+    danced(all)?
+}
+priv fn nth_of(l: std.json.Value, i: u64) -> f64 { if l.at_view(i) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 } }
+
+/// The tracker, compiled when it isn't yet.
+priv fn tracker() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let source = "${home()?}/studio/tools/pose.swift"
+    let program = "${cache()}/pose-${sum_of(std.sys.Fs.read(source)?)[0..16]}"
+    if std.sys.Fs.exists(program)? { return program }
+    std.sys.Fs.make_dir_all(cache())?
+    let made = "$program.${std.sys.Process.pid()}"
+    let done = quiet("swiftc", ["-O", "-suppress-warnings", source, "-o", made.clone()])
+    if !done.ok { fail Stop { why: "a video needs Swift, from Apple's command line tools (xcode-select --install): ${done.err.trim()}" } }
+    std.sys.Fs.rename(made, program)?
+    program
+}
+
+/// A body from what was seen, and how sure that is, in words. The tracker looks at every frame by itself, so its
+/// joints shake: gaps are filled, single wild frames thrown out, the rest smoothed below 6 Hz, and every bone gets
+/// one length.
+fn danced(all: [Seen]) -> (Recorded, str) fails { Stop } {
+    let there = [i for i in 0..all.len() if !all[i].joints.is_empty()]
+    if there.len() * 2 < all.len() || there.len() < 8 { fail Stop { why: "a whole body was found in only ${there.len()} of ${all.len()} frames. Film one person, head to feet, facing the lens, in good light" } }
+    let end = all.len() - 1
+    let fps = end.to_f64() / std.f64.max(all[end].t - all[0].t, 1e-6)
+    // Straight across a gap, and before he is first seen and after the last he stands as he did then: leaving those
+    // out would start the dance early
+    let longest = std.num.max(there[0], end - there[there.len() - 1]) + 1
+    let raw: Vec<Vec<math.Vec3>> = []
+    let places: Vec<Vec<math.Vec3>> = []
+    let next: u64 = 0
+    for i in 0..all.len() {
+        while there[next] < i && next + 1 < there.len() { next += 1 }
+        let (b, a) = (there[next], there[if next == 0 || there[next] <= i { next } else { next - 1 }])
+        longest = std.num.max(longest, b - a)
+        let k = if a == b { 0.0 } else { ((i - a).to_f64() / (b - a).to_f64()).to_f32() }
+        raw.push([all[a].joints[j].lerp(all[b].joints[j], k) for j in 0..16u64])
+        places.push([v3(all[a].places[j].0, all[a].places[j].1, 0.0).lerp(v3(all[b].places[j].0, all[b].places[j].1, 0.0), k) for j in 0..16u64])
+    }
+    let n = raw.len()
+    let smooth = 0.0221 * fps
+    let calm = [steady([raw[i][TRACKED[j]] for i in 0..n], smooth) for j in 0..17u64]
+    let frames: Vec<Vec<math.Vec3>> = []
+    // How long a metre is in the picture, over a second or so, and where the hips are in it
+    let metre = steady([{
+        let (far, wide) = (0.0f64, 0.0f64)
+        for j in 1..16u64 { let v = raw[i][j]; far += std.f64.hypot(v.x.to_f64(), v.y.to_f64()); wide += places[i][j].distance(places[i][0]).to_f64() }
+        v3(wide / std.f64.max(far, 1e-6), 0.0, 0.0)
+    } for i in 0..n], fps * 0.5)
+    let hips = steady([p[0] for p in places], smooth)
+    let long = Vec.filled<f64>(17, 0.0)
+    for j in 1..17u64 { long[j] = middle_of([raw[i][TRACKED[j]].distance(raw[i][TRACKED[HANGS_ON[j]]]).to_f64() for i in 0..n], 0.5) }
+    for j in [5u64, 7, 9, 11, 13, 15] { let both = (long[j] + long[j + 1]) * 0.5; long[j] = both; long[j + 1] = both }
+    let size = LEG / std.f64.max(long[KNEE] + long[ANKLE], 1e-6)
+    // The body around its hips
+    for i in 0..n {
+        let at_ = Vec.filled(19, math.Vec3.ZERO)
+        for j in 1..17u64 { at_[j] = at_[HANGS_ON[j]].add(calm[j][i].sub(calm[HANGS_ON[j]][i]).normalize_or_zero().scale(long[j].to_f32())) }
+        // A face and toes for him: the way his chest and hips face
+        let chest = at_[5].sub(at_[6]).cross(at_[2]).normalize_or_zero()
+        let hip = at_[HIP].sub(at_[HIP + 1]).cross(math.Vec3.Y).normalize_or_zero()
+        at_[NOSE_] = at_[3].add(chest.scale(0.1))
+        for s in 0..2u64 { at_[TOE + s] = at_[ANKLE + s].add(hip.scale(0.16)).add(v3(0.0, -0.06, 0.0)) }
+        frames.push([p.scale(size.to_f32()) for p in at_])
+    }
+    // The hips over the ground. The picture shows how high they are, but a camera that turns, and a dancer who
+    // comes nearer, move the ground in it: it is where the lower foot keeps coming back to
+    let seen = [hips[i].scale((size / std.f64.max(metre[i].x.to_f64(), 1e-6)).to_f32()) for i in 0..n]
+    let low = [(seen[i].y + std.f32.min(frames[i][ANKLE].y, frames[i][ANKLE + 1].y)).to_f64() for i in 0..n]
+    let about = (0.6 * fps).to_u64()
+    // The least around each, then the most of those: that follows a slope, and passes under a jump
+    let least = [{ let m = low[i]; for k in (if i < about { 0 } else { i - about })..std.num.min(i + about + 1, n) { m = std.f64.min(m, low[k]) }; m } for i in 0..n]
+    let under = [{ let m = least[i]; for k in (if i < about { 0 } else { i - about })..std.num.min(i + about + 1, n) { m = std.f64.max(m, least[k]) }; v3(0.0, m, 0.0) } for i in 0..n]
+    let ground = steady(under, 0.25 * fps)
+    let (x, z) = (0.0f64, 0.0f64)
+    let way: Vec<math.Vec3> = []
+    for i in 0..n {
+        let high = seen[i].y - ground[i].y
+        if i > 0 {
+            // A foot on the ground stays where it is, and he moves over it; in the air he goes as the picture does
+            let across = (seen[i].x - seen[i - 1].x).to_f64()
+            let much = 0.01
+            let (dx, dz) = (across * much, 0.0f64)
+            for s in 0..2u64 {
+                let step = frames[i][ANKLE + s].sub(frames[i - 1][ANKLE + s])
+                let (sx, sy, sz) = (step.x.to_f64(), step.y.to_f64(), step.z.to_f64())
+                let up = std.f64.max((high + frames[i][ANKLE + s].y).to_f64(), 0.0) / 0.06
+                let quick = std.f64.hypot(across + sx, sy) * fps / 0.6
+                let w = std.f64.exp(-up * up - quick * quick)
+                much += w; dx -= sx * w; dz -= sz * w
+            }
+            x += dx / much; z += dz / much
+        }
+        way.push(v3(x, high.to_f64(), z))
+    }
+    for i in 0..n { frames[i] = [p.add(way[i]) for p in frames[i]] }
+    // Frames where a hand or a foot was somewhere it can't have been, going by those around it
+    let wild: u64 = 0
+    for i in 0..n { let off = 0.0f64; for j in [WRIST_, WRIST_ + 1, ANKLE, ANKLE + 1] { off = std.f64.max(off, raw[i][TRACKED[j]].distance(calm[j][i]).to_f64()) }; if off > 0.2 { wild += 1 } }
+    let share = (there.len() * 100 / all.len()).to_i64()
+    let gap = (std.num.max(longest, 1) - 1).to_f64() / fps
+    let words = "the body was found in $share% of ${all.len()} frames, the longest gap is ${fixed(gap, 2)}s, and in ${fixed(wild.to_f64() * 100.0 / n.to_f64(), 0)}% a hand or foot jumped and was put back"
+    let good = share >= 95 && gap < 0.2 && wild * 20 < n
+    (Recorded { fps, rest: standing(frames), frames: move frames }, if good { "$words. That is good" } else { "$words. Expect wrong moments; film it again with the whole body in the picture, close clothes and more light" })
+}
+
+/// Without single wild frames, and smooth: the middle one of five each way, then rounded over `over` frames.
+priv fn steady(l: [math.Vec3], over: f64) -> Vec<math.Vec3> {
+    let n = l.len()
+    let calm = [{
+        let (from, to) = (if i < 2 { 0 } else { i - 2 }, std.num.min(i + 3, n))
+        v3(middle_of([l[k].x.to_f64() for k in from..to], 0.5), middle_of([l[k].y.to_f64() for k in from..to], 0.5), middle_of([l[k].z.to_f64() for k in from..to], 0.5))
+    } for i in 0..n]
+    let far = std.f64.ceil(over * 3.0).to_i64()
+    [{
+        let sum = math.Vec3.ZERO
+        let much = 0.0
+        for d in -far..(far + 1) {
+            let k = i.to_i64() + d
+            if k < 0 || k >= n.to_i64() { continue }
+            let w = std.f64.exp(-0.5 * (d.to_f64() / over) * (d.to_f64() / over))
+            sum = sum.add(calm[k.to_u64()].scale(w.to_f32())); much += w
+        }
+        sum.scale((1.0 / much).to_f32())
+    } for i in 0..n]
+}
