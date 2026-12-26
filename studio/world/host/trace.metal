@@ -1209,10 +1209,10 @@ kernel void trace(uint2 px [[thread_position_in_grid]], constant World &w [[buff
     Sums z = {};
     float2 square = 0;
     float seen = 0;
-    uint full = 0; // the samples of these up to 16 that take more than a look
+    uint full = 0; // which of these, 32 at most, take more than a look
     for (uint n = 0; n < w.f.seed.z; n++) {
         float before = looks(z.albedo, z.gloss, z.clean, z.normal);
-        if (gathers(w.f, w.f.seed.y + n) || path<true>(w, px, w.f.seed.y + n, z)) full |= 1 << n;
+        if (gathers(w.f, w.f.seed.y + n) || path<true>(w, px, w.f.seed.y + n, z)) full |= 1u << n;
         else seen += sq(looks(z.albedo, z.gloss, z.clean, z.normal) - before);
     }
     for (; full; full &= full - 1) {
