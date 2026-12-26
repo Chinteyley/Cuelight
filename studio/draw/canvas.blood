@@ -122,6 +122,8 @@ pub struct Canvas {
     priv slots: u32
     priv open: bool
     priv scale: f64
+    /// The size of what is drawn on. `w` and `h` are the same, but for whoever draws a piece of something bigger.
+    sheet: (f64, f64)
 }
 
 fn v4(a: f64, b: f64, c: f64, d: f64) -> simd<f32, 4> {
@@ -136,7 +138,7 @@ pub fn Canvas.new(w: f64, h: f64, scale: f64 = 1.0) -> Canvas {
     let zero = v4(0.0, 0.0, 0.0, 0.0)
     let none = u4(0, 0, 0, 0)
     Canvas {
-        w, h, scale
+        w, h, scale, sheet: (w, h)
         pen: Pen { m: Mat.scale(scale, scale), alpha: 1.0, clip: 0, blend: 0, smooth: false }
         stack: []
         cmds: []
@@ -257,7 +259,7 @@ priv fn Canvas.boxed(mut c: Canvas, kind: u32, flags: u32, r: Rect, radii: simd<
 pub fn Canvas.fill(mut c: Canvas, p: Paint) {
     let m = c.pen.m
     c.pen.m = Mat.scale(c.scale, c.scale)
-    c.rect(rect(-1.0, -1.0, c.w + 2.0, c.h + 2.0), p)
+    c.rect(rect(-1.0, -1.0, c.sheet.0 + 2.0, c.sheet.1 + 2.0), p)
     c.pen.m = m
 }
 pub fn Canvas.rect(mut c: Canvas, r: Rect, p: Paint) { c.boxed(KIND_RECT, 0, r, v4(0.0, 0.0, 0.0, 0.0), p, 0.0, 0.0) }
@@ -529,7 +531,7 @@ pub fn Canvas.layer(mut c: Canvas, how: Layer, draw: (mut Canvas) -> () fails E)
 
 /// Puts down a picture that covers the canvas pixel for pixel. The transform must be [[IDENTITY]].
 fn Canvas.whole(mut c: Canvas, slot: u32) {
-    let full = rect(0.0, 0.0, c.w * c.scale, c.h * c.scale)
+    let full = rect(0.0, 0.0, c.sheet.0 * c.scale, c.sheet.1 * c.scale)
     c.rect(full, c.picture(Image { texture: slot, w: full.w, h: full.h }, full))
 }
 
@@ -556,24 +558,26 @@ pub fn Canvas.surface(mut c: Canvas, w: f64, h: f64, draw: (mut Canvas) -> () fa
 pub fn sheet_scale(w: f64, h: f64, film: f64) -> f64 { std.f64.max(1.0, std.f64.min(film, 8192.0 / std.f64.max(std.f64.max(w, h), 1.0))) }
 
 /// How many pixels the finished list covers.
-pub fn Canvas.pixels(c: Canvas) -> (u32, u32) { (std.f64.round(c.w * c.scale).to_u32(), std.f64.round(c.h * c.scale).to_u32()) }
+pub fn Canvas.pixels(c: Canvas) -> (u32, u32) { (std.f64.round(c.sheet.0 * c.scale).to_u32(), std.f64.round(c.sheet.1 * c.scale).to_u32()) }
 
 /// Draws what lies in `r` onto its own sheet with `k` pixels to the unit.
 fn Canvas.onto(mut c: Canvas, r: Rect, k: f64, draw: (mut Canvas) -> () fails E) -> Image fails E {
     let slot = c.slot()
     let pen = c.pen
-    let size = (c.w, c.h, c.scale)
+    let size = (c.w, c.h, c.scale, c.sheet)
     let (w, h) = (r.w * k, r.h * k)
     c.cmd([CMD_SURFACE_BEGIN, slot, bits(w), bits(h)])
     c.w = r.w
     c.h = r.h
     c.scale = k
+    c.sheet = (r.w, r.h)
     c.pen = Pen { m: if k == 1.0 { Mat.shift(-r.x, -r.y) } else { Mat.scale(k, k).mul(Mat.shift(-r.x, -r.y)) }, alpha: 1.0, clip: 0, blend: 0, smooth: pen.smooth }
     draw(mut c)?
     c.cmd([CMD_SURFACE_END, slot])
     c.w = size.0
     c.h = size.1
     c.scale = size.2
+    c.sheet = size.3
     c.pen = pen
     Image { texture: slot, w: r.w, h: r.h }
 }

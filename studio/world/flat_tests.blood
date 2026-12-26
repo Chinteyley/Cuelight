@@ -27,17 +27,40 @@ test "a part stands on the plane with its back, as wide as its rectangle" {
     assert std.f64.abs(low.1) < 1e-6 && p_len(p_sub(low, mid)) < 1e-6 && p_len(p_sub(corner, there)) < 1e-6
 }
 
-test "coming down from straight above to one side, the picture turns with the camera and never at once" {
-    let from = flat(1080.0, 1350.0, 0.30, place: HERE.pitch(-90.0)).camera()
-    for turn in [-60.0f64, 0.0, 34.0, 80.0] {
+test "coming down from straight above to any side, the picture turns with the camera and never at once" {
+    let f = flat(1080.0, 1350.0, 0.30, place: HERE.pitch(-90.0))
+    let from = f.camera()
+    for turn in [-60.0f64, 0.0, 34.0, 80.0, 180.0] {
         let hero = subject(0.2, 0.02, 0.2).framed(1080.0, 1350.0, turn: turn, above: 30.0).camera()
-        assert gap(from.toward(hero, 1.0), hero) < 1e-4
+        assert gap(f.toward(hero, 0.0), from) < 1e-4 && gap(f.toward(hero, 1.0), hero) < 1e-4
         let was = from.project((0.05, 0.0, 0.0), 1080.0, 1350.0)
         for i in 0..=400u64 {
-            let now = from.toward(hero, i.to_f64() / 400.0).project((0.05, 0.0, 0.0), 1080.0, 1350.0)
+            let now = f.toward(hero, i.to_f64() / 400.0).project((0.05, 0.0, 0.0), 1080.0, 1350.0)
             assert std.f64.hypot(now.0 - was.0, now.1 - was.1) < 6.0
             was = now
         }
+    }
+    // Past the pole it doesn't turn over
+    let far = Camera { at: (0.0, 0.4, -0.6), to: (0.0, 0.0, 0.0) }
+    let (p, q) = (f.toward(far, 0.499).project((0.05, 0.0, 0.0), 1080.0, 1350.0), f.toward(far, 0.501).project((0.05, 0.0, 0.0), 1080.0, 1350.0))
+    assert std.f64.hypot(p.0 - q.0, p.1 - q.1) < 6.0
+}
+
+test "a piece is drawn on a canvas as big as the whole one, and filled to its own edges" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let path = "/tmp/studio-world-test-${std.sys.Clock.now()}.png"
+        let f = draw.Format { w: 16, h: 16, fps: 30, frames: 1 }
+        f.still(0, path) { _, mut c =>
+            let face = flat(64.0, 64.0, 0.30).piece("middle", draw.rect(24.0, 24.0, 16.0, 16.0)) { mut c =>
+                c.fill(draw.ink(draw.hex(0x0000FF)))
+                c.rect(draw.around(c.w * 0.5, c.h * 0.5, 8.0, 8.0), draw.ink(draw.hex(0xFF0000)))
+            }
+            c.image(face, draw.rect(0.0, 0.0, c.w, c.h))
+        }?
+        let got = image.decode(std.sys.Fs.read(path)?.view_of(), image.Caps {})?
+        std.sys.Fs.remove(path)?
+        let bands = got.pixels.len() / (16 * 16)
+        for q in [(8u64, 8u64, 0u64), (1, 1, 2), (14, 14, 2)] { assert got.pixels[(q.1 * 16 + q.0) * bands + q.2] > 200 }
     }
 }
 

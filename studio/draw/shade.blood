@@ -96,7 +96,7 @@ pub fn Canvas.capture(mut c: Canvas, r: Rect, draw: (mut Canvas) -> () fails E) 
 pub fn Canvas.behind(mut c: Canvas, blur: f64 = 0.0) -> Image {
     let slot = c.slot()
     c.cmd([CMD_BACKDROP, slot, bits(blur * c.reach())])
-    Image { texture: slot, w: c.w, h: c.h }
+    Image { texture: slot, w: c.sheet.0, h: c.sheet.1 }
 }
 
 /// Where one point of a picture goes. Of two parts that overlap, the one with the higher `z` is on

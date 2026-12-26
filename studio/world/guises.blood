@@ -37,8 +37,9 @@ pub fn guises(move lands: Vec<f64>, how: Guising = Guising {}) -> Guises {
     let most = std.f64.sqrt(8.0 * how.high / g)
     let air: Vec<f64> = []
     for i in 0..lands.len() {
-        // It has to land, duck and leave again
-        let room = if i == 0 { most } else { std.f64.max((lands[i] - lands[i - 1]) - DUCK * 1.5, 0.12) }
+        // It has to land, duck and leave again. With hardly any time it only skips, but from the ground
+        let wait = if i == 0 { 0.0 } else { lands[i] - lands[i - 1] }
+        let room = if i == 0 { most } else { std.f64.max(wait - DUCK * 1.5, std.f64.min(0.12, wait * 0.6)) }
         air.push(std.f64.min(most, room))
     }
     Guises { lands: move lands, air: move air, g, turns: how.turns, soft: how.soft }
