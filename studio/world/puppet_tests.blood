@@ -133,3 +133,22 @@ test "a word keeps its face's spacing when its letters stand apart" {
         std.sys.Fs.remove("/tmp/studio-world-test-word.png")?
     }
 }
+
+test "a stretched bone carries the next joint off at its own size, and only its own skin is drawn" {
+    assert close(stood(Pose.new().stretch("upper_arm.L", 2.0), 5)?, 0.8, 1.5, 0.0)
+    assert close(stood(Pose.new().stretch("upper_arm.L", 2.0), 6)?, 1.1, 1.5, 0.0)
+    assert close(stood(Pose.new().toward(Pose.new().stretch("upper_arm.L", 2.0), 0.5), 5)?, 0.65, 1.5, 0.0)
+    let g = std.json.Value.parse(BODY)?
+    let all = resting(g)
+    assert strike(mut all, g, Pose.new().stretch("upper_arm.L", 2.0)) == ""
+    let drawn = all[4].drawn ?? math.Transform {}
+    assert std.f32.abs(drawn.x_axis.x - 2.0) < 0.001 && drawn.y_axis.y < 0.75 && all[5].drawn.is_none()
+}
+
+test "limbs of rubber get to a place that bones don't, and stop at the most they may" {
+    let far = Pose.new().shift("hips", y: 0.6).stand("foot.L")
+    assert stood(far.clone(), 3)?.y > 0.5
+    assert close(stood(far.clone().rubbery(), 3)?, 0.0, 0.0, 0.0)
+    assert stood(far.rubbery(1.2), 3)?.y > 0.35
+    assert close(stood(Pose.new().reach("hand.L", (3.0, 0.0, 0.0)).rubbery(9.0), 6)?, 3.8, 1.5, 0.0)
+}
