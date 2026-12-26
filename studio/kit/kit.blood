@@ -1,0 +1,71 @@
+/// Parts for launch films, drawn on `draw.Canvas`. Each file holds one kind and opens
+/// with an example: `motion`, `tracks`, `type`, `letters`, `morph`, `product`, `code`, `messages`,
+/// `camera`, `hand`, `focus`, `clock`, `paper`, `data`, `cuts`, `effects`, `warps`, `particles`,
+/// `ending`, `safe`.
+///
+/// Blood has no imports, so a scene file can open `namespace kit` and call every part by
+/// its bare name. Its one public function is what `main` hands to the renderer:
+///
+/// ```blood
+/// namespace kit
+/// pub fn my_film(cue: cues.Cue, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+///     c.fill(ink(hex(0xF4EFE6)))
+///     window(mut c, rect(90.0, 420.0, 900.0, 640.0), title: "Orders") { c, r => c.rect(r, ink(WHITE)) }
+/// }
+/// ```
+///
+/// Two conventions hold everywhere. `t` is seconds since a cue, from `cue.since(at, event)`, and a
+/// part draws its first or empty state before it. Anything on a screen (window, phone, tablet) is
+/// drawn in points, the size it has on the real device.
+namespace kit
+
+pub const WHITE: draw.Color = draw.WHITE
+pub const BLACK: draw.Color = draw.BLACK
+
+pub fn rect(x: f64, y: f64, w: f64, h: f64) -> draw.Rect { draw.rect(x, y, w, h) }
+pub fn around(cx: f64, cy: f64, w: f64, h: f64) -> draw.Rect { draw.around(cx, cy, w, h) }
+pub fn hex(rgb: u32, a: f64 = 1.0) -> draw.Color { draw.hex(rgb, a) }
+pub fn ink(c: draw.Color) -> draw.Paint { draw.ink(c) }
+pub fn font(family: str, size: f64, move how: draw.Face = draw.Face {}) -> draw.Type { draw.font(family, size, move how) }
+pub fn lerp(a: f64, b: f64, p: f64) -> f64 { a + (b - a) * p }
+pub fn clamp01(x: f64) -> f64 { std.f64.max(0.0, std.f64.min(1.0, x)) }
+/// Where `x` sits between `from` and `to`, 0 to 1.
+pub fn ramp(x: f64, from: f64, to: f64) -> f64 { draw.ramp(x, from, to) }
+
+/// The colours of a screen's own interface, close to the system's: draw content with them and it
+/// sits right in light and dark.
+@derive(Copy)
+pub struct Skin {
+    pub ground: draw.Color
+    pub raised: draw.Color
+    pub text: draw.Color
+    /// Still passes 4.5 to 1 on `ground`.
+    pub dim: draw.Color
+    pub line: draw.Color
+    /// A quiet fill for fields, chips and hovered rows.
+    pub fill: draw.Color
+    pub accent: draw.Color
+    pub good: draw.Color
+    pub bad: draw.Color
+}
+
+pub fn skin(dark: bool = false) -> Skin {
+    if dark {
+        Skin {
+            ground: hex(0x1C1C1E), raised: hex(0x2C2C2E), text: hex(0xF5F5F7), dim: hex(0xA6A6AD), line: hex(0xFFFFFF, 0.12)
+            fill: hex(0xFFFFFF, 0.09), accent: hex(0x3E95FF), good: hex(0x32D158), bad: hex(0xFF5A50)
+        }
+    } else {
+        Skin {
+            ground: hex(0xFFFFFF), raised: hex(0xF5F5F7), text: hex(0x1D1D1F), dim: hex(0x69696E), line: hex(0x000000, 0.11)
+            fill: hex(0x000000, 0.055), accent: hex(0x0A6CFF), good: hex(0x1E9E48), bad: hex(0xD9362B)
+        }
+    }
+}
+
+/// The shadow of something `height` above the ground: a tight one where it nearly touches, and a
+/// soft one from the room.
+pub fn lift(mut c: draw.Canvas, r: draw.Rect, radius: f64, height: f64, strength: f64 = 1.0) {
+    c.shadow(r, radius, blur: height * 1.9, dy: height * 0.75, spread: -height * 0.12, color: hex(0x0B0A14, 0.26 * strength))
+    c.shadow(r, radius, blur: height * 0.32, dy: height * 0.12, color: hex(0x0B0A14, 0.17 * strength))
+}

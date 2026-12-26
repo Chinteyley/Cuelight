@@ -1,0 +1,131 @@
+/// What a whole bus goes through: tape, the room, and the score's breaths.
+namespace studio.audio
+
+priv const FDN_MS: [f64; 8] = [19.3, 25.1, 31.7, 37.9, 43.3, 52.1, 61.9, 73.1]
+
+/// An 8-line feedback delay network with Hadamard mixing: a dense studio room, no comb ringing.
+priv fn reverb(mut bus: Vec<f32>, mix: f64, rt60: f64) {
+    if mix <= 0.0 || bus.is_empty() { return }
+    let len: [u64; 8] = [0; 8]
+    let base: [u64; 8] = [0; 8]
+    let gain: [f32; 8] = [0.0; 8]
+    let total: u64 = 0
+    for k in 0..8u64 {
+        len[k] = nearest(FDN_MS[k] / 1000.0 * SR).to_u64()
+        base[k] = total
+        total += len[k]
+        gain[k] = std.f64.pow(10.0, -3.0 * (len[k].to_f64() / SR) / rt60).to_f32()
+    }
+    let line: Vec<f32> = Vec.filled(total, 0.0)
+    let at: [u64; 8] = base
+    let ga = std.simd.f32x4.from_array([gain[0], gain[1], gain[2], gain[3]])
+    let gb = std.simd.f32x4.from_array([gain[4], gain[5], gain[6], gain[7]])
+    let damp = std.simd.f32x4.splat(0.34)
+    let norm = std.simd.f32x4.splat(0.35355338)
+    let la = std.simd.f32x4.splat(0.0)
+    let lb = std.simd.f32x4.splat(0.0)
+    let wet = (mix * 0.42).to_f32()
+    for i in 0..(bus.len() / 2) {
+        let in_l = bus[i * 2]
+        let in_r = bus[i * 2 + 1]
+        la = la + damp * (std.simd.f32x4.from_array([line[at[0]], line[at[1]], line[at[2]], line[at[3]]]) - la)
+        lb = lb + damp * (std.simd.f32x4.from_array([line[at[4]], line[at[5]], line[at[6]], line[at[7]]]) - lb)
+        let xa = la * ga
+        let xb = lb * gb
+        // The 8-point Hadamard is one 4-point butterfly on the sum and one on the difference
+        let sum = hadamard(xa + xb) * norm
+        let dif = hadamard(xa - xb) * norm
+        let feed = std.simd.f32x4.from_array([in_l * 0.32, in_r * 0.32, in_l * 0.32, in_r * 0.32])
+        let ya = std.simd.f32x4.to_array(sum + feed)
+        let yb = std.simd.f32x4.to_array(dif + feed)
+        for k in 0..4u64 {
+            line[at[k]] = ya[k]
+            line[at[k + 4]] = yb[k]
+        }
+        for k in 0..8u64 {
+            at[k] += 1
+            if at[k] == base[k] + len[k] { at[k] = base[k] }
+        }
+        let a = std.simd.f32x4.to_array(xa)
+        let b = std.simd.f32x4.to_array(xb)
+        bus[i * 2] = in_l + (a[0] + a[2] - b[0] + b[2]) * wet
+        bus[i * 2 + 1] = in_r + (a[1] - a[3] + b[1] + b[3]) * wet
+    }
+}
+
+@inline
+priv fn hadamard(v: simd<f32, 4>) -> simd<f32, 4> {
+    let x = std.simd.f32x4.to_array(v)
+    let a0 = x[0] + x[1]
+    let a1 = x[0] - x[1]
+    let a2 = x[2] + x[3]
+    let a3 = x[2] - x[3]
+    std.simd.f32x4.from_array([a0 + a2, a1 + a3, a0 - a2, a1 - a3])
+}
+
+/// Wow, flutter and a softer top. `ch` channels interleaved.
+priv fn tape(mut bus: Vec<f32>, ch: u64, depth: f64) {
+    if bus.is_empty() { return }
+    // A tape head reads about 6 ms behind, so a short ring of the dry signal is all it needs
+    let ring: Vec<f32> = Vec.filled(1024 * ch, 0.0)
+    let lp: [f64; 2] = [0.0, 0.0]
+    let top = 0.55 - 0.25 * depth
+    for i in 0..(bus.len() / ch) {
+        let t = i.to_f64() / SR
+        let pos = i.to_f64() - 0.006 * SR - depth * SR * (0.0009 * sine(0.55 * t) + 0.00012 * sine(6.1 * t))
+        let whole = std.f64.floor(pos)
+        let frac = pos - whole
+        for c in 0..ch {
+            ring[(i & 1023) * ch + c] = bus[i * ch + c]
+            let v = 0.0
+            if whole >= 0.0 {
+                let a = whole.to_u64()
+                v = ring[(a & 1023) * ch + c].to_f64() * (1.0 - frac) + ring[((a + 1) & 1023) * ch + c].to_f64() * frac
+            }
+            lp[c] += top * (v - lp[c])
+            bus[i * ch + c] = lp[c].to_f32()
+        }
+    }
+}
+
+/// How far into a dynamics span sample `i` is: 60 ms in, 60 ms out, both inside the span, so a
+/// breath that ends on the payoff never dulls the payoff's own attack.
+@inline
+priv fn breath(i: u64, from: u64, to: u64) -> f64 {
+    let ramp = hi(1.0, std.num.min(2880u64, (to - from) / 2).to_f64())
+    lo(1.0, lo((i - from).to_f64() / ramp, (to - i).to_f64() / ramp))
+}
+
+/// The low-pass half of `score.dynamics`, crossfaded in and out.
+priv fn darken(mut bus: Vec<f32>, ch: u64, spans: [Dynamic], spf: u64) {
+    let n = bus.len() / ch
+    for d in spans {
+        let .Some(hz) = d.lowpass_hz else { continue }
+        let alpha = 1.0 - std.f64.exp(-std.f64.TAU * hz / SR)
+        let from = d.from * spf
+        let to = std.num.min(n, d.to * spf)
+        if from >= to { continue }
+        for c in 0..ch {
+            let y = bus[(if from > 0 { from - 1 } else { 0u64 }) * ch + c].to_f64()
+            for i in from..to {
+                let x = bus[i * ch + c].to_f64()
+                y += alpha * (x - y)
+                let k = breath(i, from, to)
+                bus[i * ch + c] = (x * (1.0 - k) + y * k).to_f32()
+            }
+        }
+    }
+}
+
+/// The gain half of `score.dynamics` for every sample, or empty when the score never breathes.
+priv fn breaths(spans: [Dynamic], n: u64, spf: u64) -> Vec<f32> {
+    if spans.len == 0 { return [] }
+    let g: Vec<f32> = Vec.filled(n, 1.0)
+    for d in spans {
+        let from = d.from * spf
+        let to = std.num.min(n, d.to * spf)
+        let target = db(d.gain_db)
+        for i in from..to { g[i] = (g[i].to_f64() * (1.0 + (target - 1.0) * breath(i, from, to))).to_f32() }
+    }
+    g
+}

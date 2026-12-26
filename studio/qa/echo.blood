@@ -1,0 +1,148 @@
+/// A voice that reads out copy already on screen. The rule is `cue lint`'s (`engine/cues/realism.ts`).
+namespace studio.qa
+
+pub struct Echo {
+    pub id: str
+    pub at_frame: u64
+    pub line: str
+    /// Share of the spoken words that are up while they are said.
+    pub share: f64
+    pub shown_by: Vec<str>
+}
+
+priv const SMALL: [str; 20] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+priv const TENS: [str; 8] = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+priv const GLUE: [str; 6] = ["a", "an", "the", "and", "is", "are"]
+/// Share of a line's words that makes it a repeat.
+priv const ECHO: f64 = 0.8
+
+priv fn place(xs: [str], w: str) -> Option<u64> {
+    for i in 0..xs.len() { if xs[i] == w { return .Some(i) } }
+    .None
+}
+
+priv fn scale_of(w: str) -> u64 { match w { "thousand" => 1000, "million" => 1000000, "billion" => 1000000000, _ => 0 } }
+
+priv fn small_of(w: str) -> Option<u64> {
+    let digits = w != "" && w.len() < 16
+    for i in 0..w.len() { if w.byte(i) < 48 || w.byte(i) > 57 { digits = false } }
+    if digits { .Some(std.num.parse_u64(w) ?? 0) } else { place(SMALL, w) }
+}
+
+@derive(Eq, Copy)
+priv enum Digit { None, Small, Tens, Scale }
+
+/// "one hundred and twenty" as "120", so a spoken number matches the figure on screen.
+priv fn join_numbers(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let total: u64 = 0
+    let cur: u64 = 0
+    let last: Digit = .None
+    for i in 0..words.len() {
+        let w = words[i]
+        let small = small_of(w)
+        let tens = place(TENS, w)
+        let scale = scale_of(w)
+        if (w == "hundred" || scale > 0) && last == .None && i > 0 { if words[i - 1] == "a" { cur = 1; last = .Small } }
+        let after_scale = last == .Scale
+        let joins = after_scale
+        if small is .Some(n) { joins = after_scale || (last == .Tens && n > 0 && n < 10) }
+        if small.is_some() || tens.is_some() {
+            if !joins && last != .None { out.push("${total + cur}"); total = 0; cur = 0 }
+            if small is .Some(n) { cur += n; last = .Small }
+            if tens is .Some(n) { cur += (n + 2) * 10; last = .Tens }
+            continue
+        }
+        if w == "hundred" && last != .None && cur > 0 && cur < 100 { cur *= 100; last = .Scale; continue }
+        if scale > 0 && last != .None && cur < 1000000 { total += cur * scale; cur = 0; last = .Scale; continue }
+        if w == "and" && after_scale && i + 1 < words.len() {
+            if place(SMALL, words[i + 1]).is_some() || place(TENS, words[i + 1]).is_some() { continue }
+        }
+        if last != .None { out.push("${total + cur}"); total = 0; cur = 0; last = .None }
+        out.push(w.clone())
+    }
+    if last != .None { out.push("${total + cur}") }
+    out
+}
+
+/// The words worth comparing: no audio tags, case, punctuation, possessives or glue words, and
+/// numbers as digits.
+pub fn comparable_words(text: str) -> Vec<str> {
+    let plain = std.text.lower(text).replace("’", "'").replace("‘", "'")
+    let words: Vec<str> = []
+    for t in matches("\\[[^\\]]*\\]|\\$$\\s?\\d+(?:,\\d{3})*(?:\\.\\d+)?|\\d+(?:,\\d{3})*(?:\\.\\d+)?|%|[\\p{L}\\p{M}']+", plain, 0) {
+        if t.starts_with("[") { continue }
+        if t == "%" { words.push("percent"); continue }
+        if t.starts_with("$$") { words.push(t[1..t.len()].trim().replace(",", "")); words.push("dollars"); continue }
+        let bare = if t.ends_with("'s") { t[0..t.len() - 2].clone() } else { t.clone() }
+        let w = bare.replace("'", "").replace(",", "")
+        if w != "" { words.push(w) }
+    }
+    [w.clone() for w in join_numbers(words) if place(GLUE, w).is_none()]
+}
+
+/// One line of copy and when it is up, in seconds.
+priv struct Copy { id: str, words: Vec<str>, from: f64, to: f64 }
+
+/// Declared copy (`visual.text`), each up for its `holdBeats`, else until the next line.
+priv fn copy_of(film: Film) -> Vec<Copy> {
+    let out: Vec<Copy> = []
+    let kinds: Vec<str> = []
+    let held: Vec<bool> = []
+    for e in film.events {
+        let .Some(v) = e.visual else { continue }
+        if v.text.trim() == "" { continue }
+        let n = out.len()
+        if n > 0 { if !held[n - 1] { out[n - 1].to = e.t } }
+        let words = comparable_words(v.text)
+        // "M Super" said over "MSuper", and the reverse: neighbours also match joined up.
+        for i in 1..std.num.max(1, words.len()) { words.push("${words[i - 1]}${words[i]}") }
+        let to = if v.hold_beats is .Some(b) { e.t + b * 60.0 / film.bpm } else { film.seconds }
+        out.push(Copy { id: e.id.clone(), words, from: e.t, to })
+        kinds.push(v.kind.clone())
+        held.push(v.hold_beats.is_some())
+    }
+    let kept: Vec<Copy> = []
+    for i in 0..out.len() { if kinds[i] != "caption" { kept.push(Copy { id: out[i].id.clone(), words: out[i].words.clone(), from: out[i].from, to: out[i].to }) } }
+    kept
+}
+
+/// Spoken lines at least 80% of whose words are on screen while they are said. A line's own caption
+/// doesn't count, and neither does a one-word line (a name, an answer).
+pub fn echoes(film: Film) -> Vec<Echo> {
+    let out: Vec<Echo> = []
+    let copy = copy_of(film)
+    for e in film.events {
+        let .Some(a) = e.audio else { continue }
+        if a.voice == "" { continue }
+        let spoken = comparable_words(a.voice)
+        let n = spoken.len()
+        if n < 2 { continue }
+        // Without a take yet, about 2.5 words a second.
+        let end = e.t + (e.voice_sec ?? matches("\\S+", a.voice, 0).len().to_f64() / 2.5)
+        let shown_by: Vec<str> = []
+        let hits: u64 = 0
+        for i in 0..n {
+            let hit = false
+            for c in copy {
+                if c.id == e.id || c.from >= end || (c.to <= e.t && c.from < e.t) { continue }
+                let up = c.words.contains(spoken[i])
+                if i > 0 { up = up || c.words.contains("${spoken[i - 1]}${spoken[i]}") }
+                if i + 1 < n { up = up || c.words.contains("${spoken[i]}${spoken[i + 1]}") }
+                if up { hit = true; if !shown_by.contains(c.id) { shown_by.push(c.id.clone()) } }
+            }
+            if hit { hits += 1 }
+        }
+        let share = hits.to_f64() / n.to_f64()
+        if share >= ECHO { out.push(Echo { id: e.id.clone(), at_frame: std.num.max(e.frame, 0).to_u64(), line: a.voice.clone(), share, shown_by }) }
+    }
+    out
+}
+
+pub fn Echo.finding(x: Echo) -> Finding {
+    Finding {
+        check: "voice.echo", severity: .Warn, at_frame: .Some(x.at_frame),
+        message: "the voice reads the screen: \"${x.line}\" is ${percent(x.share)} on screen while it is said (${std.text.join(x.shown_by, ", ")})",
+        fix: "say what the picture can't (why it matters, who it is for), or cut the line and let the copy land alone",
+    }
+}

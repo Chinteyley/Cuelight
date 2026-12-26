@@ -1,0 +1,340 @@
+/// The arranger: writes the score from the picture's structure. Each act's energy picks the
+/// groove, every act change gets a chord change and a drum fill into it, a motif climbs act by act
+/// and peaks on the payoff, the chord before the payoff is the dominant so the payoff resolves, a
+/// breath opens before it, and the closing act rests on the tonic. The same seed always writes the
+/// same score.
+///
+/// It fills only what the author left empty: authored sections, chords, bassline or melody win.
+/// It works in beats, so it is exact on the grid.
+namespace cues
+
+/// `score.arrange`.
+priv struct Arrange {
+    priv grid: Grid
+    priv key: Key
+    priv progression: Vec<str>
+    priv motif: Vec<i64>
+    priv density: Option<f64>
+    priv bass: f64
+    priv fills: bool
+    priv register: f64
+    priv payoff: Option<f64>
+    priv shape: str
+    priv style: str
+    priv total_beats: f64
+    priv seed: f64
+}
+
+/// An act on the beat grid.
+@derive(Copy)
+priv struct Stage {
+    priv from: Spec
+    priv to: Spec
+    priv start: f64
+    priv end: f64
+    priv energy: f64
+}
+
+/// The mulberry32 generator.
+priv struct Dice { priv state: u32 }
+
+pub fn Dice.new(seed: f64) -> Dice {
+    // `(seed * 2654435761) >>> 0`: the double's value modulo 2^32, exact because 2^32 is a power of two
+    let x = std.f64.trunc(seed * 2654435761.0)
+    Dice { state: (x - std.f64.floor(x / 4294967296.0) * 4294967296.0).to_u32() }
+}
+
+@overflow(wrap)
+pub fn Dice.roll(mut d: Dice) -> f64 {
+    d.state += 0x6d2b79f5
+    let a = d.state
+    let t = (a ^ (a >> 15)) * (1 | a)
+    t = (t + (t ^ (t >> 7)) * (61 | t)) ^ t
+    (t ^ (t >> 14)).to_f64() / 4294967296.0
+}
+
+/// A whole number in `0..n`.
+pub fn Dice.pick(mut d: Dice, n: u64) -> u64 { std.f64.floor(d.roll() * n.to_f64()).to_u64() }
+
+/// Voices a chord near the previous one (smallest total movement) within MIDI 50 to 69.
+priv fn voice(tones: [i64], prev: Vec<f64>) -> Vec<f64> {
+    let candidates: Vec<Vec<f64>> = []
+    for low in 50..=60 {
+        let base = low.to_i64()
+        let v: Vec<i64> = []
+        for t in tones { v.push(base + wrap(t - base, 12)) }
+        v.sort()
+        if v[v.len() - 1] <= 69 { candidates.push(v.map { n => n.to_f64() }) }
+    }
+    if prev.len() == 0 { return candidates[candidates.len() / 2].clone() }
+    let best: u64 = 0
+    let least = std.f64.INFINITY
+    for c in 0..candidates.len() {
+        let cost = 0.0
+        for i in 0..candidates[c].len() {
+            cost += std.f64.abs(candidates[c][i] - prev[std.num.min(i, prev.len() - 1)])
+        }
+        if cost < least { least = cost; best = c }
+    }
+    candidates[best].clone()
+}
+
+priv fn groove(energy: f64, style: str) -> str {
+    let four = style == "pop-bright" || style == "synthwave"
+    let broken = style == "organic" || style == "lofi-warm"
+    if energy < 0.3 { "none" }
+    else if energy < 0.45 { "heartbeat" }
+    else if energy < 0.62 { "half" }
+    else if energy < 0.8 { if broken { "broken" } else { "groove" } }
+    else if four { "four" }
+    else if broken { "broken" }
+    else { "drive" }
+}
+
+/// The chord the payoff lands on.
+pub fn Arrange.landing(o: Arrange) -> str {
+    if o.shape != "release" { return o.key.mode.tonic_chord() }
+    if o.key.mode is .Minor { "VI" } else { "IV" }
+}
+
+/// Fills the empty parts of `score` and names them.
+priv fn arrange(mut score: Draft, o: Arrange, acts: Vec<Stage>) -> Vec<str> {
+    let added: Vec<str> = []
+    let dice = Dice.new(o.seed)
+    let progression = o.progression.clone()
+    if progression.len() == 0 {
+        let all = o.key.mode.progressions()
+        progression = all[dice.pick(all.len())].clone()
+    }
+    if score.chords.len() == 0 {
+        score.chords = write_chords(o, acts, progression)
+        added.push("chords")
+    }
+    if score.sections.len() == 0 {
+        score.sections = write_drums(o, acts)
+        added.push("sections")
+    }
+    if score.bassline.len() == 0 && score.chords.len() > 0 {
+        score.bassline = write_bass(o.grid, score.chords, acts, o.bass)
+        added.push("bassline")
+    }
+    if score.melody.len() == 0 {
+        score.melody = write_lead(mut dice, o, acts)
+        added.push("melody")
+    }
+    if score.dynamics.len() == 0 {
+        if write_breath(o) is .Some(d) {
+            score.dynamics.push(d)
+            added.push("dynamics")
+        }
+    }
+    // `audio.tune` reads each chord's true root: the arranger voices inversions
+    for c in mut score.chords { if c.written_root is .Some(r) { c.root = .Some(r.to_f64()) } }
+    added
+}
+
+/// Changes on every act start, and every 1 or 2 bars inside (faster when energy is high).
+priv fn write_chords(o: Arrange, acts: Vec<Stage>, progression: Vec<str>) -> Vec<DraftChord> {
+    let chords: Vec<DraftChord> = []
+    let last = ""
+    let step: u64 = 0
+    for i in 0..acts.len() {
+        let end = std.f64.min(o.total_beats, acts[i].end)
+        let span = o.grid.beats_per_bar * (if acts[i].energy >= 0.75 { 1.0 } else { 2.0 })
+        let b = acts[i].start
+        while b < end {
+            let to = std.f64.min(end, b + span)
+            let numeral = progression[step % progression.len()].clone()
+            step += 1
+            // An act change must change the harmony: skip ahead rather than repeat the chord before it
+            if b == acts[i].start && numeral == last {
+                numeral = progression[step % progression.len()].clone()
+                step += 1
+            }
+            if o.payoff is .Some(p) {
+                if to == p { numeral = "V" }
+                if b == p { numeral = o.landing() }
+            }
+            if i == acts.len() - 1 { numeral = o.key.mode.tonic_chord() }
+            if to - b >= 1.0 {
+                let tones = o.key.chord(numeral)
+                let voices: u64 = if o.style == "pop-bright" { 3 } else { 4 }
+                let midi = voice(tones[0..voices], last_midi(chords, chords.len()))
+                chords.push(DraftChord { from: .Beat(b), to: .Beat(to), midi: move midi, written_root: .Some(tones[0]), root: .None, instrument: .None, gain: 0.21 })
+                last = move numeral
+            }
+            b += span
+        }
+    }
+    // A payoff inside a chord splits it, so the resolution lands exactly on the payoff
+    if o.payoff is .Some(p) {
+        for k in 0..chords.len() {
+            if beats(chords[k].from) < p && beats(chords[k].to) > p {
+                let dominant = o.key.chord("V")
+                let landing = o.key.chord(o.landing())
+                let after = chords[k].clone()
+                chords[k].to = .Beat(p)
+                chords[k].midi = voice(dominant, last_midi(chords, k))
+                chords[k].written_root = .Some(dominant[0])
+                after.from = .Beat(p)
+                after.midi = voice(landing, chords[k].midi)
+                after.written_root = .Some(landing[0])
+                chords.insert(k + 1, move after) ?? ()
+                break
+            }
+        }
+    }
+    chords
+}
+
+/// The notes of the chord before position `k`; empty when it is the first.
+priv fn last_midi(chords: Vec<DraftChord>, k: u64) -> Vec<f64> {
+    if k == 0 { [] } else { chords[k - 1].midi.clone() }
+}
+
+/// The beat of a time the arranger wrote.
+priv fn beats(s: Spec) -> f64 { if s is .Beat(b) { b } else { 0.0 } }
+
+/// Each act's energy picks the groove; the closing act drops out to ring.
+priv fn write_drums(o: Arrange, acts: Vec<Stage>) -> Vec<DraftSection> {
+    let out: Vec<DraftSection> = []
+    for i in 0..acts.len() {
+        let a = acts[i]
+        let closing = i == acts.len() - 1
+        let fill = false
+        // A fill drives into the next act, except into a payoff that breathes first: there,
+        // silence is the lead-in
+        if o.fills && !closing && groove(a.energy, o.style) != "none" {
+            let breathes = o.shape == "lift" && (if o.payoff is .Some(p) { acts[i + 1].start == p } else { false })
+            fill = acts[i + 1].energy >= a.energy - 0.05 && !breathes
+        }
+        out.push(DraftSection {
+            from: a.from
+            to: a.to
+            drums: if closing { "none" } else { groove(a.energy, o.style) }
+            fill
+            bass: "none"
+            pad: "none"
+            // A step under the synth's default so the harmony carries the phone band: kick lows don't play there
+            gain: 0.7 + 0.25 * a.energy
+        })
+    }
+    out
+}
+
+/// The chord roots, busier with energy.
+priv fn write_bass(g: Grid, chords: Vec<DraftChord>, acts: Vec<Stage>, gain: f64) -> Vec<DraftNote> {
+    let out: Vec<DraftNote> = []
+    for c in chords {
+        let root = if c.written_root is .Some(r) { 36.0 + wrap(r, 12).to_f64() } else { lowest(c.midi) - 12.0 }
+        if root > 47.0 { root -= 12.0 }
+        let start = g.point(c.from).beat
+        let end = g.point(c.to).beat
+        let energy = acts[0].energy
+        for a in acts { if start >= a.start && start < a.end { energy = a.energy; break } }
+        if energy < 0.3 {
+            out.push(DraftNote { at: .Beat(start), midi: root, dur_beats: end - start, gain, instrument: .None, pan: 0.0 })
+            continue
+        }
+        let step = if energy >= 0.75 { 1.0 } else { 2.0 }
+        let b = start
+        while b < end {
+            let into = b - start
+            let fourth = into - std.f64.floor(into / 4.0) * 4.0 == 3.0
+            out.push(DraftNote {
+                at: .Beat(b)
+                midi: if fourth && energy >= 0.75 { root + 7.0 } else { root }
+                dur_beats: std.f64.min(step, end - b) * 0.9
+                gain, instrument: .None, pan: 0.0
+            })
+            b += step
+        }
+    }
+    out
+}
+
+priv fn lowest(midi: Vec<f64>) -> f64 {
+    let low = std.f64.INFINITY
+    for m in midi { low = std.f64.min(low, m) }
+    low
+}
+
+/// A short motif from the scale, stated, varied act by act, with the film's highest note on the payoff.
+priv fn write_lead(mut dice: Dice, o: Arrange, acts: Vec<Stage>) -> Vec<DraftNote> {
+    let motif = o.motif.clone()
+    if motif.len() == 0 {
+        let steps: [i64; 6] = [1, 2, -1, 2, 4, -2]
+        motif.push(0)
+        for k in 0..3 { motif.push(motif[k] + steps[dice.pick(6)]) }
+    }
+    let rhythms: [[f64; 4]; 3] = [[0.0, 1.0, 1.5, 2.0], [0.0, 0.5, 1.0, 2.0], [0.0, 1.0, 2.0, 2.5]]
+    let rhythm = rhythms[dice.pick(3)]
+    let bar = o.grid.beats_per_bar
+    let out: Vec<DraftNote> = []
+    for i in 0..acts.len() {
+        let a = acts[i]
+        let end = std.f64.min(o.total_beats, a.end)
+        if i == acts.len() - 1 {
+            // The closing act: one long tonic, the motif's home
+            out.push(lead_note(a.start, o.pitch(0), std.f64.max(1.0, end - a.start) * 0.9))
+            break
+        }
+        // Sparse acts leave room: the product's own sound carries
+        if a.energy < 0.3 { continue }
+        let climb = if i + 2 == acts.len() { 2 } else { (i.to_i64() + 1) / 2 }
+        let every = if (o.density ?? a.energy) >= 0.7 { bar } else { bar * 2.0 }
+        let b = a.start
+        while b + 2.0 <= end {
+            let answer = std.f64.floor((b - a.start) / every).to_i64() % 2 != 0
+            for k in 0..motif.len() {
+                let at = b + rhythm[k]
+                if at >= end { continue }
+                let turn: i64 = if answer && k == 2 { 1 } else if answer && k == 3 { -1 } else { 0 }
+                out.push(lead_note(at, o.pitch(motif[k] + climb + turn), if k == motif.len() - 1 { 1.5 } else { 0.5 }))
+            }
+            b += every
+        }
+    }
+    if o.payoff is .Some(p) {
+        if o.shape != "release" {
+            // Held, exactly on the payoff, and above everything else; it replaces the motif's note there
+            let high = motif[0]
+            for d in motif { high = std.num.max(high, d) }
+            let top = o.pitch(high + 4)
+            for n in out { top = std.f64.max(top, n.midi + 1.0) }
+            out.retain { n => beats(n.at) != p }
+            let peak = lead_note(p, top, 2.0)
+            peak.gain = 0.3
+            out.push(move peak)
+        }
+    }
+    let kept: Vec<DraftNote> = []
+    for n in out {
+        if !kept.any({ k => beats(k.at) == beats(n.at) }) { kept.push(n.clone()) }
+    }
+    kept
+}
+
+priv fn lead_note(at: f64, midi: f64, dur_beats: f64) -> DraftNote {
+    DraftNote { at: .Beat(at), midi, dur_beats, gain: 0.24, instrument: .None, pan: 0.0 }
+}
+
+/// A scale degree as a lead pitch, two octaves above the chords' roots.
+pub fn Arrange.pitch(o: Arrange, degree: i64) -> f64 {
+    let step = wrap(degree, 7)
+    let scale = o.key.mode.scale()
+    (48 + o.key.tonic + 24 + scale[step.to_u64()] + 12 * ((degree - step) / 7)).to_f64() + 12.0 * o.register
+}
+
+/// A breath before a lifting payoff; a drop onto a releasing one.
+priv fn write_breath(o: Arrange) -> Option<DraftDynamic> {
+    let .Some(p) = o.payoff else { return .None }
+    if o.shape == "release" {
+        let to = std.f64.min(o.total_beats, p + o.grid.beats_per_bar * 2.0)
+        return .Some(DraftDynamic { from: .Beat(p), to: .Beat(to), gain_db: -10.0, lowpass_hz: .Some(1200.0) })
+    }
+    if o.shape == "lift" && p >= 1.0 {
+        return .Some(DraftDynamic { from: .Beat(p - 1.0), to: .Beat(p), gain_db: -10.0, lowpass_hz: .Some(900.0) })
+    }
+    .None
+}

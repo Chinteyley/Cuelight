@@ -1,0 +1,85 @@
+/// A film's look, from 16 small frames spread over it.
+namespace studio.qa
+
+@derive(std.Json)
+pub struct Ground {
+    /// `light`, `mid` or `dark`.
+    pub level: str
+    /// Hue in twelfths of the wheel; `.None` for a neutral.
+    pub hue: Option<u64>
+}
+
+@derive(std.Json)
+pub struct Look {
+    /// The median colour.
+    pub ground: Ground
+    /// Where detail sits: edges in a grid of 5 rows by 4 columns, unit length.
+    pub layout: Vec<f64>
+    /// Saturated hues on screen, in twelfths of the wheel.
+    pub accents: Vec<u64>
+}
+
+/// Hue, saturation and value of a colour whose parts run 0 to 1; hue in twelfths.
+priv fn hsv(r: f64, g: f64, b: f64) -> (u64, f64, f64) {
+    let top = std.f64.max(r, std.f64.max(g, b))
+    let low = std.f64.min(r, std.f64.min(g, b))
+    if top == low { return (0, 0.0, top) }
+    let d = top - low
+    let h = if r == top { (top - b) / d - (top - g) / d } else if g == top { 2.0 + (top - r) / d - (top - b) / d } else { 4.0 + (top - g) / d - (top - r) / d }
+    let turn = h / 6.0 - std.f64.floor(h / 6.0)
+    ((turn * 12.0).to_u64() % 12, d / top, top)
+}
+
+pub fn Ground.of(r: f64, g: f64, b: f64) -> Ground {
+    let c = hsv(r, g, b)
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    Ground { level: if luma < 0.22 { "dark" } else if luma > 0.6 { "light" } else { "mid" }, hue: if c.1 > 0.15 { .Some(c.0) } else { .None } }
+}
+
+/// `frames` hold 96 by 120 RGB bytes each.
+pub fn Look.of(frames: Vec<Vec<u8>>) -> Option<Look> {
+    if frames.len() == 0 { return .None }
+    let w = LOOK_W
+    let h = LOOK_H
+    let count = frames.len() * w * h
+    let mid: [f64; 3] = [0.0, 0.0, 0.0]
+    for k in 0..3 {
+        let hist: [u64; 256] = [0; 256]
+        for f in frames { for i in 0..w * h { hist[f[3 * i + k].to_u64()] += 1 } }
+        // An even count: the mean of the two middle values.
+        let seen: u64 = 0
+        let lo: Option<u64> = .None
+        for v in 0..256 {
+            seen += hist[v]
+            if lo.is_none() && seen >= count / 2 { lo = .Some(v) }
+            if seen >= count / 2 + 1 { mid[k] = ((lo ?? v) + v).to_f64() / 510.0; break }
+        }
+    }
+    let grid = Vec.filled<f64>(20, 0.0)
+    let gray = Vec.filled<f64>(w * h, 0.0)
+    for f in frames {
+        for i in 0..w * h { gray[i] = (f[3 * i].to_f64() + f[3 * i + 1].to_f64() + f[3 * i + 2].to_f64()) / 765.0 }
+        for y in 0..h { for x in 0..w {
+            let i = y * w + x
+            let gx = if x == 0 { gray[i + 1] - gray[i] } else if x == w - 1 { gray[i] - gray[i - 1] } else { (gray[i + 1] - gray[i - 1]) / 2.0 }
+            let gy = if y == 0 { gray[i + w] - gray[i] } else if y == h - 1 { gray[i] - gray[i - w] } else { (gray[i + w] - gray[i - w]) / 2.0 }
+            grid[y / 24 * 4 + x / 24] += std.f64.sqrt(gx * gx + gy * gy)
+        } }
+    }
+    let sum = 0.0
+    for v in grid { sum += v * v }
+    let size = std.f64.sqrt(sum) + 1e-9
+    let layout = [rounded(v / size, 4) for v in grid]
+    let hues: [u64; 12] = [0; 12]
+    let lit: u64 = 0
+    let step = std.num.max(1, count / 6000)
+    let i: u64 = 0
+    while i < count {
+        let f = frames[i / (w * h)].view_of()
+        let p = i % (w * h) * 3
+        let c = hsv(f[p].to_f64() / 255.0, f[p + 1].to_f64() / 255.0, f[p + 2].to_f64() / 255.0)
+        if c.1 > 0.4 && c.2 > 0.35 { hues[c.0] += 1; lit += 1 }
+        i += step
+    }
+    .Some(Look { ground: Ground.of(mid[0], mid[1], mid[2]), layout, accents: [k for k in 0..12 if lit > 0 && hues[k].to_f64() / lit.to_f64() >= 0.1] })
+}

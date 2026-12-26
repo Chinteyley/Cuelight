@@ -1,0 +1,48 @@
+namespace studio.cli
+
+/// What the rules that only read the cue sheet say, for 8 seconds at 120 BPM.
+priv fn findings(fields: str) -> Vec<str> fails { Stop, cues.Error } {
+    let text = "{\"title\": \"T\", \"bpm\": 120, \"durationSec\": 8, $fields}"
+    let s = Script { raw: json(text, "test")?, sheet: cues.compile(text)? }
+    let r = Report { lines: [], failures: 0 }
+    reading_rules(mut r, s.sheet)
+    treatment_rules(mut r, s)
+    time_rules(mut r, s)
+    music_rules(mut r, s)
+    voice_rules(mut r, s.sheet, "/film")?
+    r.lines
+}
+
+priv fn says(lines: [str], start: str) -> bool {
+    for l in lines { if l.starts_with(start) { return true } }
+    false
+}
+
+test "copy that is gone before it can be read is a warning" {
+    let lines = findings("\"events\": [{ \"id\": \"a\", \"at\": \"0s\", \"visual\": { \"text\": \"one two three four five six\", \"holdBeats\": 2 } }]")?
+    assert says(lines, "LINT WARN reading \"a\": \"one two three four five six\" holds 1.00s, needs 1.98s")
+}
+
+test "schema 3 fails on what older films are only warned about" {
+    let act = "\"acts\": [{ \"id\": \"hook\", \"from\": \"1:1\", \"to\": \"5:1\", \"energy\": 0.5 }], \"treatment\": {}"
+    let strict = findings("\"schema\": 3, $act")?
+    assert says(strict, "LINT FAIL treatment.shine is empty") && says(strict, "LINT FAIL act \"hook\" has no timeMode")
+    let older = findings("\"schema\": 2, $act")?
+    assert !says(older, "LINT FAIL treatment.shine") && says(older, "LINT WARN undeclared: treatment.shine, treatment.texture, acts[].timeMode")
+}
+
+test "the treatment has to agree with the sheet" {
+    let lines = findings("\"treatment\": { \"voice\": \"none\", \"musicSource\": \"generated: strings\", \"payoff\": \"gone\", \"structure\": \"spiral\" }, \"events\": [{ \"id\": \"v\", \"at\": \"1s\", \"audio\": { \"voice\": \"Hi there\" } }]")?
+    assert says(lines, "LINT FAIL treatment.voice says none")
+    assert says(lines, "LINT FAIL treatment.musicSource names a track")
+    assert says(lines, "LINT FAIL treatment.musicBrief is empty")
+    assert says(lines, "LINT FAIL treatment.payoff \"gone\" is not an event id")
+    assert says(lines, "LINT FAIL treatment.structure must start with one of arc, ")
+    assert says(lines, "LINT WARN voice \"v\": no take")
+}
+
+test "a scene that compares t to a number is a failure, except to zero" {
+    let r = Report { lines: [], failures: 0 }
+    timestamp_rules(mut r, "scene.js", "if (t >= 2.5) go()\nif (t > 0) go()\n// t < 3\nat < 4")?
+    assert r.lines == ["LINT FAIL scene.js:1: hardcoded timestamp comparison -> if (t >= 2.5) go()"]
+}

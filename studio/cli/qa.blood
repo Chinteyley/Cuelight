@@ -1,0 +1,40 @@
+/// `cue qa` and `cue siblings`: the checks on a finished film, and what it shares with others.
+namespace studio.cli
+
+/// Decodes the finished video once and runs every check on it. A pass is remembered for `ship`.
+/// `motion`, `figure` and `cue` are checks on one file.
+pub fn qa(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Stop, std.sys.IoError } {
+    if !args.is_empty() && one_of(["motion", "figure", "cue"], args[0]) { return judge(args)? }
+    let usage = "cue qa <film> [--video out.mp4] [--long] [--silent]"
+    let w = Words { list: args }
+    let video = w.value("--video", usage)? ?? "out.mp4"
+    let long = w.has("--long")
+    let silent = w.has("--silent")
+    let dir = w.film()?
+    w.done(usage)?
+    if !video.starts_with("/") { video = std.path.normalize("$dir/$video") }
+    if !std.sys.Fs.exists(video)? { fail Stop { why: "there is no $video: run `cue render` first" } }
+    let words: Vec<str> = [dir.clone(), "--mp4", video, "--films", "${home()?}/films"]
+    // A browser film has its size in its page, where the checks look for it
+    let _ = compile_script(dir)?
+    let sheet = json(read_text("$dir/cues.json")?, "$dir/cues.json")?
+    for side in ["width", "height"] { if number_at(sheet, side) is .Some(n) { words.push("--$side"); words.push(plain(n)) } }
+    if long { words.push("--long") }
+    if silent { words.push("--silent") }
+    judge(words)?
+}
+
+pub fn siblings(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Stop, std.sys.IoError } {
+    let usage = "cue siblings <film> [--films <folder>]"
+    let w = Words { list: args }
+    let films = if w.value("--films", usage)? is .Some(path) { absolute(path)? } else { "${home()?}/films" }
+    let dir = w.film()?
+    w.done(usage)?
+    judge(["siblings", dir, "--films", films])?
+}
+
+/// Runs the checks, which print their own report.
+fn judge(words: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Stop } {
+    let code = studio.qa.report.run_qa(words)
+    if code != 0 { fail Stop { why: "", code } }
+}

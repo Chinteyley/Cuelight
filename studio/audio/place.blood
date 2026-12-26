@@ -1,0 +1,151 @@
+/// Sound files on the timeline: voice takes, recorded foley and a finished track.
+namespace studio.audio
+
+/// A file's bytes, read by the caller. `path` is the name [[Film.files]] gave.
+pub struct File { pub path: str, pub bytes: Vec<u8> }
+
+priv struct Sound { path: str, buf: audio.Buffer }
+
+/// Decodes a WAV to 48 kHz stereo.
+priv fn decode(f: File) -> Sound fails { Error } {
+    let buf = try { audio.decode_wav(f.bytes)? } catch {
+        _ => fail Error { at: f.path.clone(), message: "not a WAV this engine reads (8, 16, 24 or 32-bit, mono or stereo). Convert it first: ffmpeg -i in -ar 48000 out.wav" }
+    }
+    // Mono spreads to both sides at equal power, as ffmpeg's `-ac 2` does
+    if f.bytes.len() > 23 && f.bytes[22] == 1 {
+        for x in mut buf.samples { x = x * 0.70710677 }
+    }
+    if buf.sample_rate == RATE { return Sound { path: f.path.clone(), buf: move buf } }
+    let frames = buf.frames()
+    let out: Vec<f32> = Vec.filled(audio.resampled_frames(frames, buf.sample_rate, RATE) * 2, 0.0)
+    audio.mix_resampled(mut out, RATE, buf, 0, 0, frames, 0.0, 0.0, 0.0)
+    Sound { path: f.path.clone(), buf: audio.Buffer { sample_rate: RATE, samples: move out } }
+}
+
+priv fn find_sound(sounds: [Sound], path: str) -> u64 fails { Error } {
+    for i in 0..sounds.len { if sounds[i].path == path { return i } }
+    fail Error { at: path.clone(), message: "the film places this file but it wasn't handed to the engine" }
+}
+
+/// The start of the first 5 ms window that reaches `ratio` of the file's peak.
+priv fn attack_at(xs: [f32], ratio: f32) -> u64 {
+    let peak: f32 = 0.0
+    for x in xs { peak = std.num.max(peak, x.abs()) }
+    for i in 0..xs.len { if xs[i].abs() >= peak * ratio { return (i / 2) / 240 * 240 } }
+    0
+}
+
+/// Repeats `xs` to `want` frames with a 50 ms crossfade at each seam.
+priv fn looped(xs: [f32], want: u64) -> Vec<f32> {
+    let frames = xs.len / 2
+    let fade = std.num.min(2400u64, frames / 4)
+    let step = frames - fade
+    let out: Vec<f32> = Vec.filled(want * 2, 0.0)
+    let start: u64 = 0
+    while start < want {
+        let last = start + step >= want
+        for k in 0..std.num.min(frames, want - start) {
+            let w = if start > 0 && k < fade { k.to_f64() / fade.to_f64() } else { 1.0 }
+            if !last && k >= step { w = lo(w, (frames - k).to_f64() / fade.to_f64()) }
+            out[(start + k) * 2] += (xs[k * 2].to_f64() * w).to_f32()
+            out[(start + k) * 2 + 1] += (xs[k * 2 + 1].to_f64() * w).to_f32()
+        }
+        start += step
+    }
+    out
+}
+
+/// Mixes one cue's file into `bus` (stereo) so the sample that matters lands on the cue.
+priv fn place(mut bus: Vec<f32>, e: Event, sounds: [Sound]) fails { Error } {
+    let file = if e.is_voice { e.voice_file.clone() } else { e.file.clone() }
+    let .Some(path) = file else {
+        fail Error { at: "events.${e.id}.audio.voice", message: "no generated take for this line. Run `cue voice <film>`" }
+    }
+    let xs: [f32] = sounds[find_sound(sounds, path)?].buf.samples
+    let hit: Option<f64> = if e.is_voice { .Some(e.voice_lead_sec) } else { e.hit_sec }
+    let lead: u64 = match (hit, e.align) {
+        (.Some(sec), _) => nearest(sec * SR).to_u64()
+        (.None, "peak") => attack_at(xs, 0.7)
+        (.None, "start") => 0
+        (.None, _) => attack_at(xs, 0.1)
+    }
+    // How long to keep after the hit, so an aligned hit is never trimmed away
+    let keep: Option<f64> = if e.is_voice { .None } else if e.sound_sec.is_some() { e.sound_sec } else if e.loops && e.dur_sec > 0.0 { .Some(e.dur_sec) } else { .None }
+    let want = lead + (if keep is .Some(sec) { nearest(sec * SR).to_u64() } else { 0u64 })
+    let bed: Vec<f32> = []
+    if e.loops && keep.is_some() && xs.len > 0 {
+        bed = looped(xs, want)
+        xs = bed
+    }
+    let len = if keep.is_some() { std.num.min(xs.len / 2, want) } else { xs.len / 2 }
+    let fade: u64 = if keep.is_some() { 1440 } else { 0 }
+    let gain = e.gain ?? (if e.is_voice { 1.0 } else { 0.8 })
+    let (l, r) = balance(e.pan)
+    let start = e.sample - lead.to_i64()
+    let total = (bus.len() / 2).to_i64()
+    let first = std.num.max(0i64, -start).to_u64()
+    let end = std.num.clamp(total - start, 0i64, len.to_i64()).to_u64()
+    for k in first..end {
+        let g = gain
+        if fade > 0 && k + fade > len { g *= (len - k).to_f64() / fade.to_f64() }
+        if !e.gain_keys.is_empty() { g *= key_gain(e.gain_keys, (k.to_f64() - lead.to_f64()) / SR) }
+        let at = (start + k.to_i64()).to_u64() * 2
+        bus[at] += (xs[k * 2].to_f64() * g * l).to_f32()
+        bus[at + 1] += (xs[k * 2 + 1].to_f64() * g * r).to_f32()
+    }
+}
+
+/// The bed's level at `t` seconds from the cue, interpolated in dB between its keys.
+priv fn key_gain(keys: [(f64, f64)], t: f64) -> f64 {
+    if t <= keys[0].0 { return db(keys[0].1) }
+    for q in 1..keys.len {
+        if t <= keys[q].0 {
+            let u = (t - keys[q - 1].0) / hi(0.000001, keys[q].0 - keys[q - 1].0)
+            return db(keys[q - 1].1 + (keys[q].1 - keys[q - 1].1) * u)
+        }
+    }
+    db(keys[keys.len - 1].1)
+}
+
+/// The finished track cut to the film, with what telemetry hears in it.
+priv struct TrackBus { samples: Vec<f32>, kick: Vec<f32>, motif: Vec<f32> }
+
+/// Cuts `xs` in place: its own buffer becomes the bus.
+priv fn cut_track(move xs: Vec<f32>, t: Track, n: u64) -> TrackBus {
+    let from = nearest(t.start_sec * SR).to_u64()
+    let have = xs.len() / 2
+    let len = if have > from { std.num.min(n, have - from) } else { 0u64 }
+    let fade = nearest(t.fade_out_sec * SR).to_u64()
+    let kick: Vec<f32> = Vec.filled(n, 0.0)
+    let motif: Vec<f32> = Vec.filled(n, 0.0)
+    let lo1 = 0.0
+    let lo2 = 0.0
+    let mid1 = 0.0
+    let mid2 = 0.0
+    let fast = 0.0
+    let slow = 0.0
+    let fast_k = std.f64.exp(-1.0 / (0.012 * SR))
+    let slow_k = std.f64.exp(-1.0 / (0.15 * SR))
+    for i in 0..len {
+        let g = t.gain * (if i + fade > n { (n - i).to_f64() / fade.to_f64() } else { 1.0 })
+        let l = xs[(from + i) * 2].to_f64() * g
+        let r = xs[(from + i) * 2 + 1].to_f64() * g
+        xs[i * 2] = l.to_f32()
+        xs[i * 2 + 1] = r.to_f32()
+        // Low-band onsets read as the kick: a rise over the recent level, so a held sub doesn't pin
+        // it. 300 Hz to 3 kHz reads as the motif.
+        let m = 0.5 * (l + r)
+        lo1 += 0.016 * (m - lo1)
+        lo2 += 0.016 * (lo1 - lo2)
+        fast = follow(fast, std.f64.abs(lo2), fast_k)
+        slow = if fast > slow { slow + (fast - slow) * 0.002 } else { slow * slow_k }
+        kick[i] = (hi(0.0, fast - slow * 1.15) * 4.0).to_f32()
+        mid1 += 0.039 * (m - mid1)
+        mid2 += 0.33 * (m - mid1 - mid2)
+        motif[i] = (mid2 * 1.5).to_f32()
+    }
+    for i in (len * 2)..std.num.min(xs.len(), n * 2) { xs[i] = 0.0 }
+    while xs.len() < n * 2 { xs.push(0.0) }
+    xs.truncate(n * 2)
+    TrackBus { samples: move xs, kick: move kick, motif: move motif }
+}

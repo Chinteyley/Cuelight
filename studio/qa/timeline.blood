@@ -1,0 +1,43 @@
+/// The sound placements a film binary prints for `timeline --json`.
+namespace studio.qa
+
+pub struct Timeline { pub fps: f64, pub tracks: Vec<Timeline.Track> }
+
+pub struct Timeline.Track {
+    pub file: str
+    pub at: Placement
+    pub voice: bool
+    /// Decibels it drops under speech.
+    pub duck: f64
+}
+
+pub fn Timeline.parse(source: str) -> Timeline fails { std.json.Bad } {
+    let v = std.json.Value.parse(source)?
+    let tracks: Vec<Timeline.Track> = []
+    let empty: std.json.Value = .Null
+    if part(v, "audio") is .Some(xs) {
+        for i in 0..xs.len() {
+            let .Some(x) = xs.at_view(i) else { continue }
+            let mix: view std.json.Value = part(x, "mix") ?? empty
+            let duck: view std.json.Value = part(mix, "duck") ?? empty
+            let curve = text(mix, "fade_curve")
+            tracks.push(Timeline.Track {
+                file: text(x, "file"), voice: flag(mix, "voice", false), duck: number(duck, "depth_db", 0.0),
+                at: Placement {
+                    from: number(x, "start_seconds", 0.0), to: number(x, "end_seconds", 0.0), offset: number(mix, "offset", 0.0), gain_db: number(mix, "gain_db", 0.0),
+                    fade_in: number(mix, "fade_in", 0.0), fade_out: number(mix, "fade_out", 0.0), curve: if curve == "" { "equal_power" } else { curve },
+                },
+            })
+        }
+    }
+    Timeline { fps: number(v, "fps", 60.0), tracks }
+}
+
+/// Where the film plays `file`.
+pub fn Timeline.placements(t: Timeline, file: str) -> Vec<Placement> { [x.at.clone() for x in t.tracks if x.file == file] }
+
+/// How far `file` ducks under speech, 0 when it doesn't.
+pub fn Timeline.duck(t: Timeline, file: str) -> f64 {
+    for x in t.tracks { if x.file == file && x.duck != 0.0 { return x.duck } }
+    0.0
+}

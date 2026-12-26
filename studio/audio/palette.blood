@@ -1,0 +1,100 @@
+/// Sound palettes (`score.style`): the kit, the default instruments, the groove's swing, the room
+/// and the tape, so two films with the same notes still sound like two products.
+namespace studio.audio
+
+@derive(Copy, Eq)
+pub struct Kick { pub hi: f64, pub lo: f64, pub sweep: f64, pub decay: f64, pub click: f64, pub sat: f64 }
+
+@derive(Copy, Eq)
+pub enum Backbeat { Snare, Clap, Rim, Brush, Gated, Tom }
+
+@derive(Copy, Eq)
+pub struct Hat { pub shaker: bool = false, pub decay_mul: f64 = 1.0, pub gain_mul: f64 = 1.0 }
+
+pub struct Palette {
+    pub kick: Kick
+    pub backbeat: Backbeat
+    pub hat: Hat
+    /// How late the off-beat lands, as a share of half a beat (`0..0.5`).
+    pub swing: f64
+    /// Instruments for the notes that name none.
+    pub pad: str
+    pub lead: str
+    pub bass: str
+    pub reverb_mix: f64
+    pub rt60: f64
+    /// `0` is clean; more adds wow and flutter, a softer top, hiss and crackle.
+    pub tape: f64
+    /// Master bus saturation.
+    pub drive: f64
+}
+
+pub const STYLES: [str; 8] = ["tech-kinetic", "lofi-warm", "glass-minimal", "cinematic", "pop-bright", "organic", "synthwave", "soul-paper"]
+
+/// The palette `score.style` names. `soul` and an empty style are the original studio sound.
+pub fn Palette.named(style: str) -> Palette fails { Error } {
+    match style {
+        "" | "soul" | "tech-kinetic" => Palette {
+            kick: Kick { hi: 168.0, lo: 43.0, sweep: 0.022, decay: 0.095, click: 0.38, sat: 1.9 }
+            backbeat: .Snare, hat: Hat {}, swing: 0.0
+            pad: "pad", lead: "bell", bass: "saw", reverb_mix: 0.22, rt60: 0.78, tape: 0.0, drive: 1.05
+        }
+        "lofi-warm" => Palette {
+            kick: Kick { hi: 120.0, lo: 50.0, sweep: 0.03, decay: 0.12, click: 0.12, sat: 1.4 }
+            backbeat: .Brush, hat: Hat { decay_mul: 1.4, gain_mul: 0.75 }, swing: 0.36
+            pad: "ep", lead: "felt-piano", bass: "sub", reverb_mix: 0.18, rt60: 0.9, tape: 0.8, drive: 1.1
+        }
+        "glass-minimal" => Palette {
+            kick: Kick { hi: 110.0, lo: 48.0, sweep: 0.02, decay: 0.07, click: 0.05, sat: 1.0 }
+            backbeat: .Rim, hat: Hat { decay_mul: 0.6, gain_mul: 0.5 }, swing: 0.0
+            pad: "pad", lead: "glass", bass: "sub", reverb_mix: 0.32, rt60: 1.6, tape: 0.0, drive: 1.0
+        }
+        "cinematic" => Palette {
+            kick: Kick { hi: 95.0, lo: 38.0, sweep: 0.05, decay: 0.32, click: 0.1, sat: 2.2 }
+            backbeat: .Tom, hat: Hat { shaker: true, decay_mul: 1.2, gain_mul: 0.45 }, swing: 0.0
+            pad: "strings", lead: "felt-piano", bass: "sub", reverb_mix: 0.3, rt60: 2.2, tape: 0.0, drive: 1.15
+        }
+        "pop-bright" => Palette {
+            kick: Kick { hi: 190.0, lo: 52.0, sweep: 0.018, decay: 0.11, click: 0.45, sat: 2.0 }
+            backbeat: .Clap, hat: Hat { gain_mul: 1.1 }, swing: 0.12
+            pad: "supersaw", lead: "pluck", bass: "808", reverb_mix: 0.16, rt60: 0.8, tape: 0.0, drive: 1.12
+        }
+        "organic" => Palette {
+            kick: Kick { hi: 100.0, lo: 55.0, sweep: 0.03, decay: 0.08, click: 0.08, sat: 1.2 }
+            backbeat: .Rim, hat: Hat { shaker: true, gain_mul: 0.9 }, swing: 0.24
+            pad: "ep", lead: "marimba", bass: "pluck", reverb_mix: 0.2, rt60: 1.0, tape: 0.0, drive: 1.0
+        }
+        "synthwave" => Palette {
+            kick: Kick { hi: 160.0, lo: 45.0, sweep: 0.025, decay: 0.14, click: 0.3, sat: 1.8 }
+            backbeat: .Gated, hat: Hat { gain_mul: 0.9 }, swing: 0.0
+            pad: "analog-pad", lead: "supersaw", bass: "saw", reverb_mix: 0.3, rt60: 1.8, tape: 0.0, drive: 1.1
+        }
+        "soul-paper" => Palette {
+            kick: Kick { hi: 85.0, lo: 44.0, sweep: 0.04, decay: 0.16, click: 0.04, sat: 1.1 }
+            backbeat: .Brush, hat: Hat { shaker: true, gain_mul: 0.5 }, swing: 0.16
+            pad: "strings", lead: "felt-piano", bass: "sub", reverb_mix: 0.28, rt60: 1.8, tape: 0.35, drive: 1.0
+        }
+        _ => fail Error { at: "score.style", message: "unknown style \"$style\". Use one of: ${names(STYLES)}" }
+    }
+}
+
+priv fn names(xs: [str]) -> str {
+    let out = ""
+    for x in xs {
+        if !out.is_empty() { out.push(", ") }
+        out.push(x)
+    }
+    out
+}
+
+/// The frequency a tonal built-in cue sounds at, so `audio.tune` lands it exactly on the chord.
+pub fn tonal_hz(sfx: str) -> Option<f64> {
+    match sfx {
+        "confirm.chime" => .Some(523.25)
+        "ember.ping" => .Some(1318.5)
+        "ui.pop" => .Some(380.0)
+        "impact.boom" => .Some(48.0)
+        "sub.drop" => .Some(36.0)
+        _ => .None
+    }
+}

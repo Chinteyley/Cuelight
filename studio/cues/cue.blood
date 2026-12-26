@@ -1,0 +1,402 @@
+/// What a scene asks the cue sheet. A scene never hardcodes a time: it resolves ids to handles
+/// once, then asks pure questions of `(cue, time)`.
+///
+/// ```blood
+/// let logo = cue.event("logo.hit")?        // unknown id: an `Error` naming the closest ids
+/// let glow = cue.env(at, logo, decay: 0.4) // nothing to handle from here on
+/// ```
+///
+/// Why handles: a Blood trap prints only its kind and location, never a message, so a lookup
+/// that trapped on a typo could not say which id was wrong. Failing in the few lines that name
+/// ids keeps the message and leaves every per-frame question total. Handles are `Copy`, so a
+/// scene can keep them in its own struct or resolve them again each frame (a map lookup).
+namespace cues
+
+/// A moment of film: a whole frame plus how far into it, in `[0, 1)`. Motion blur samples one
+/// frame at several `sub`s. Seconds are derived with [[Time.sec]], never stored.
+@derive(Copy, Eq, Show)
+pub struct Time {
+    pub frame: i64
+    pub sub: f64
+}
+
+/// The start of `frame`.
+pub fn Time.at(frame: i64) -> Time { Time { frame, sub: 0.0 } }
+
+/// `offset` frames after the start of `frame`; the offset may be negative or longer than a frame.
+pub fn Time.new(frame: i64, offset: f64) -> Time {
+    let whole = std.f64.floor(offset)
+    let sub = offset - whole
+    // A tiny negative offset rounds to a whole frame
+    if sub >= 1.0 { Time { frame: frame + whole.to_i64() + 1, sub: 0.0 } } else { Time { frame: frame + whole.to_i64(), sub } }
+}
+
+/// The same moment shifted by `frames`.
+pub fn Time.plus(t: Time, frames: f64) -> Time { Time.new(t.frame, t.sub + frames) }
+
+/// Frames from the start of `frame` to `t`; negative before it.
+pub fn Time.frames_since(t: Time, frame: i64) -> f64 { (t.frame - frame).to_f64() + t.sub }
+
+pub fn Time.sec(t: Time, fps: u64) -> f64 { (t.frame.to_f64() + t.sub) / fps.to_f64() }
+
+/// A resolved event id. Only [[Cue.event]] makes one.
+@derive(Copy, Eq)
+pub struct Event {
+    priv index: u64
+    pub frame: i64
+    pub dur_frames: i64
+    pub end_frame: i64
+}
+
+/// A resolved act id. Only [[Cue.act]] makes one.
+@derive(Copy, Eq)
+pub struct Act {
+    pub index: u64
+    pub from_frame: i64
+    pub to_frame: i64
+    pub energy: f64
+}
+
+/// The rise and fall of [[Cue.env]], in seconds.
+@derive(Copy)
+pub struct Env {
+    pub attack: f64 = 0.015
+    pub decay: f64 = 0.25
+}
+
+@derive(Copy, Eq, Show)
+pub enum Part { Melody, Bassline }
+
+@derive(Copy, Eq)
+pub struct Note {
+    pub frame: i64
+    pub dur_frames: i64
+    pub midi: f64
+}
+
+pub struct Chord {
+    pub from_frame: i64
+    pub to_frame: i64
+    pub midi: Vec<f64>
+}
+
+pub struct Section {
+    pub from_frame: i64
+    /// `.None` on the last section of a fitted track, which has no end.
+    pub to_frame: Option<i64>
+    /// The groove, or `""` when the section is a turn of a fitted track.
+    pub drums: str
+    pub gain: f64
+    /// How much louder a fitted track gets at this turn, in dB.
+    pub db: f64
+    priv from_sec: f64
+}
+
+/// One of a fitted track's strongest onsets. Tracks aren't on the frame grid, so it has seconds.
+@derive(Copy, Eq)
+pub struct Accent {
+    pub sec: f64
+    pub strength: f64
+}
+
+/// Something sounding now: its place in its list, and seconds since it started.
+@derive(Copy)
+pub struct Playing<T> {
+    pub item: view T
+    pub index: u64
+    pub since: f64
+}
+
+/// A scene's view of a [[Sheet]]. It owns its data, so one `Cue` can serve every render thread.
+pub struct Cue {
+    pub fps: u64
+    pub bpm: f64
+    pub beat_sec: f64
+    pub total_frames: i64
+    priv offset_sec: f64
+    priv events: Map<str, Event>
+    priv acts: Map<str, Act>
+    priv act_list: Vec<Act>
+    priv words: Vec<Vec<Word>>
+    priv melody: Vec<Note>
+    priv bassline: Vec<Note>
+    priv chords: Vec<Chord>
+    priv sections: Vec<Section>
+    priv accents: Vec<Accent>
+}
+
+pub fn Cue.new(sheet: Sheet) -> Cue {
+    let events: Map<str, Event> = []
+    let words: Vec<Vec<Word>> = []
+    for i in 0..sheet.events.len() {
+        let e = sheet.events[i]
+        events.insert(e.id.clone(), Event { index: i, frame: e.frame, dur_frames: e.dur_frames, end_frame: e.end_frame })
+        words.push(spoken(e))
+    }
+    let acts: Map<str, Act> = []
+    let act_list: Vec<Act> = []
+    for i in 0..sheet.acts.len() {
+        let a = sheet.acts[i]
+        let act = Act { index: i, from_frame: a.from_frame, to_frame: a.to_frame, energy: a.energy }
+        acts.insert(a.id.clone(), act)
+        act_list.push(act)
+    }
+    let score = sheet.score
+    let chords: Vec<Chord> = []
+    if !score.is_muted("chords") {
+        for c in score.chords { chords.push(Chord { from_frame: c.from_frame, to_frame: c.to_frame, midi: c.midi.clone() }) }
+    }
+    Cue {
+        fps: sheet.fps
+        bpm: sheet.bpm
+        beat_sec: sheet.beat_sec
+        total_frames: sheet.total_frames
+        offset_sec: sheet.offset_sec
+        events: move events
+        acts: move acts
+        act_list: move act_list
+        words: move words
+        melody: if score.is_muted("melody") { [] } else { notes_of(score.melody) }
+        bassline: if score.is_muted("bassline") { [] } else { notes_of(score.bassline) }
+        chords: move chords
+        sections: sections_of(sheet)
+        accents: accents_of(score.track_feel)
+    }
+}
+
+priv fn spoken(e: Sheet.Event) -> Vec<Word> {
+    if e.voice is .Some(v) {
+        if v.take is .Some(take) { return take.words.clone() }
+    }
+    []
+}
+
+priv fn notes_of(notes: Vec<Sheet.Note>) -> Vec<Note> {
+    let out: Vec<Note> = []
+    for n in notes { out.push(Note { frame: n.frame, dur_frames: n.dur_frames, midi: n.midi }) }
+    out
+}
+
+priv fn number(v: std.json.Value, key: str) -> f64 {
+    if v.get_view(key) is .Some(n) { n.as_f64() ?? 0.0 } else { 0.0 }
+}
+
+/// The score's drum sections, or the track's own turns when a fitted track has them.
+priv fn sections_of(sheet: Sheet) -> Vec<Section> {
+    let out: Vec<Section> = []
+    let fps = sheet.fps.to_f64()
+    if sheet.score.track_feel.get_view("turns") is .Some(turns) {
+        for i in 0..turns.len() + 1 {
+            let from = if i == 0 { 0.0 } else { number(turns.at_view(i - 1) ?? turns, "t") }
+            let db = if i == 0 { 0.0 } else { number(turns.at_view(i - 1) ?? turns, "db") }
+            let to: Option<i64> = if turns.at_view(i) is .Some(next) { .Some(std.f64.round(number(next, "t") * fps).to_i64()) } else { .None }
+            out.push(Section { from_frame: std.f64.round(from * fps).to_i64(), to_frame: to, drums: "", gain: 1.0, db, from_sec: from })
+        }
+        return out
+    }
+    if sheet.score.is_muted("sections") { return out }
+    for s in sheet.score.sections {
+        out.push(Section { from_frame: s.from_frame, to_frame: .Some(s.to_frame), drums: s.drums.clone(), gain: s.gain, db: 0.0, from_sec: s.from_frame.to_f64() / fps })
+    }
+    out
+}
+
+priv fn accents_of(feel: std.json.Value) -> Vec<Accent> {
+    let out: Vec<Accent> = []
+    if feel.get_view("accents") is .Some(list) {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(a) { out.push(Accent { sec: number(a, "t"), strength: number(a, "strength") }) }
+        }
+    }
+    out
+}
+
+/// The event with this id.
+pub fn Cue.event(c: Cue, id: str) -> Event fails { Error } {
+    if c.events.lookup(id) is .Some(e) { return e }
+    fail Error { at: "Cue.event(\"$id\")", message: unknown("event", id, c.events.keys_view()) }
+}
+
+/// The act with this id.
+pub fn Cue.act(c: Cue, id: str) -> Act fails { Error } {
+    if c.acts.lookup(id) is .Some(a) { return a }
+    fail Error { at: "Cue.act(\"$id\")", message: unknown("act", id, c.acts.keys_view()) }
+}
+
+/// Every act, in order.
+pub fn Cue.acts(c: Cue) -> [Act] { c.act_list }
+
+pub fn Cue.duration(c: Cue) -> f64 { c.total_frames.to_f64() / c.fps.to_f64() }
+
+priv fn Cue.secs(c: Cue, frames: f64) -> f64 { frames / c.fps.to_f64() }
+
+/// When the event starts, in seconds.
+pub fn Cue.t(c: Cue, e: Event) -> f64 { c.secs(e.frame.to_f64()) }
+pub fn Cue.frame(_: Cue, e: Event) -> i64 { e.frame }
+pub fn Cue.dur(c: Cue, e: Event) -> f64 { c.secs(e.dur_frames.to_f64()) }
+pub fn Cue.end_t(c: Cue, e: Event) -> f64 { c.secs(e.end_frame.to_f64()) }
+
+/// Seconds since the event started; negative before it.
+pub fn Cue.since(c: Cue, at: Time, e: Event) -> f64 { c.secs(at.frames_since(e.frame)) }
+
+/// Whether the event has started.
+pub fn Cue.reached(_: Cue, at: Time, e: Event) -> bool { at.frame >= e.frame }
+
+/// Whether `at` is within the event, its end frame included.
+pub fn Cue.active(_: Cue, at: Time, e: Event) -> bool { at.frame >= e.frame && at.frames_since(e.end_frame) <= 0.0 }
+
+/// 0 at the event's start to 1 at its end. An event with no length takes `fallback` seconds.
+pub fn Cue.progress(c: Cue, at: Time, e: Event, fallback: f64 = 0.5) -> f64 {
+    let dur = if e.dur_frames > 0 { c.dur(e) } else { std.f64.max(1e-6, fallback) }
+    unit(c.since(at, e) / dur)
+}
+
+/// A hit's envelope: 0 before the event, up over `attack`, then an exponential `decay`.
+/// `cue.env(at, hit)` or `cue.env(at, hit, decay: 0.6)`.
+pub fn Cue.env(c: Cue, at: Time, e: Event, shape: Env = Env {}) -> f64 {
+    let since = c.since(at, e)
+    if since < 0.0 { return 0.0 }
+    let rise = if shape.attack <= 0.0 { 1.0 } else { unit(since / shape.attack) }
+    rise * std.f64.exp(-std.f64.max(0.0, since - shape.attack) / std.f64.max(1e-4, shape.decay))
+}
+
+/// Whether `at` is in the act, widened by `before` and `after` seconds.
+pub fn Cue.in_act(c: Cue, at: Time, a: Act, before: f64 = 0.0, after: f64 = 0.0) -> bool {
+    let fps = c.fps.to_f64()
+    // Half a microsecond of slack: a pad in seconds rarely lands exactly on a frame
+    at.frames_since(a.from_frame) >= -(before + 5e-7) * fps && at.frames_since(a.to_frame) < after * fps
+}
+
+pub fn Cue.act_progress(_: Cue, at: Time, a: Act) -> f64 {
+    let frames = (a.to_frame - a.from_frame).to_f64()
+    if frames <= 0.0 { return if at.frame >= a.from_frame { 1.0 } else { 0.0 } }
+    unit(at.frames_since(a.from_frame) / frames)
+}
+
+/// A voice line's words on the film clock; empty when the event has no current take.
+pub fn Cue.words(c: Cue, e: Event) -> [Word] { c.words[e.index] }
+
+/// The word being spoken: `.None` before the line, the last word after it.
+pub fn Cue.word_at(c: Cue, at: Time, e: Event) -> Option<u64> {
+    let now = at.sec(c.fps) + 1e-6
+    let hit: Option<u64> = .None
+    let words = c.words(e)
+    for i in 0..words.len() { if now >= words[i].sec { hit = .Some(i) } }
+    hit
+}
+
+/// 0 on a beat, rising to 1 at the next.
+pub fn Cue.beat_phase(c: Cue, at: Time) -> f64 {
+    // The nudge makes a frame that sits on a beat read 0, not 0.9999
+    let beat = (at.sec(c.fps) - c.offset_sec) * c.bpm / 60.0 + 1e-7
+    beat - std.f64.floor(beat)
+}
+
+/// 1 on each beat, decaying over `decay` seconds.
+pub fn Cue.beat_pulse(c: Cue, at: Time, decay: f64 = 0.16) -> f64 {
+    std.f64.exp(-(c.beat_phase(at) * 60.0 / c.bpm) / std.f64.max(1e-4, decay))
+}
+
+/// Every note of a part: lay objects out by pitch, light them as they sound. A part muted under
+/// a fitted track is empty.
+pub fn Cue.notes(c: Cue, part: Part = .Melody) -> [Note] {
+    match part { .Melody => c.melody, .Bassline => c.bassline }
+}
+
+/// The note sounding now; the latest one when notes overlap.
+pub fn Cue.note_at(c: Cue, at: Time, part: Part = .Melody) -> Option<Playing<Note>> from { c } {
+    let notes = c.notes(part)
+    let i = notes.len()
+    while i > 0 {
+        i -= 1
+        let n: view Note = notes[i]
+        if n.frame <= at.frame && at.frame < n.frame + n.dur_frames {
+            return .Some(Playing { item: n, index: i, since: c.secs(at.frames_since(n.frame)) })
+        }
+    }
+    .None
+}
+
+/// The chord sounding now. A chord change is a scene cue.
+pub fn Cue.chord_at(c: Cue, at: Time) -> Option<Playing<Chord>> from { c } {
+    for i in 0..c.chords.len() {
+        let chord: view Chord = c.chords[i]
+        if chord.from_frame <= at.frame && at.frame < chord.to_frame {
+            return .Some(Playing { item: chord, index: i, since: c.secs(at.frames_since(chord.from_frame)) })
+        }
+    }
+    .None
+}
+
+/// The drum section now, or the fitted track's own section when it has turns.
+pub fn Cue.section(c: Cue, at: Time) -> Option<Playing<Section>> from { c } {
+    let now = at.sec(c.fps)
+    for i in 0..c.sections.len() {
+        let s: view Section = c.sections[i]
+        let ended = if s.to_frame is .Some(to) { at.frame >= to } else { false }
+        if s.from_frame <= at.frame && !ended { return .Some(Playing { item: s, index: i, since: now - s.from_sec }) }
+    }
+    .None
+}
+
+/// A fitted track's strongest onsets: hang cuts and hits on these.
+pub fn Cue.accents(c: Cue) -> [Accent] { c.accents }
+
+/// The latest accent so far.
+pub fn Cue.accent_at(c: Cue, at: Time) -> Option<Playing<Accent>> from { c } {
+    let now = at.sec(c.fps)
+    let i = c.accents.len()
+    while i > 0 {
+        i -= 1
+        let a: view Accent = c.accents[i]
+        if now >= a.sec - 1e-6 { return .Some(Playing { item: a, index: i, since: now - a.sec }) }
+    }
+    .None
+}
+
+/// The current act's energy, eased over a quarter second at each act change: drive camera speed,
+/// cut rate, density and light with the number the score is arranged to.
+pub fn Cue.energy(c: Cue, at: Time) -> f64 {
+    let now = 0.5
+    let before = 0.5
+    let since = 1.0
+    for i in 0..c.act_list.len() {
+        let a = c.act_list[i]
+        if at.frame >= a.from_frame {
+            before = if i == 0 { a.energy } else { c.act_list[i - 1].energy }
+            now = a.energy
+            since = c.secs(at.frames_since(a.from_frame))
+        }
+    }
+    let k = unit(since / 0.25)
+    before + (now - before) * (k * k * (3.0 - 2.0 * k))
+}
+
+priv fn unit(x: f64) -> f64 { std.f64.max(0.0, std.f64.min(1.0, x)) }
+
+/// Loudness of each stem on every film frame, 0 to 1: what the picture reads to move with the
+/// sound. A stem that wasn't rendered is an empty array and reads 0.
+pub struct Tel {
+    pub kick: Vec<f64> = []
+    pub snare: Vec<f64> = []
+    pub bass: Vec<f64> = []
+    pub motif: Vec<f64> = []
+    pub foley: Vec<f64> = []
+    pub voice: Vec<f64> = []
+    pub rms: Vec<f64> = []
+}
+
+pub fn Tel.kick(d: Tel, at: Time) -> f64 { sample(d.kick, at) }
+pub fn Tel.snare(d: Tel, at: Time) -> f64 { sample(d.snare, at) }
+pub fn Tel.bass(d: Tel, at: Time) -> f64 { sample(d.bass, at) }
+pub fn Tel.motif(d: Tel, at: Time) -> f64 { sample(d.motif, at) }
+pub fn Tel.foley(d: Tel, at: Time) -> f64 { sample(d.foley, at) }
+pub fn Tel.voice(d: Tel, at: Time) -> f64 { sample(d.voice, at) }
+/// The whole mix.
+pub fn Tel.rms(d: Tel, at: Time) -> f64 { sample(d.rms, at) }
+
+/// The value of the frame `at` is in; the ends hold.
+priv fn sample(stem: [f64], at: Time) -> f64 {
+    if stem.len() == 0 { return 0.0 }
+    stem[std.num.min(std.num.max(at.frame, 0).to_u64(), stem.len() - 1)]
+}

@@ -1,0 +1,73 @@
+/// Renders real films with this package and with `engine/audio/synth.ts`, and compares the stems
+/// sample by sample. The TypeScript runs fresh, on scratch copies; nothing is written in `films`.
+///
+/// Skips without `films` or `bun`. `PARITY_FILMS=all`, or a comma-separated list, picks other
+/// films. `LAUNCH_ROOT` points at the repository when the tests don't run from `studio`.
+namespace studio.audio
+
+/// The farthest any sample is from its twin, in 16-bit steps, or `.None` when the lengths differ.
+priv fn worst_step(a: [u8], b: [u8]) -> Option<i64> {
+    if a.len != b.len { return .None }
+    let worst: i64 = 0
+    let i: u64 = 44
+    while i + 1 < a.len {
+        let x = (a[i].to_u16() | (a[i + 1].to_u16() << 8)).to_i16().to_i64()
+        let y = (b[i].to_u16() | (b[i + 1].to_u16() << 8)).to_i16().to_i64()
+        worst = std.num.max(worst, (x - y).abs())
+        i += 2
+    }
+    .Some(worst)
+}
+
+@timeout(ms: 240000)
+test "classic stems match the TypeScript engine" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = std.sys.Env.var("LAUNCH_ROOT") ?? ".."
+        let films = std.path.join(root, "films")
+        if !std.sys.Fs.exists(films)? { std.r#test.skip("no films at $films") }
+        let version = std.sys.command("bun")
+        std.sys.arg(mut version, "--version")
+        let has_bun = try { let _ = std.sys.Process.run(version)?; true } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => false }
+        if !has_bun { std.r#test.skip("bun is not installed") }
+
+        // A short file-heavy film, a palette with a tom, and a synth-heavy one
+        let wanted = std.sys.Env.var("PARITY_FILMS") ?? "xmas-results,draw-r2,hum-r1"
+        let scratch = std.r#test.TempDir.with_prefix("audio-parity")?
+        defer std.r#test.TempDir.close_quiet(move scratch)
+        let compared: u64 = 0
+        let differences = ""
+        for entry in std.sys.Fs.list(films)? {
+            let from = std.path.join(films, entry.name)
+            if wanted != "all" && !wanted.split(",").contains(entry.name) { continue }
+            if !std.sys.Fs.exists("$from/cues.resolved.json")? { continue }
+            let copy = scratch.join(entry.name)?
+            let sheet = std.sys.Fs.read("$from/cues.resolved.json")?
+            let film = Film.from_json(sheet)?
+            std.sys.Fs.make_dir_all(copy)?
+            std.sys.Fs.write("$copy/cues.resolved.json", sheet)?
+            let files: Vec<File> = []
+            for path in film.files() {
+                let bytes = std.sys.Fs.read("$from/$path")?
+                std.sys.Fs.make_dir_all(std.path.parent("$copy/$path")?)?
+                std.sys.Fs.write("$copy/$path", bytes)?
+                files.push(File { path: path.clone(), bytes: move bytes })
+            }
+            let ts = std.sys.command("bun")
+            std.sys.arg(mut ts, "$root/engine/audio/synth.ts")
+            std.sys.arg(mut ts, copy)
+            let _ = std.sys.Process.run(ts)?
+
+            let take = render(film, move files)?
+            for (name, stem) in STEMS {
+                match worst_step(take.stem_wav(stem), std.sys.Fs.read("$copy/.build/stems/$name.wav")?) {
+                    // Two steps is rounding: the arithmetic order differs, the sound doesn't
+                    .Some(w) => if w > 2 { differences.push("\n${entry.name}/$name is off by up to $w steps") }
+                    .None => differences.push("\n${entry.name}/$name has another length")
+                }
+            }
+            compared += 1
+        }
+        std.r#test.assert_eq("stems that differ", differences, "")
+        if compared == 0 { std.r#test.skip("none of $wanted at $films") }
+    }
+}

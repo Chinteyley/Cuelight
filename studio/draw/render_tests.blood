@@ -1,0 +1,204 @@
+namespace draw
+
+priv fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 1e-6 }
+
+test "a tilted card maps back to where it came from" {
+    let m = Mat.shift(540.0, 900.0).mul(Mat.turn(0.4)).mul(Mat.tilt(0.3, -0.7, 1600.0)).mul(Mat.scale(2.0, 2.0))
+    let p = m.at(37.0, -81.0)
+    let back = m.inverse().at(p.0, p.1)
+    assert near(back.0, 37.0) && near(back.1, -81.0)
+}
+
+test "a picture covers its box or sits inside it" {
+    let box = rect(0.0, 0.0, 100.0, 100.0)
+    assert box.fit(200.0, 100.0, true) == rect(-50.0, 0.0, 200.0, 100.0)
+    assert box.fit(200.0, 100.0) == rect(0.0, 25.0, 100.0, 50.0)
+}
+
+/// Two lists of one square, the second moved by `dx`.
+priv fn moved(dx: f64, turn: f64 = 0.0) -> Option<f64> {
+    let a = Canvas.new(400.0, 400.0)
+    let b = Canvas.new(400.0, 400.0)
+    a.shift(200.0, 200.0)
+    b.shift(200.0 + dx, 200.0)
+    b.turn(turn)
+    a.rect(around(0.0, 0.0, 100.0, 100.0), ink(WHITE))
+    b.rect(around(0.0, 0.0, 100.0, 100.0), ink(WHITE))
+    motion_between(a, b)
+}
+
+test "motion between two frames is the farthest any corner travels" {
+    assert moved(0.0) == .Some(0.0)
+    assert near(moved(30.0) ?? 0.0, 30.0)
+    // A quarter turn carries each corner along one side of the square.
+    assert std.f64.abs((moved(0.0, std.f64.PI * 0.5) ?? 0.0) - 100.0) < 1e-3
+}
+
+priv fn wiped(w: f64, radius: f64 = 0.0) -> Canvas {
+    let c = Canvas.new(400.0, 400.0)
+    c.scale(2.0)
+    c.clip(rect(0.0, 0.0, w, 100.0), radius)
+    c.fill(ink(WHITE))
+    c
+}
+
+test "a moving clip counts as motion" {
+    assert near(motion_between(wiped(50.0), wiped(60.0)) ?? 0.0, 20.0)
+    assert near(motion_between(wiped(50.0), wiped(50.0, 8.0)) ?? 0.0, 16.0)
+    provide { std.sys.Host, Live } {
+        let _ = Host.open(100, 100, 1.0)
+        defer Host.close()
+        let (a, b) = (Canvas.new(100.0, 100.0), Canvas.new(100.0, 100.0))
+        a.clip_path(Path.svg("M0 0 L100 0 L100 100 Z"))
+        b.clip_path(Path.svg("M0 0 L0 100 L100 100 Z"))
+        a.fill(ink(WHITE))
+        b.fill(ink(WHITE))
+        assert (motion_between(a, b) ?? 0.0) > 0.0
+    }
+}
+
+test "lists of different things can't be matched" {
+    let a = Canvas.new(100.0, 100.0)
+    let b = Canvas.new(100.0, 100.0)
+    a.fill(ink(WHITE))
+    assert motion_between(a, b) is .None
+}
+
+test "a group leaves nothing behind" {
+    let c = Canvas.new(100.0, 100.0)
+    c.group() { mut c => c.shift(40.0, 0.0); c.fade(0.0) }
+    let p = c.place(1.0, 2.0)
+    assert near(p.0, 1.0) && near(p.1, 2.0)
+    c.fill(ink(WHITE))
+    assert c.insts.len() == 1
+}
+
+test "a still stretch is held, a moving one is drawn at several instants, and a broken shader stops it" {
+    provide { std.sys.Host, Live } {
+        let dir = std.r#test.TempDir.with_prefix("render")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let f = Format { w: 64, h: 64, fps: 60, frames: 6 }
+        let got = f.record(dir.join("a.mp4")?) { at, mut c =>
+            c.fill(ink(BLACK))
+            c.rect(rect(std.f64.max(0.0, at.frames_since(3)) * 12.0, 0.0, 8.0, 8.0), ink(WHITE))
+        }?
+        assert got.frames == 6
+        // Frames 1 and 2 repeat frame 0. The last three travel 6 pixels with the shutter open.
+        assert got.held == 2
+        assert got.instants == 1 + 3 * 5
+        assert std.sys.Fs.exists(dir.join("a.mp4")?)?
+
+        // Tests run side by side and there is one host, so this can't be a test of its own.
+        let said = ""
+        let png = dir.join("b.png")?
+        try {
+            f.still(0, png) { _, mut c =>
+                c.shade(Stage.program("float4 fine(Spot s) { return float4(fx::mix_ok(1, 0, s.uv.x), 1); }", "fine"), rect(0.0, 0.0, 64.0, 64.0), [])
+                c.shade(Stage.program("float4 torn(Spot s) { return wrongg; }", "torn"), rect(0.0, 0.0, 64.0, 64.0), [])
+            }?
+        } catch { Error { message } => { said = message } }
+        assert said.contains("shader torn") && said.contains("wrongg")
+    }
+}
+
+test "a path is cut and measured by its true length" {
+    let ring = Path.circle(100.0, 100.0, 50.0).route()
+    assert std.f64.abs(ring.length - std.f64.PI * 100.0) < 0.05
+    // A curve's own parameter runs unevenly; the distance doesn't.
+    let bent = Path.svg("M0 0 C 0 0 0 0 300 0 L300 100").route()
+    assert near(bent.length, 400.0)
+    let mid = bent.at(150.0)
+    assert std.f64.abs(mid.x - 150.0) < 1e-3 && near(mid.angle, 0.0)
+    assert std.f64.abs(bent.at(450.0).y - 150.0) < 1e-3
+    for (from, to, shift) in [(0.0f64, 0.25f64, 0.0f64), (0.4, 0.9, 0.35), (0.2, 0.3, -2.7)] {
+        let part = ring.cut(from, to, shift: shift)
+        assert std.f64.abs(part.route().length / ring.length - (to - from)) < 1e-3
+        // One pen stroke, even across the seam.
+        assert part.route().strands.len() == 1
+    }
+    // A part still on its way in doesn't show at the far end.
+    assert near(ring.cut(-0.1, 0.1).route().length / ring.length, 0.1)
+    let two = Path.svg("M0 0 H100 M0 50 H300").route()
+    assert near(two.cut(0.0, 0.5).bounds().w, 100.0) && near(two.cut(0.0, 0.5, each: true).bounds().w, 150.0)
+}
+
+test "a letter's outline is the letter, holes and all, and an emoji has none" {
+    provide { std.sys.Host, Live } {
+        let _ = Host.open(64, 64, 1.0)
+        defer Host.close()
+        let face = font("system", 100.0, weight: 700.0)
+        let o = text_path("O", 0.0, 0.0, face)
+        let g = Stage.layout("O", face, 0.0, .Left).glyphs[0]
+        assert o.route().strands.len() == 2
+        assert std.f64.abs(o.bounds().w - g.bw.to_f64() * 100.0) < 0.1
+        assert text_path("🚀", 0.0, 0.0, face).is_empty()
+        assert Stage.layout("🚀", face, 0.0, .Left).glyphs[0].is_picture()
+        let light = Stage.vary(g, "wght=200")
+        assert light.advance < g.advance && light.bw < g.bw
+    }
+}
+
+test "a line's direction decides which side a mark falls on, and pieces that join stay together" {
+    provide { std.sys.Host, Live } {
+        let _ = Host.open(64, 64, 1.0)
+        defer Host.close()
+        let plain = Stage.layout("API!", font("system", 50.0), 0.0, .Left)
+        let turned = Stage.layout("API!", font("system", 50.0, direction: .RightToLeft), 0.0, .Left)
+        for (b, first) in [(plain, 0u32), (turned, 3u32)] {
+            let left = 0
+            for i in 0..b.glyphs.len() { if b.glyphs[i].x < b.glyphs[left].x { left = i } }
+            assert b.glyphs[left].cluster == first
+        }
+        // Seen, lam and alef join; the meem after the alef starts afresh.
+        let word = Stage.layout("سلام", font("system", 50.0), 0.0, .Left)
+        let pieces = Set.new<u32>()
+        for g in word.glyphs { let _ = pieces.insert(g.letter) }
+        assert pieces.len() == 2
+        let khmer = Stage.layout("ខ្មែរ", font("system", 50.0), 0.0, .Left)
+        let stacks = Set.new<u32>()
+        for g in khmer.glyphs { let _ = stacks.insert(g.letter) }
+        assert stacks.len() == 2
+    }
+}
+
+test "outlines that change on every frame don't pile up, and one that is in use stays" {
+    provide { std.sys.Host, Live } {
+        let _ = Host.open(64, 64, 1.0)
+        defer Host.close()
+        let c = Canvas.new(64.0, 64.0)
+        let most: u32 = 0
+        let first: u32 = 0
+        for i in 0..3000 {
+            Host.turn()
+            c.reset()
+            c.path(Path.circle(30.0, 30.0, 20.0), ink(WHITE))
+            for k in 0..12 { c.stroke(Path.circle(i.to_f64() * 0.01, k.to_f64(), 300.0), 4.0, ink(WHITE)) }
+            let ids = [std.simd.u32x4.lane(x.refs, 2) for x in c.insts]
+            if i == 0 { first = ids[0] }
+            assert ids[0] == first
+            most = std.num.max(most, ids[12])
+        }
+        // 36,000 rings went by.
+        assert most < 12000
+    }
+}
+
+/// A shader told that things inside it moved by `d`, and a picture bent that much further.
+priv fn inside(moved: f64, pin: f64) -> Canvas {
+    let c = Canvas.new(400.0, 400.0, 2.0)
+    let numbers: Vec<f64> = [i.to_f64() for i in 0..100u64]
+    c.shade(Program { id: 1 }, rect(0.0, 0.0, 100.0, 100.0), [1.0], data: numbers, moved: moved)
+    c.mesh(Image { texture: 1, w: 100.0, h: 100.0 }, cols: 3, rows: 2) { u, v => Pin { x: 100.0 * u + pin * u, y: 100.0 * v } }
+    c
+}
+
+test "what moves inside a shader or a bent picture counts as motion" {
+    assert near(motion_between(inside(0.0, 0.0), inside(0.0, 0.0)) ?? -1.0, 0.0)
+    assert near(motion_between(inside(0.0, 0.0), inside(12.0, 0.0)) ?? 0.0, 24.0)
+    assert near(motion_between(inside(0.0, 0.0), inside(0.0, 9.0)) ?? 0.0, 18.0)
+}
+
+test "a place on a path is right even where the curve starts from rest" {
+    let road = Path.svg("M0 0 C0 0 0 0 3000 0").route()
+    for d in [0.05f64, 1.0, 40.0, 2900.0] { assert std.f64.abs(road.at(d).x - d) < 0.01 }
+}

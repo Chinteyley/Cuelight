@@ -1,0 +1,369 @@
+/// `studio.qa.report.main`: QA for one film, from the command line.
+namespace studio.qa.report
+
+priv struct Options {
+    film: str
+    mp4: str
+    cues: str
+    stems: str
+    out: str
+    json: str
+    films: str
+    cache: str
+    w: u64
+    h: u64
+    long: bool
+    silent: bool
+}
+
+priv const USAGE: str = """
+usage: qa <film-dir> [options]
+       qa siblings <film-dir> [--films DIR] [--cache DIR] [--json FILE]
+       qa audio <film-dir>        the sync checks on the mix alone, before a render
+       qa motion FILE             how fast a screen recording's camera moves
+       qa figure FRAME MASK       a hero object's size and contrast
+       qa cue --music FILE ...    whether each sound can be heard over the music
+
+Decodes <film-dir>/out.mp4 once and runs every check on it. Exits 1 when a video or
+sync check fails.
+
+  --mp4 FILE      the render (default <film-dir>/out.mp4)
+  --cues FILE     the compiled cue sheet (default <film-dir>/cues.resolved.json)
+  --stems DIR     rendered stems (default <film-dir>/.build/stems)
+  --out DIR       where the image sheets go (default <film-dir>)
+  --json FILE     where the JSON report goes (default <out>/.build/qa.json)
+  --films DIR     the studio's other films (default: the folder this one is in)
+  --cache DIR     remembers how other films look (default ~/.cache/launch-studio/qa)
+  --width N, --height N   the size it should be (default: data-width and data-height in
+                  <film-dir>/index.html, else 1080)
+  --long          a deep walkthrough: no pacing warning
+  --silent        a film with no sound on purpose
+"""
+
+priv fn parse(args: Vec<str>) -> Options fails { Problem } {
+    let o = Options { film: "", mp4: "", cues: "", stems: "", out: "", json: "", films: "", cache: "", w: 0, h: 0, long: false, silent: false }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if a == "--long" { o.long = true; continue }
+        if a == "--silent" { o.silent = true; continue }
+        if !a.starts_with("--") {
+            if o.film != "" { fail Problem { message: "one film at a time: \"$a\" is a second one" } }
+            o.film = a.clone()
+            continue
+        }
+        if i >= args.len() { fail Problem { message: "$a needs a value\n$USAGE" } }
+        let v = args[i].clone()
+        i += 1
+        if a == "--mp4" { o.mp4 = v }
+        else if a == "--cues" { o.cues = v }
+        else if a == "--stems" { o.stems = v }
+        else if a == "--out" { o.out = v }
+        else if a == "--json" { o.json = v }
+        else if a == "--films" { o.films = v }
+        else if a == "--cache" { o.cache = v }
+        else if a == "--width" { o.w = std.num.parse_u64(v) ?? 0 }
+        else if a == "--height" { o.h = std.num.parse_u64(v) ?? 0 }
+        else { fail Problem { message: "unknown option $a\n$USAGE" } }
+    }
+    if o.film == "" { fail Problem { message: USAGE.clone() } }
+    if o.mp4 == "" { o.mp4 = std.path.join(o.film, "out.mp4") }
+    if o.cues == "" { o.cues = std.path.join(o.film, "cues.resolved.json") }
+    if o.stems == "" { o.stems = std.path.join(o.film, ".build/stems") }
+    if o.out == "" { o.out = o.film.clone() }
+    if o.films == "" { o.films = std.path.join(o.film, "..") }
+    o
+}
+
+priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { Problem } {
+    match try std.sys.Fs.read(path) { .Ok(b) => utf8(b, path)?, .Err(e) => fail Problem { message: "could not read $path: $e" } }
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// `data-width="1080"` in the film's page, or 1080.
+priv fn page_size(html: str, key: str) -> u64 {
+    let at = html.find("$key=\"") ?? html.len()
+    if at == html.len() { return 1080 }
+    let from = at + key.len() + 2
+    let to = html.find_from("\"", from) ?? from
+    std.num.parse_u64(html[from..to]) ?? 1080
+}
+
+/// Both channels in one, at the level ffmpeg's own `-ac 1` gives: the sum over the root of two.
+priv fn mono(stereo: [f32]) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(stereo.len() / 2)
+    for i in 0..stereo.len() / 2 { out.push(0.70710678 * (stereo[2 * i] + stereo[2 * i + 1])) }
+    out
+}
+
+priv fn stem(dir: str, name: str, rate: u64) -> Option<Vec<f32>> needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let path = std.path.join(dir, "$name.wav")
+    if !exists(path) { return .None }
+    .Some(sound(path, rate, 1)?)
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+priv fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Problem } {
+    match try std.sys.Fs.write_atomic(path, bytes) { .Ok(_) => {}, .Err(e) => fail Problem { message: "could not write $path: $e" } }
+}
+
+priv fn save_text(path: str, text: str) needs { std.sys.Fs } fails { Problem } { save(path, std.bytes.of_str(text))? }
+
+priv fn save_image(path: str, picture: image.Image) needs { std.sys.Fs } fails { Problem } {
+    let bytes = match try image.png_encode(picture) { .Ok(b) => b, .Err(e) => fail Problem { message: "could not encode $path: $e" } }
+    save(path, bytes)?
+}
+
+priv fn save_json(path: str, text: str) needs { std.sys.Fs } fails { Problem } { save_text(path, "$text\n")? }
+
+/// `index_first` over a file on disk.
+priv fn index_first(path: str) -> Option<bool> needs { std.sys.Fs } {
+    match try std.sys.Fs.open(path, .Read) {
+        .Ok(fd) => {
+            let size = std.sys.Fs.size(fd) ?? 0
+            let r = studio.qa.index_first(size) { at =>
+                let b = std.bytes.Bytes.new()
+                let _ = std.sys.Fs.read_at(fd, at, 16, mut b) ?? 0
+                b.view_of().to_vec()
+            }
+            std.sys.Fs.close_quiet(move fd)
+            r
+        }
+        .Err(_) => .None,
+    }
+}
+
+/// Everything the checks need to know about the film before it is decoded.
+priv struct Facts { probe: studio.qa.Probe, video: studio.qa.Probe.Video, pts: Vec<f64>, spec: studio.qa.Spec }
+
+priv fn facts(o: Options, film: studio.qa.Film) -> Facts needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let said = output("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", o.mp4.clone()])?
+    let probe = match try studio.qa.Probe.parse(said) { .Ok(p) => p, .Err(e) => fail Problem { message: "ffprobe: $e" } }
+    let .Some(video) = probe.video.clone() else { fail Problem { message: "${o.mp4} has no video stream" } }
+    let pts: Vec<f64> = []
+    for line in output("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "default=noprint_wrappers=1:nokey=1", o.mp4.clone()])?.lines() {
+        match try std.num.parse_f64(line.trim()) { .Ok(t) => pts.push(t), .Err(_) => {} }
+    }
+    std.slice.sort_unstable(mut pts.view_of_mut())
+    let page = std.path.join(o.film, "index.html")
+    let html = if exists(page) { read_text(page)? } else { "" }
+    let spec = studio.qa.Spec {
+        fps: film.fps.to_f64(), frames: film.frames, long: o.long, silent: o.silent,
+        w: if o.w > 0 { o.w } else { page_size(html, "data-width") },
+        h: if o.h > 0 { o.h } else { page_size(html, "data-height") },
+    }
+    Facts { probe, video, pts: move pts, spec }
+}
+
+/// The score alone: drums, bass and music summed, when all three were rendered.
+priv fn score_of(stems: str, rate: u64) -> Option<Vec<f32>> needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let sum: Vec<f32> = []
+    for name in ["drums", "bass", "music"] {
+        let path = std.path.join(stems, "$name.wav")
+        if !exists(path) { return .None }
+        studio.qa.add(mut sum, sound(path, rate, 1)?)
+    }
+    .Some(sum)
+}
+
+priv struct Heard { tracks: studio.qa.Tracks, loudness: Option<studio.qa.Loudness>, errors: str }
+
+/// The soundtrack and the stems it was mixed from.
+priv fn listen(o: Options, film: studio.qa.Film, has_sound: bool) -> Heard needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let mix = if has_sound { soundtrack(o.mp4, film.rate)? } else { Mix { samples: [], loudness: .None, errors: "" } }
+    Heard {
+        tracks: studio.qa.Tracks { mix: mono(mix.samples), foley: stem(o.stems, "foley", film.rate)?, voice: stem(o.stems, "voice", film.rate)?, score: score_of(o.stems, film.rate)? },
+        loudness: mix.loudness, errors: mix.errors,
+    }
+}
+
+/// Two listens for a model that takes sound: the effects alone over the picture, and the mix as a
+/// phone's speaker plays it (mono, 280 Hz to 6.4 kHz).
+priv fn previews(o: Options, build: str, has_sound: bool) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let jobs: Vec<std.sys.Command> = []
+    let foley = std.path.join(o.stems, "foley.wav")
+    if exists(foley) {
+        jobs.push(command("ffmpeg", ["-y", "-v", "error", "-i", o.mp4.clone(), "-i", foley, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", std.path.join(build, "qa-foley-solo.mp4")]))
+    }
+    if has_sound {
+        jobs.push(command("ffmpeg", ["-y", "-v", "error", "-i", o.mp4.clone(), "-c:v", "copy", "-af", "pan=mono|c0=0.5*c0+0.5*c1,highpass=f=280,lowpass=f=6400", "-c:a", "aac", "-b:a", "128k", std.path.join(build, "qa-phone.mp4")]))
+    }
+    match try std.sys.run_batch(jobs, 2) { .Ok(_) => {}, .Err(e) => fail Problem { message: "could not make the listening previews: $e" } }
+}
+
+/// The film's SHA-256, a megabyte at a time.
+priv fn digest(path: str) -> str needs { std.sys.Fs } fails { Problem } {
+    match try hash_file(path) { .Ok(h) => h, .Err(e) => fail Problem { message: "could not read $path: $e" } }
+}
+
+priv fn hash_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    let read = try hash_open(fd)
+    std.sys.Fs.close_quiet(move fd)
+    read?
+}
+
+priv fn hash_open(fd: std.os.Fd) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let h = std.crypto.Sha256.new()
+    let b = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while true {
+        b.clear()
+        let n = std.sys.Fs.read_at(fd, at, 1048576, mut b)?
+        if n == 0 { break }
+        h.update(b.view_of())
+        at += n
+    }
+    let sum = h.finish()
+    b.clear()
+    for x in sum { b.push_hex(x.to_u64(), 2, .Lower) }
+    b.view_of().to_str() ?? ""
+}
+
+/// What `cue ship` checks before a film leaves.
+@derive(std.Json)
+priv struct Passed { @std.Json(rename_all: "camelCase") mp4: str, sha256: str, cues_sha256: str, width: u64, height: u64, video_qa: bool, av_sync: bool, verified_at: str }
+
+/// Runs QA, prints the report and leaves the sheets. True when no gating check failed.
+priv fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { Problem } {
+    let clock = std.perf.now_ns()
+    let build = std.path.join(o.out, ".build")
+    // Whatever passed before says nothing about this run
+    let status_file = std.path.join(build, "qa-status.json")
+    let _ = std.sys.Fs.remove(status_file) ?? ()
+    let video_sum = digest(o.mp4)?
+    let cues_sum = digest(o.cues)?
+    let film = match try studio.qa.Film.parse(read_text(o.cues)?) { .Ok(f) => f, .Err(e) => fail Problem { message: "${o.cues}: $e" } }
+    let f = facts(o, film)?
+    let v = f.video
+    match try std.sys.Fs.make_dir_all(build) { .Ok(_) => {}, .Err(e) => fail Problem { message: "could not make $build: $e" } }
+    let name = std.path.file_name(o.mp4) ?? o.mp4.clone()
+    let n = f.pts.len()
+    let hook = studio.qa.hook_frames(f.pts)
+    let strip = studio.qa.strip_frames(n)
+    let want = hook.clone()
+    for i in strip { if !want.contains(i) { want.push(i) } }
+    let t1 = std.perf.now_ns()
+
+    if v.w < studio.qa.LEAST_W || v.w % 2 == 1 || v.h % 2 == 1 {
+        fail Problem { message: "${o.mp4} is ${v.w}x${v.h}; QA reads videos at least ${studio.qa.LEAST_W} wide, with even sides" }
+    }
+    let layout = studio.qa.Layout.new(v.w, v.h)
+    let feed = std.path.join(build, "qa-feed.mp4")
+    let feed_h = std.num.max(2, std.f64.round_ties_even(480.0 * v.h.to_f64() / v.w.to_f64()).to_u64() / 2 * 2)
+    let kbps = std.num.max(250, std.f64.round_ties_even(950.0 * (480 * feed_h).to_f64() / 288000.0).to_u64())
+    let seen = pictures(o.mp4, studio.qa.Picture.new(layout, film, v.fps, studio.qa.Watch { frames: n, tiles: want }), f.pts, feed, 480, feed_h, kbps)?
+    let p = seen.picture
+    let t2 = std.perf.now_ns()
+    // After the picture, so the stems and the video decoder never sit in memory together.
+    let heard = listen(o, film, f.probe.audio.is_some())?
+    let t3 = std.perf.now_ns()
+
+    let errors = if seen.errors != "" { seen.errors } else { heard.errors }
+    let video = studio.qa.Video.check(studio.qa.Delivery { probe: f.probe.clone(), pts: f.pts.clone(), index_first: index_first(o.mp4), errors, black: p.hook.black, frozen: p.hook.frozen, loudness: heard.loudness }, f.spec)
+    for l in video.lines { say(l) }
+    say("\nsummary: ${video.fails} FAIL, ${video.warns} WARN\n")
+
+    let motion = studio.qa.Motion { level: p.level.clone(), mean: p.mean.clone(), boxes: p.boxes.clone() }
+    let sync = studio.qa.Sync.check(film, motion, heard.tracks, p.seen)
+    for l in sync.lines(film, name) { say(l) }
+    say("")
+    let mix_sound: Option<studio.qa.SeamSound> = .None
+    if heard.tracks.mix.len() > 0 { mix_sound = .Some(studio.qa.SeamSound.of(heard.tracks.mix, film.rate, v.fps, p.seen)) }
+    let cue_sound = studio.qa.SeamSound.of_cues(heard.tracks.foley, heard.tracks.voice, film.rate, v.fps, p.seen)
+    let seams = studio.qa.Seams.check(film, studio.qa.SeamContext { layout, fps: v.fps, frames: p.seen, mix: mix_sound, cues: cue_sound }, p.cuts, p.joints, p.stir)
+    for l in seams.lines(name) { say(l) }
+    let craft = p.craft.findings()
+    for x in studio.qa.echoes(film) { craft.push(x.finding()) }
+    say("\nLOOK AND VOICE: ${p.craft.line()}")
+    for x in craft { say("  WARN ${if x.at_frame is .Some(at) { "${studio.qa.seconds(at, v.fps)} " } else { "" }}${x.check}: ${x.message}\n       fix: ${x.fix}") }
+    let t4 = std.perf.now_ns()
+
+    let look = studio.qa.Look.of(p.looks)
+    let cache = cache_dir(o)
+    if look is .Some(l) { remember(cache, o.mp4, l) }
+    let kin = siblings(o.film, o.films, cache, look, .Some(studio.qa.pace_of(p.cuts.len(), p.seen, v.fps)))?
+    if kin is .Some(k) { say(""); for l in k.lines { say(l) } }
+    let t5 = std.perf.now_ns()
+
+    let sheets: Vec<str> = []
+    let tiles = [p.tiles.get(i) ?? image.Image { w: 0, h: 0, pixels: [] } for i in hook]
+    put(mut sheets, o, "qa-strip-hook.png", studio.qa.strip_sheet(tiles))?
+    tiles = [p.tiles.get(i) ?? image.Image { w: 0, h: 0, pixels: [] } for i in strip]
+    put(mut sheets, o, "qa-strip.png", studio.qa.strip_sheet(tiles))?
+    if tiles.len() > 0 { put(mut sheets, o, "qa-strip-feed.png", studio.qa.strip_sheet(stills(feed, strip, tiles[0].w.to_u64(), tiles[0].h.to_u64())?))? }
+    let _ = std.sys.Fs.remove(feed) ?? ()
+    if seams.sheet(p.joints) is .Some(page) { put(mut sheets, o, "qa-seams.png", page)? }
+    put(mut sheets, o, "av-report.png", sync.chart(heard.tracks.mix, film.fps.to_f64(), name))?
+    let page = seams.report(o.mp4)
+    save_json(std.path.join(build, "seams.json"), std.json.encode_pretty(page))?
+
+    let findings = video.findings.clone()
+    for x in sync.findings { findings.push(x.clone()) }
+    for x in craft { findings.push(x.clone()) }
+    if kin is .Some(k) { for x in k.findings { findings.push(x.clone()) } }
+    let passed = video.fails == 0 && sync.fails == 0
+    let report = studio.qa.Report {
+        video: o.mp4.clone(), passed, gates: studio.qa.Report.Gates { video: video.fails == 0, sync: sync.fails == 0 }, fps: v.fps, frames: p.seen,
+        findings, cues: sync.report(), seams: page, siblings: if kin is .Some(k) { k.rows.clone() } else { [] },
+    }
+    let json = if o.json != "" { o.json.clone() } else { std.path.join(build, "qa.json") }
+    save_json(json, std.json.encode_pretty(report))?
+    previews(o, build, f.probe.audio.is_some())?
+    if passed {
+        if digest(o.mp4)? != video_sum || digest(o.cues)? != cues_sum { fail Problem { message: "the video or its cue sheet changed while it was being checked; run it again" } }
+        let status = Passed { mp4: o.mp4.clone(), sha256: video_sum, cues_sha256: cues_sum, width: f.spec.w, height: f.spec.h, video_qa: true, av_sync: true, verified_at: std.time.format_rfc3339(std.sys.Clock.wall()) }
+        save_json(status_file, std.json.encode_pretty(status))?
+    }
+    say("\nsheets: ${std.text.join(sheets, ", ")}\nreport: $json")
+    let t6 = std.perf.now_ns()
+    say("time: probe ${(t1 - clock) / 1000000} ms, picture ${(t2 - t1) / 1000000} ms, sound ${(t3 - t2) / 1000000} ms, checks ${(t4 - t3) / 1000000} ms, siblings ${(t5 - t4) / 1000000} ms, sheets ${(t6 - t5) / 1000000} ms")
+    say(if passed { "QA PASSED" } else { "QA FAILED" })
+    passed
+}
+
+priv fn cache_dir(o: Options) -> str needs { std.sys.Env } {
+    if o.cache != "" { return o.cache.clone() }
+    std.path.join(std.os.env("HOME") ?? "/tmp", ".cache/launch-studio/qa")
+}
+
+/// `qa siblings`: the comparison alone, for a film that may not be rendered yet.
+priv fn run_siblings(o: Options) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { Problem } {
+    let .Some(k) = siblings(o.film, o.films, cache_dir(o), .None, .None)? else { fail Problem { message: "no cues.json in ${o.film}" } }
+    for l in k.lines { say(l) }
+    if o.json != "" { save_json(o.json, std.json.encode_pretty(k.report()))? }
+    true
+}
+
+priv fn put(mut sheets: Vec<str>, o: Options, name: str, picture: image.Image) needs { std.sys.Fs } fails { Problem } {
+    let path = std.path.join(o.out, name)
+    save_image(path, picture)?
+    sheets.push(path)
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { run_qa(std.os.args()) } }
+
+/// Runs `qa` with `args` (the film first, or a subcommand). The exit code: 0 passed, 1 a gating
+/// check failed, 2 QA could not run.
+pub fn run_qa(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
+    match try command_line(args) {
+        .Ok(passed) => if passed { 0 } else { 1 },
+        .Err(e) => { std.sys.Stdio.eprintln("qa: $e"); 2 }
+    }
+}
+
+priv fn command_line(args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { Problem } {
+    if args.len() == 0 { fail Problem { message: USAGE.clone() } }
+    let rest = args.slice(1, args.len())
+    match args[0] {
+        "siblings" => run_siblings(parse(rest)?)?,
+        "audio" => run_audio(rest)?,
+        "motion" => run_motion(rest)?,
+        "figure" => run_figure(rest)?,
+        "cue" => run_cue(rest)?,
+        _ => run(parse(args)?)?,
+    }
+}

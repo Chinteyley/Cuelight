@@ -1,0 +1,340 @@
+/// What a path knows about itself: how long it is, where a point lies along it, and any part of it.
+/// Letters are paths too, so all of this works on type.
+///
+/// ```blood
+/// let road = Path.svg("M90 900 C300 500 700 1300 990 700")
+/// c.stroke(road, 8.0, ink(INK), to: k)                     // drawn on at an even speed
+/// let car = road.route().at(k * road.route().length)       // x, y and the way it faces
+/// let word = text_path("LOAF", 540.0, 700.0, face, .Center)
+/// c.clip_path(word)                                        // a picture inside the letters
+/// ```
+namespace draw
+
+/// The outlines of a line of text, set as [[Canvas.text]] would draw it. Emoji are pictures and
+/// have no outline, so they are left out: draw those with [[Canvas.text]].
+pub fn text_path(s: str, x: f64, y: f64, face: Type, align: Align = .Left) -> Path needs { Stage } {
+    let b = Stage.layout(s, face, 0.0, .Left)
+    let w = b.width()
+    let left = match align { .Left => x, .Center => x - w * 0.5, .Right => x - w }
+    let out = Path.new()
+    for g in b.glyphs { out.add(g.path(left + g.x.to_f64(), y - b.m.first_baseline.to_f64() + g.y.to_f64())) }
+    out
+}
+
+/// One letter's outline with its baseline point at `x`, `y`. Empty for a space or an emoji.
+pub fn Glyph.path(g: Glyph, x: f64, y: f64) -> Path needs { Stage } { Stage.letter(g).moved(Mat.shift(x, y)) }
+
+/// The host's verbs and numbers as a path, `size` times as large.
+fn poured(verbs: [u8], points: [f32], size: f64) -> Path {
+    let p = Path.new()
+    let at: u64 = 0
+    for v in verbs {
+        let q: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        let n: u64 = if v == 'C' { 6 } else if v == 'Q' { 4 } else if v == 'Z' { 0 } else { 2 }
+        for k in 0..n { q[k] = points[at + k].to_f64() * size }
+        at += n
+        if v == 'M' { p.buf.move_to(q[0], q[1]) }
+        else if v == 'L' { p.buf.line_to(q[0], q[1]) }
+        else if v == 'Q' { p.buf.quad_to(q[0], q[1], q[2], q[3]) }
+        else if v == 'C' { p.buf.cubic_to(q[0], q[1], q[2], q[3], q[4], q[5]) }
+        else { p.buf.close() }
+    }
+    p
+}
+
+/// A rounded rectangle as a path, to morph from or to run something along.
+pub fn Path.round(r: Rect, radius: f64 = 0.0) -> Path {
+    let p = Path.new()
+    svg.build_rect_path(mut p.buf, r.x, r.y, r.w, r.h, radius, radius)
+    p
+}
+/// An ellipse that fills `r`, clockwise.
+pub fn Path.ellipse(r: Rect) -> Path {
+    let p = Path.new()
+    svg.build_ellipse_path(mut p.buf, r.cx(), r.cy(), r.w * 0.5, r.h * 0.5)
+    p
+}
+pub fn Path.circle(cx: f64, cy: f64, r: f64) -> Path { Path.ellipse(around(cx, cy, 2.0 * r, 2.0 * r)) }
+
+pub fn Path.is_empty(p: Path) -> bool { p.buf.is_empty() }
+
+/// The box a path fills, its curves included.
+pub fn Path.bounds(p: Path) -> Rect {
+    if p.is_empty() { return rect(0.0, 0.0, 0.0, 0.0) }
+    let b = svg.path_bbox(p.buf)
+    rect(b.min_x, b.min_y, b.max_x - b.min_x, b.max_y - b.min_y)
+}
+
+/// Adds another path's lines to this one.
+pub fn Path.add(mut p: Path, q: Path) { for cmd in q.buf.cmds { p.buf.cmds.push(cmd) } }
+
+/// The path shifted, scaled or turned: `p.moved(Mat.shift(40.0, 0.0).mul(Mat.turn(0.1)))`.
+pub fn Path.moved(p: Path, m: Mat) -> Path {
+    let out = Path { buf: svg.path_buf_new(p.buf.cmds.len()), even_odd: p.even_odd }
+    for cmd in p.buf.cmds {
+        match cmd {
+            .Move { x, y } => { let a = m.at(x, y); out.buf.move_to(a.0, a.1) }
+            .Line { x, y } => { let a = m.at(x, y); out.buf.line_to(a.0, a.1) }
+            .Quad { cx, cy, x, y } => { let (a, b) = (m.at(cx, cy), m.at(x, y)); out.buf.quad_to(a.0, a.1, b.0, b.1) }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                let (a, b, d) = (m.at(c1x, c1y), m.at(c2x, c2y), m.at(x, y))
+                out.buf.cubic_to(a.0, a.1, b.0, b.1, d.0, d.1)
+            }
+            .Close => out.buf.close()
+        }
+    }
+    out
+}
+
+/// Scaled and centred to fit a box, keeping its proportions: how an icon drawn on a 24-unit grid
+/// gets its size.
+pub fn Path.fit(p: Path, r: Rect) -> Path {
+    let b = p.bounds()
+    if b.w <= 0.0 && b.h <= 0.0 { return p.clone() }
+    let k = std.f64.min(r.w / std.f64.max(b.w, 1e-9), r.h / std.f64.max(b.h, 1e-9))
+    p.moved(Mat.shift(r.cx(), r.cy()).mul(Mat.scale(k, k)).mul(Mat.shift(-b.cx(), -b.cy())))
+}
+
+/// The same path run the other way: type set along it changes sides.
+pub fn Path.reversed(p: Path) -> Path {
+    let r = p.route()
+    let out = Path { buf: svg.path_buf_new(p.buf.cmds.len()), even_odd: p.even_odd }
+    for s in r.strands {
+        let i = s.to
+        while i > s.first {
+            i -= 1
+            let q = r.pieces[i]
+            if i + 1 == s.to { out.buf.move_to(q.dx, q.dy) }
+            if q.straight { out.buf.line_to(q.ax, q.ay) } else { out.buf.cubic_to(q.cx, q.cy, q.bx, q.by, q.ax, q.ay) }
+        }
+        if s.closed { out.buf.close() }
+    }
+    out
+}
+
+/// A point of a path and the way the path runs there, in radians, clockwise from the right.
+@derive(Copy)
+pub struct Place { pub x: f64, pub y: f64, pub angle: f64 }
+
+/// A path measured along its length. Measure once and ask often.
+pub struct Route {
+    pieces: Vec<Piece>
+    strands: Vec<Strand>
+    /// All its lines together, in the path's own units.
+    pub length: f64
+    priv even_odd: bool
+}
+
+/// One curve, or a straight line written as one, with the distance to each eighth of it.
+@derive(Copy)
+struct Piece {
+    ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64, dy: f64
+    straight: bool
+    from: f64
+    sums: [f64; 9]
+}
+
+/// A line without a gap: its pieces, and where it starts along the whole.
+@derive(Copy)
+struct Strand { first: u64, to: u64, from: f64, length: f64, closed: bool }
+
+priv const GAUSS_X: [f64; 5] = [0.0, -0.5384693101056831, 0.5384693101056831, -0.9061798459386640, 0.9061798459386640]
+priv const GAUSS_W: [f64; 5] = [0.5688888888888889, 0.4786286704993665, 0.4786286704993665, 0.2369268850561891, 0.2369268850561891]
+
+priv fn Piece.slope(p: Piece, t: f64) -> (f64, f64) {
+    let u = 1.0 - t
+    let (a, b, c) = (3.0 * u * u, 6.0 * u * t, 3.0 * t * t)
+    (a * (p.bx - p.ax) + b * (p.cx - p.bx) + c * (p.dx - p.cx), a * (p.by - p.ay) + b * (p.cy - p.by) + c * (p.dy - p.cy))
+}
+priv fn Piece.point(p: Piece, t: f64) -> (f64, f64) {
+    let u = 1.0 - t
+    let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+    (a * p.ax + b * p.bx + c * p.cx + d * p.dx, a * p.ay + b * p.by + c * p.cy + d * p.dy)
+}
+priv fn Piece.run(p: Piece, t0: f64, t1: f64) -> f64 {
+    let (mid, half) = ((t0 + t1) * 0.5, (t1 - t0) * 0.5)
+    let sum = 0.0
+    for k in 0..5 {
+        let v = p.slope(mid + half * GAUSS_X[k])
+        sum += GAUSS_W[k] * std.f64.hypot(v.0, v.1)
+    }
+    sum * half
+}
+/// How far through the curve's own parameter a distance from its start lies.
+priv fn Piece.param(p: Piece, d: f64) -> f64 {
+    if p.sums[8] <= 0.0 { return 0.0 }
+    if p.straight { return clamp01(d / p.sums[8]) }
+    if d <= 0.0 { return 0.0 }
+    if d >= p.sums[8] { return 1.0 }
+    let k: u64 = 0
+    while k < 7 && p.sums[k + 1] < d { k += 1 }
+    let start = k.to_f64() / 8.0
+    let part = p.sums[k + 1] - p.sums[k]
+    let t = start + (if part > 0.0 { (d - p.sums[k]) / part } else { 0.0 }) / 8.0
+    // Two or three turns do, except beside an end with its handle on it, where the curve starts from rest.
+    for _ in 0..12 {
+        let v = p.slope(t)
+        let speed = std.f64.hypot(v.0, v.1)
+        if speed < 1e-9 { break }
+        let off = p.sums[k] + p.run(start, t) - d
+        if std.f64.abs(off) < 1e-6 * p.sums[8] { break }
+        t = std.f64.max(start, std.f64.min(start + 0.125, t - off / speed))
+    }
+    t
+}
+/// Which way it runs at `t`. A curve whose handle sits on its end has no slope there, so it looks
+/// a little further in.
+priv fn Piece.angle(p: Piece, t: f64) -> f64 {
+    let v = p.slope(t)
+    if std.f64.hypot(v.0, v.1) < 1e-6 * (p.sums[8] + 1e-12) { v = p.slope(if t < 0.5 { t + 0.01 } else { t - 0.01 }) }
+    std.f64.atan2(v.1, v.0)
+}
+
+priv fn Route.lay(mut r: Route, ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64, dy: f64, straight: bool) {
+    let p = Piece { ax, ay, bx, by, cx, cy, dx, dy, straight, from: r.length, sums: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] }
+    for k in 0..8 {
+        let step = if straight { std.f64.hypot(dx - ax, dy - ay) / 8.0 } else { p.run(k.to_f64() / 8.0, (k + 1).to_f64() / 8.0) }
+        p.sums[k + 1] = p.sums[k] + step
+    }
+    r.length += p.sums[8]
+    r.pieces.push(p)
+}
+priv fn Route.line(mut r: Route, a: (f64, f64), b: (f64, f64)) {
+    r.lay(a.0, a.1, lerp(a.0, b.0, 1.0 / 3.0), lerp(a.1, b.1, 1.0 / 3.0), lerp(a.0, b.0, 2.0 / 3.0), lerp(a.1, b.1, 2.0 / 3.0), b.0, b.1, true)
+}
+priv fn Route.end(mut r: Route, first: u64, closed: bool) {
+    if r.pieces.len() == first { return }
+    let from = r.pieces[first].from
+    r.strands.push(Strand { first, to: r.pieces.len(), from, length: r.length - from, closed })
+}
+
+/// Measures a path. The answer is exact to about a thousandth of a unit.
+pub fn Path.route(p: Path) -> Route {
+    let r = Route { pieces: [], strands: [], length: 0.0, even_odd: p.even_odd }
+    let start: (f64, f64) = (0.0, 0.0)
+    let at: (f64, f64) = (0.0, 0.0)
+    let first: u64 = 0
+    for cmd in p.buf.cmds {
+        match cmd {
+            .Move { x, y } => { r.end(first, false); first = r.pieces.len(); start = (x, y); at = start }
+            .Line { x, y } => { r.line(at, (x, y)); at = (x, y) }
+            .Quad { cx, cy, x, y } => {
+                r.lay(at.0, at.1, lerp(at.0, cx, 2.0 / 3.0), lerp(at.1, cy, 2.0 / 3.0), lerp(x, cx, 2.0 / 3.0), lerp(y, cy, 2.0 / 3.0), x, y, false)
+                at = (x, y)
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => { r.lay(at.0, at.1, c1x, c1y, c2x, c2y, x, y, false); at = (x, y) }
+            .Close => {
+                if std.f64.hypot(at.0 - start.0, at.1 - start.1) > 1e-9 { r.line(at, start) }
+                r.end(first, true)
+                first = r.pieces.len()
+                at = start
+            }
+        }
+    }
+    r.end(first, false)
+    r
+}
+
+/// Whether it is one line that comes back to where it began.
+pub fn Route.is_closed(r: Route) -> bool { r.strands.len() == 1 && r.strands[0].closed }
+
+/// The place `distance` along the path. One closed line goes round and round; past the ends of an
+/// open one the path carries on straight, so a word can run off it.
+pub fn Route.at(r: Route, distance: f64) -> Place {
+    if r.pieces.len() == 0 { return Place { x: 0.0, y: 0.0, angle: 0.0 } }
+    let d = distance
+    if r.strands.len() == 1 && r.strands[0].closed && r.length > 0.0 { d -= std.f64.floor(d / r.length) * r.length }
+    let lo: u64 = 0
+    let hi = r.pieces.len()
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if r.pieces[mid].from <= d { lo = mid } else { hi = mid }
+    }
+    let p = r.pieces[lo]
+    let t = p.param(d - p.from)
+    let (q, angle) = (p.point(t), p.angle(t))
+    let past = if d < 0.0 { d } else { std.f64.max(0.0, d - r.length) }
+    Place { x: q.0 + past * std.f64.cos(angle), y: q.1 + past * std.f64.sin(angle), angle }
+}
+
+@derive(Copy)
+pub struct Cut {
+    /// Slides the part along, in lengths of the path; a closed path joins up across its seam.
+    pub shift: f64 = 0.0
+    /// Cut every line of the path the same way, at once, instead of one after the other.
+    pub each: bool = false
+}
+
+/// The part of a path between two shares of its length: `road.route().cut(0.0, 0.5)` is the first
+/// half. [[Canvas.stroke]] takes the same numbers, which is all that drawing a line on needs.
+pub fn Route.cut(r: Route, from: f64, to: f64, how: Cut = Cut {}) -> Path {
+    let out = Path { buf: svg.path_buf_new(8), even_odd: r.even_odd }
+    // A part still coming in, or on its way out, is cut off at the ends; only `shift` goes round.
+    let (from, to) = (std.f64.max(from, 0.0), std.f64.min(to, 1.0))
+    if to <= from { return out }
+    if how.each {
+        for s in r.strands { r.window([s], s.from, s.length, from + how.shift, to + how.shift, mut out) }
+    } else { r.window(r.strands, 0.0, r.length, from + how.shift, to + how.shift, mut out) }
+    out
+}
+
+/// `strands` cover `length` from `start`; keeps the shares `a` to `b` of that, going round.
+priv fn Route.window(r: Route, strands: [Strand], start: f64, length: f64, a: f64, b: f64, mut out: Path) {
+    if b - a >= 1.0 - 1e-9 {
+        for s in strands { r.pour(s, s.from, s.from + s.length, false, mut out) }
+        return
+    }
+    let whole = std.f64.floor(a)
+    let (lo, hi) = (start + (a - whole) * length, start + (b - whole) * length)
+    let end = start + length
+    for s in strands { r.pour(s, lo, std.f64.min(hi, end), false, mut out) }
+    if hi > end { for s in strands { r.pour(s, start, hi - length, strands.len() == 1 && s.closed && lo < end - 1e-9, mut out) } }
+}
+
+/// Writes what lies between two distances of one strand; `joined` carries on from the last point.
+priv fn Route.pour(r: Route, s: Strand, lo: f64, hi: f64, joined: bool, mut out: Path) {
+    let (a, b) = (std.f64.max(lo, s.from), std.f64.min(hi, s.from + s.length))
+    if b <= a { return }
+    let going = joined
+    for i in s.first..s.to {
+        let p = r.pieces[i]
+        if p.from + p.sums[8] <= a || p.from >= b || p.sums[8] <= 0.0 { continue }
+        let (t0, t1) = (p.param(a - p.from), p.param(b - p.from))
+        let q = p.between(t0, t1)
+        if !going { out.buf.move_to(q.ax, q.ay) }
+        going = true
+        if p.straight { out.buf.line_to(q.dx, q.dy) } else { out.buf.cubic_to(q.bx, q.by, q.cx, q.cy, q.dx, q.dy) }
+    }
+    if s.closed && !joined && a <= s.from + 1e-9 && b >= s.from + s.length - 1e-9 { out.buf.close() }
+}
+
+/// The same curve from `t0` to `t1`.
+priv fn Piece.between(p: Piece, t0: f64, t1: f64) -> Piece {
+    if t0 <= 0.0 && t1 >= 1.0 { return p }
+    let (a, d) = (p.point(t0), p.point(t1))
+    let (u, v) = (p.slope(t0), p.slope(t1))
+    let k = (t1 - t0) / 3.0
+    Piece { ax: a.0, ay: a.1, bx: a.0 + u.0 * k, by: a.1 + u.1 * k, cx: d.0 - v.0 * k, cy: d.1 - v.1 * k, dx: d.0, dy: d.1, ..p }
+}
+
+/// One line of a path as corners. A closed one doesn't repeat its first point.
+pub struct Polyline { pub points: Vec<(f64, f64)>, pub closed: bool }
+
+/// Every line of a path as corners, no farther than `fine` from its curves.
+pub fn Path.polylines(p: Path, fine: f64) -> Vec<Polyline> {
+    let r = p.route()
+    [{
+        let points: Vec<(f64, f64)> = [(r.pieces[s.first].ax, r.pieces[s.first].ay)]
+        for i in s.first..s.to {
+            let q = r.pieces[i]
+            if q.sums[8] <= 0.0 { continue }
+            let bend = std.f64.max(std.f64.hypot(q.ax - 2.0 * q.bx + q.cx, q.ay - 2.0 * q.by + q.cy), std.f64.hypot(q.bx - 2.0 * q.cx + q.dx, q.by - 2.0 * q.cy + q.dy))
+            let n = if q.straight { 1 } else { std.f64.max(1.0, std.f64.min(200.0, std.f64.ceil(std.f64.sqrt(0.75 * bend / std.f64.max(fine, 1e-9))))).to_u64() }
+            for k in 1..n { points.push(q.point(k.to_f64() / n.to_f64())) }
+            points.push((q.dx, q.dy))
+        }
+        let end = points.len() - 1
+        if s.closed && end > 0 && std.f64.hypot(points[end].0 - points[0].0, points[end].1 - points[0].1) < 1e-9 { points.truncate(end) }
+        Polyline { points: move points, closed: s.closed }
+    } for s in r.strands]
+}

@@ -1,0 +1,289 @@
+/// Basses, chords and leads. Mono voices are panned by the plan; the two ensembles are stereo.
+namespace studio.audio
+
+/// Two detuned saws through a resonant low-pass that closes as the note settles, over a clean sub.
+priv fn saw_bass(n: u64, hz: f64, sec: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let ic1 = 0.0
+    let ic2 = 0.0
+    let bite = Decay.new(0.11)
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        let att = lo(1.0, t / 0.008)
+        let rel = if t > sec - 0.05 { hi(0.0, 1.0 - (t - (sec - 0.05)) / 0.09) } else { 1.0 }
+        let p1 = hz * 0.9985 * t
+        let p2 = hz * 1.0015 * t
+        let x = (p1 - std.f64.floor(p1)) + (p2 - std.f64.floor(p2)) - 1.0
+        // tan(w) for w < 0.061: three terms are exact to 1e-9
+        let w = std.f64.PI * (140.0 + 780.0 * bite.tick()) / SR
+        let w2 = w * w
+        let g = w * (1.0 + w2 * (0.3333333333333333 + w2 * (0.13333333333333333 + w2 * 0.05396825396825397)))
+        let a1 = 1.0 / (1.0 + g * (g + 0.9))
+        let a2 = g * a1
+        let v3 = x - ic2
+        let v1 = a1 * ic1 + a2 * v3
+        let v2 = ic2 + a2 * ic1 + g * a2 * v3
+        ic1 = 2.0 * v1 - ic1
+        ic2 = 2.0 * v2 - ic2
+        out.push((soft((sine(hz * t) * 0.72 + v2 * 0.55) * 1.25) * att * rel).to_f32())
+    }
+    out
+}
+
+priv fn sub_bass(n: u64, hz: f64, sec: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        let rel = if t > sec { hi(0.0, 1.0 - (t - sec) / 0.06) } else { 1.0 }
+        out.push((sine(hz * (i + 1).to_f64() / SR) * lo(1.0, t / 0.015) * rel).to_f32())
+    }
+    out
+}
+
+priv fn bass_808(n: u64, hz: f64, sec: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let phase = 0.0
+    let dive = Decay.new(0.03)
+    let body = Decay.new(hi(0.35, sec * 0.8))
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        phase += hz * (1.0 + 0.6 * dive.tick()) / SR
+        out.push((soft(sine(phase) * 2.2) * 0.8 * lo(1.0, t / 0.002) * body.tick()).to_f32())
+    }
+    out
+}
+
+/// The noise burst that starts a Karplus-Strong string, seeded by the note's own place in the film.
+priv fn string_loop(hz: f64, seed: i64) -> Vec<f32> {
+    let period = nearest(SR / hz)
+    let len = if period < 8 { 8u64 } else { period.to_u64() }
+    let rng = Rng.new(seed ^ nearest(hz * 100.0))
+    let ring: Vec<f32> = Vec.with_capacity(len)
+    for _ in 0..len { ring.push((rng.draw() * 2.0 - 1.0).to_f32()) }
+    ring
+}
+
+priv fn pluck_bass(n: u64, hz: f64, sec: f64, seed: i64) -> Vec<f32> {
+    let ring = string_loop(hz, seed)
+    let len = ring.len()
+    // A thumb, not a pick: smooth the burst so the note starts round
+    for _ in 0..4u64 {
+        let prev = ring[len - 1]
+        for k in 0..len {
+            let cur = ring[k]
+            ring[k] = (0.5 * (cur.to_f64() + prev.to_f64())).to_f32()
+            prev = cur
+        }
+    }
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let at: u64 = 0
+    let woody = 0.0
+    let sub = Decay.new(0.5)
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        let next = if at + 1 == len { 0u64 } else { at + 1 }
+        let x = ring[at].to_f64()
+        ring[at] = (0.5 * (x + ring[next].to_f64()) * 0.996).to_f32()
+        at = next
+        woody += 0.12 * (x - woody)
+        let rel = if t > sec { hi(0.0, 1.0 - (t - sec) / 0.05) } else { 1.0 }
+        out.push((soft((woody * 0.8 + sine(hz * t) * sub.tick() * 0.6) * 0.85) * rel).to_f32())
+    }
+    out
+}
+
+priv fn pluck(n: u64, hz: f64, sec: f64, seed: i64) -> Vec<f32> {
+    let ring = string_loop(hz, seed)
+    let len = ring.len()
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let at: u64 = 0
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        let next = if at + 1 == len { 0u64 } else { at + 1 }
+        let x = ring[at].to_f64()
+        ring[at] = (0.5 * (x + ring[next].to_f64()) * 0.992).to_f32()
+        at = next
+        let rel = if t > sec - 0.08 { hi(0.0, 1.0 - (t - (sec - 0.08)) / 0.08) } else { 1.0 }
+        out.push((x * rel * 0.72).to_f32())
+    }
+    out
+}
+
+/// Five detuned triangle-saws per note, split left and right, softened by one pole.
+priv fn pad(n: u64, midi: [f64], sec: f64, dark: bool) -> Vec<f32> {
+    let hz: Vec<f64> = []
+    let detune: [f64; 5] = [-0.0042, -0.0018, 0.0, 0.0019, 0.0044]
+    for m in midi { for d in detune { hz.push(midi_hz(m) * (1.0 + d)) } }
+    let count = hz.len()
+    let alpha = if dark { 0.045 } else { 0.085 }
+    let norm = 1.0 / (count.to_f64() * 0.5)
+    let rise = lo(0.45, sec * 0.22)
+    let out: Vec<f32> = Vec.with_capacity(n * 2)
+    let l = 0.0
+    let r = 0.0
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        let sum: [f64; 2] = [0.0, 0.0]
+        for k in 0..count {
+            let x = hz[k] * t
+            let ph = x - std.f64.floor(x)
+            sum[k & 1] += (4.0 * std.f64.abs(ph - 0.5) - 1.0) * 0.65 + (2.0 * ph - 1.0) * 0.35
+        }
+        l += alpha * (sum[0] * norm - l)
+        r += alpha * (sum[1] * norm - r)
+        let mid = (l + r) * 0.5
+        let side = (l - r) * 0.85
+        let rel = if t > sec - 0.35 { hi(0.0, 1.0 - (t - (sec - 0.35)) / 0.55) } else { 1.0 }
+        let env = lo(1.0, t / rise) * rel * 2.1
+        out.push(((mid + side) * env).to_f32())
+        out.push(((mid - side) * env).to_f32())
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Saw { ph: f64, step: f64 }
+
+/// Detuned band-limited saws through two gentle poles, spread between the sides.
+priv fn saws(n: u64, notes: [f64], sec: f64, tone: SawTone) -> Vec<f32> {
+    let detune: Vec<f64> = match tone.kind {
+        .Ensemble => [-0.004, 0.0, 0.004]
+        .Super => [-0.011, -0.006, -0.002, 0.0, 0.002, 0.006, 0.011]
+        .Lead => [-0.006, -0.002, 0.0, 0.002, 0.006]
+        .Analog => [-0.007, -0.002, 0.003, 0.008]
+    }
+    let left: Vec<Saw> = []
+    let right: Vec<Saw> = []
+    for hz in notes {
+        for k in 0..detune.len() {
+            let start = k.to_f64() * 0.137
+            let saw = Saw { ph: start - std.f64.floor(start), step: hz * (1.0 + detune[k]) / SR }
+            if k % 2 == 0 { left.push(saw) } else { right.push(saw) }
+        }
+    }
+    let norm = 1.0 / std.f64.sqrt((left.len() + right.len()).to_f64())
+    let alpha = 1.0 - std.f64.exp(-std.f64.TAU * tone.cutoff / SR)
+    let out: Vec<f32> = Vec.with_capacity(n * 2)
+    let l1 = 0.0
+    let l2 = 0.0
+    let r1 = 0.0
+    let r2 = 0.0
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        // The phase accumulates, so vibrato bends the pitch instead of drifting it
+        let bend = if tone.vibrato > 0.0 { 1.0 + tone.vibrato * sine(5.2 * t) * lo(1.0, t / 0.6) } else { 1.0 }
+        l1 += alpha * (saw_bank(mut left, bend) * norm - l1)
+        r1 += alpha * (saw_bank(mut right, bend) * norm - r1)
+        l2 += alpha * (l1 - l2)
+        r2 += alpha * (r1 - r2)
+        let rel = if t > sec { hi(0.0, 1.0 - (t - sec) / tone.release) } else { 1.0 }
+        let env = lo(1.0, t / tone.attack) * rel
+        let mid = (l2 + r2) * 0.5
+        let side = (l2 - r2) * 0.6
+        out.push(((mid + side) * env).to_f32())
+        out.push(((mid - side) * env).to_f32())
+    }
+    out
+}
+
+/// Steps every saw once and sums them. PolyBLEP rounds each reset so high notes don't alias.
+@inline
+priv fn saw_bank(mut bank: [Saw], bend: f64) -> f64 {
+    let sum = 0.0
+    for k in 0..bank.len {
+        let dt = bank[k].step * bend
+        let ph = bank[k].ph + dt
+        if ph >= 1.0 { ph -= 1.0 }
+        bank[k].ph = ph
+        let v = 2.0 * ph - 1.0
+        if ph < dt {
+            let x = ph / dt
+            v -= x + x - x * x - 1.0
+        } else if ph > 1.0 - dt {
+            let x = (ph - 1.0) / dt
+            v -= x * x + x + x + 1.0
+        }
+        sum += v
+    }
+    sum
+}
+
+priv fn rhodes(n: u64, hz: f64, sec: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let body = Decay.new(hi(0.25, sec * 0.55))
+    let tine = Decay.new(0.055)
+    let bark = Decay.new(0.22)
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        let m = sine(hz * 2.0 * t) * bark.tick() * 1.1 + sine(hz * 3.0 * t) * tine.tick() * 1.4
+        out.push((sine(hz * t + m / std.f64.TAU) * lo(1.0, t / 0.004) * body.tick()).to_f32())
+    }
+    out
+}
+
+priv fn bell(n: u64, hz: f64, sec: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let body = Decay.new(hi(0.28, sec * 0.42))
+    let clang = Decay.new(0.18)
+    let over = Decay.new(0.09)
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        let m = sine(hz * 2.005 * t) * clang.tick() * 2.4
+        let v = sine(hz * t + m / std.f64.TAU) * 0.85 + sine(hz * 3.01 * t) * over.tick() * 0.22
+        out.push((v * lo(1.0, t / 0.0025) * body.tick()).to_f32())
+    }
+    out
+}
+
+/// Bright FM bell with a long shimmering tail.
+priv fn glass(n: u64, hz: f64, sec: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let body = Decay.new(hi(0.6, sec * 0.9))
+    let clang = Decay.new(0.4)
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        let m = sine(hz * 3.5 * t) * clang.tick() * 1.6
+        let v = sine(hz * t + m / std.f64.TAU) * 0.8 + sine(hz * 2.002 * t) * 0.18
+        out.push((v * lo(1.0, t / 0.002) * body.tick()).to_f32())
+    }
+    out
+}
+
+/// Stiff-string partials under a soft hammer; the highs die first.
+priv fn felt(n: u64, hz: f64, sec: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let freq: [f64; 7] = [0.0; 7]
+    let amp: [f64; 7] = [0.0; 7]
+    let env: [Decay; 7] = [Decay.new(1.0); 7]
+    let norm = 0.0
+    for k in 0..7u64 {
+        let h = (k + 1).to_f64()
+        freq[k] = h * hz * std.f64.sqrt(1.0 + 0.0004 * h * h)
+        amp[k] = 1.0 / std.f64.pow(h, 1.5)
+        env[k] = Decay.new(hi(0.12, (sec * 0.9 + 0.6) / std.f64.pow(h, 0.8)))
+        norm += amp[k]
+    }
+    let thump = Decay.new(0.03)
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        let v = 0.0
+        for k in 0..7u64 { v += sine(freq[k] * t) * amp[k] * env[k].tick() }
+        let rel = if t > sec { expo(-(t - sec) / 0.12) } else { 1.0 }
+        out.push(((v / norm + sine(hz * 0.5 * t) * thump.tick() * 0.15) * lo(1.0, t / 0.006) * rel).to_f32())
+    }
+    out
+}
+
+priv fn marimba(n: u64, hz: f64, pool: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let bar = Decay.new(0.42)
+    let mid = Decay.new(0.09)
+    let top = Decay.new(0.025)
+    let mallet = Decay.new(0.0015)
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        let v = sine(hz * t) * bar.tick() + sine(hz * 3.93 * t) * 0.32 * mid.tick() + sine(hz * 9.2 * t) * 0.12 * top.tick()
+        out.push(((v * 0.7 + hiss(pool, i * 41) * mallet.tick() * 0.2) * lo(1.0, t / 0.0015)).to_f32())
+    }
+    out
+}

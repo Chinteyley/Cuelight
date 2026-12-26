@@ -1,0 +1,17 @@
+/// QA for a finished film: every check reads one decode and returns typed findings.
+namespace studio.qa
+
+@derive(std.Json, Copy, Eq)
+pub enum Severity { Warn, Fail }
+
+/// One thing to look at. Only a `.Fail` from a gating check stops a film.
+@derive(std.Json)
+pub struct Finding {
+    /// The check that raised it, `sync.audio` or `video.color`.
+    pub check: str
+    pub severity: Severity
+    pub at_frame: Option<u64>
+    pub message: str
+    /// What to change.
+    pub fix: str
+}

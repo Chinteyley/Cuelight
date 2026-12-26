@@ -1,0 +1,512 @@
+/// `cues.json` to a [[Sheet]]: every time becomes a whole frame.
+namespace cues
+
+/// What the TypeScript compiler read from the film's folder. This package has no file access, so
+/// the caller passes the text of each file, or leaves the field out when the file doesn't exist.
+pub struct Inputs {
+    /// `assets/voice/manifest.json`: the generated voice takes.
+    pub voice_manifest: str = ""
+    /// Which of [[voice_files]] are on disk. A take whose file is missing counts as stale.
+    pub voice_files: Vec<str> = []
+    /// `assets/music/track-feel.json`: what a fitted track really does. Only read with `score.track`.
+    pub track_feel: str = ""
+}
+
+/// The take files a manifest names, relative to the film's folder: check which exist and pass
+/// those as [[Inputs]]`.voice_files`.
+pub fn voice_files(manifest: str) -> Vec<str> fails { Error } {
+    if manifest.trim().len() == 0 { return [] }
+    let doc = parse(manifest, VOICE_MANIFEST)?
+    let out: Vec<str> = []
+    if doc is .Object { keys, values } {
+        for i in 0..values.len() {
+            if text(values[i], "file", "$VOICE_MANIFEST ${keys[i]}")? is .Some(file) { out.push(file) }
+        }
+    }
+    out
+}
+
+priv const VOICE_MANIFEST: str = "assets/voice/manifest.json"
+priv const TRACK_FEEL: str = "assets/music/track-feel.json"
+priv const DEFAULT_VOICE_ID: str = "JBFqnCBsd6RMkjVDRZzb"
+priv const DEFAULT_VOICE_MODEL: str = "eleven_v4"
+
+/// How late the off-beat lands in each `score.style`, as a share of half a beat. The synth's
+/// palettes must agree: cues, notes and drums keep one groove.
+pub fn swing_of(style: str) -> Option<f64> {
+    match style {
+        "" | "soul" | "tech-kinetic" | "glass-minimal" | "cinematic" | "synthwave" => .Some(0.0),
+        "lofi-warm" => .Some(0.36),
+        "pop-bright" => .Some(0.12),
+        "organic" => .Some(0.24),
+        "soul-paper" => .Some(0.16),
+        _ => .None,
+    }
+}
+
+priv const STYLES: str = "tech-kinetic, lofi-warm, glass-minimal, cinematic, pop-bright, organic, synthwave, soul-paper"
+
+/// Compiles the text of a `cues.json`. An [[Error]] names the JSON path and what to write instead.
+pub fn compile(source: str, inputs: Inputs = Inputs {}) -> Sheet fails { Error } {
+    let raw = parse(source, "cues.json")?
+    let .Some(title) = text(raw, "title", "")? else { fail Error { at: "title", message: "give the film a title" } }
+    let fps = whole_positive(raw, "fps", 60)?
+    let sample_rate = whole_positive(raw, "sampleRate", 48000)?
+    if sample_rate != 48000 { fail Error { at: "sampleRate", message: "sound is always made at 48000; remove this or write 48000" } }
+    if sample_rate % fps != 0 {
+        fail Error { at: "sampleRate", message: "$sample_rate must be an exact multiple of fps ($fps), so that every frame is a whole number of samples" }
+    }
+    let bpm = num(raw, "bpm", "")? ?? 0.0
+    if bpm <= 0.0 { fail Error { at: "bpm", message: "write a tempo above 0, like 120" } }
+    let score_raw = object(raw, "score", "")?
+    let treatment = carried(raw, "treatment")
+    let style = text(score_raw, "style", "score")?
+    let .Some(swing) = swing_of(style ?? "") else {
+        fail Error { at: "score.style", message: "\"${style ?? ""}\" is not a style; use one of $STYLES" }
+    }
+    let samples_per_frame = sample_rate / fps
+    let grid = Grid.new(fps.to_f64(), samples_per_frame.to_i64(), bpm, whole_positive(raw, "beatsPerBar", 4)?.to_f64(), num(raw, "offsetSec", "")? ?? 0.0, swing)
+    let written_frames = num(raw, "durationFrames", "")? ?? 0.0
+    let written_sec = num(raw, "durationSec", "")? ?? 24.0
+    let total_frames = if written_frames != 0.0 { js_round(written_frames) } else { js_round(written_sec * grid.fps) }
+
+    let acts = read_acts(grid, raw)?
+    let draft = Draft.read(grid, score_raw)?
+    let arranged: Vec<str> = []
+    if truthy(score_raw, "arrange") {
+        let sec = if written_frames != 0.0 { written_frames / grid.fps } else { written_sec }
+        let total_beats = std.f64.floor((sec - grid.offset_sec) * bpm / 60.0)
+        let stages: Vec<Stage> = []
+        for a in acts { stages.push(Stage { from: a.from, to: a.to, start: grid.point(a.from).beat, end: grid.point(a.to).beat, energy: a.composed ?? a.energy }) }
+        if stages.len() == 0 { stages.push(Stage { from: .Beat(0.0), to: .Beat(total_beats), start: 0.0, end: grid.point(.Beat(total_beats)).beat, energy: 0.35 }) }
+        arranged = arrange(mut draft, read_arrange(grid, raw, score_raw, treatment, style ?? "tech-kinetic", total_beats)?, stages)
+    }
+
+    let events = read_events(grid, raw, total_frames)?
+    let score = Sheet.Score {
+        style: style ?? "tech-kinetic"
+        room_tone: num(score_raw, "roomTone", "score")? ?? 0.008
+        reverb_mix: num(score_raw, "reverbMix", "score")?
+        sidechain_db: num(score_raw, "sidechainDb", "score")? ?? 4.5
+        voice_duck_db: num(score_raw, "voiceDuckDb", "score")? ?? 8.0
+        dynamics: []
+        track: carried(score_raw, "track")
+        mute: texts(score_raw, "mute", "score")?
+        arranged: move arranged
+        sections: []
+        chords: []
+        bassline: place_notes(grid, draft.bassline)
+        melody: place_notes(grid, draft.melody)
+        swing_frames: grid.swing_half
+        track_feel: .Null
+    }
+    if !score.track.is_null() && inputs.track_feel.trim().len() > 0 { score.track_feel = parse(inputs.track_feel, TRACK_FEEL)? }
+    for d in draft.dynamics {
+        let from = grid.point(d.from)
+        let to = grid.point(d.to)
+        score.dynamics.push(Sheet.Dynamic { from_frame: from.frame, to_frame: to.frame, from_sec: from.sec, to_sec: to.sec, gain_db: d.gain_db, lowpass_hz: d.lowpass_hz })
+    }
+    for s in draft.sections {
+        let from = grid.point(s.from)
+        let to = grid.point(s.to)
+        score.sections.push(Sheet.Section {
+            from_frame: from.frame, to_frame: to.frame, from_sec: from.sec, to_sec: to.sec
+            drums: s.drums.clone(), fill: s.fill, bass: s.bass.clone(), pad: s.pad.clone(), gain: s.gain
+        })
+    }
+    for c in draft.chords {
+        let from = grid.swung(c.from)
+        let to = grid.point(c.to)
+        score.chords.push(Sheet.Chord {
+            from_frame: from.frame, to_frame: to.frame, from_sec: from.sec, to_sec: to.sec
+            midi: c.midi.clone(), root: c.root, instrument: c.instrument.clone(), gain: c.gain
+        })
+    }
+    let key = text(score_raw, "key", "score")? ?? (text(treatment, "key", "treatment")? ?? "")
+    voice_hits(grid, raw, mut events, mut score, key)?
+    if !score.is_muted("chords") || truthy(score_raw, "guideChords") { tune_cues(mut events, score.chords) }
+    attach_takes(grid, mut events, object(raw, "voice", "")?, inputs, total_frames)?
+
+    let sheet_acts: Vec<Sheet.Act> = []
+    for a in acts {
+        let from = grid.point(a.from)
+        let to = grid.point(a.to)
+        sheet_acts.push(Sheet.Act {
+            id: a.id.clone(), label: a.label.clone(), shaped: a.shaped
+            time_mode: a.time_mode, time_cue: a.time_cue.clone()
+            energy: if a.shaped { to_fixed(a.energy, 3) } else { a.energy }
+            from_frame: from.frame, to_frame: to.frame, from_sec: from.sec, to_sec: to.sec
+            dur_sec: grid.secs(to.frame - from.frame)
+        })
+    }
+    let slug = text(raw, "slug", "")? ?? slug_of(title)
+    Sheet {
+        title: move title
+        slug: move slug
+        fps, sample_rate, samples_per_frame, bpm
+        beats_per_bar: grid.beats_per_bar
+        beat_sec: to_fixed(grid.beat_sec, 6)
+        frames_per_beat: to_fixed(grid.frames_per_beat, 4)
+        exact_beat_grid: std.f64.abs(grid.frames_per_beat - js_round(grid.frames_per_beat).to_f64()) < 1e-6
+        offset_sec: grid.offset_sec
+        total_frames
+        duration_sec: grid.secs(total_frames)
+        seed: num(raw, "seed", "")? ?? 7.0
+        master_target_lufs: num(raw, "masterTargetLufs", "")? ?? -13.5
+        treatment: move treatment
+        acts: move sheet_acts
+        events: move events
+        score: move score
+    }
+}
+
+priv fn whole_positive(raw: std.json.Value, key: str, fallback: u64) -> u64 fails { Error } {
+    let .Some(n) = num(raw, key, "")? else { return fallback }
+    if n >= 1.0 && n == std.f64.floor(n) { return n.to_u64() }
+    fail Error { at: key.clone(), message: "write a whole number above 0, like $fallback, not ${js_number(n)}" }
+}
+
+priv fn slug_of(title: str) -> str {
+    let lower = std.text.lower(title)
+    let out = ""
+    for i in 0..lower.len() {
+        let c = lower.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { out.push_byte(c) } else if out.len() > 0 && !out.ends_with("-") { out.push("-") }
+    }
+    if out.ends_with("-") { out[0..out.len() - 1].clone() } else { out }
+}
+
+priv struct ActIn {
+    priv id: str
+    priv label: str
+    priv from: Spec
+    priv to: Spec
+    priv energy: f64
+    /// What the arranger composes to: `energy` before rounding.
+    priv composed: Option<f64>
+    priv shaped: bool
+    priv time_mode: Option<TimeMode>
+    priv time_cue: Option<str>
+}
+
+/// Acts that never set `energy` get the launch shape: open mid, build, peak on the act before the
+/// close, settle on the close. The arranger and `Cue.energy` read the same shape.
+priv fn read_acts(g: Grid, raw: std.json.Value) -> Vec<ActIn> fails { Error } {
+    let out: Vec<ActIn> = []
+    let items = list(raw, "acts", "")?
+    let shaped = items.len() > 1
+    for i in 0..items.len() {
+        let x = items[i]
+        let at = "acts[$i]"
+        let .Some(id) = text(x, "id", at)? else { fail Error { at: "$at.id", message: "give the act an id, like \"reveal\"" } }
+        let written = num(x, "energy", at)?
+        let energy = written ?? 0.5
+        if energy != 0.5 { shaped = false }
+        out.push(ActIn {
+            label: text(x, "label", at)? ?? id.clone()
+            id: move id
+            from: g.spec(x, "from", at)?
+            to: g.spec(x, "to", at)?
+            energy, composed: written, shaped: false
+            time_mode: read_time_mode(x, at)?
+            time_cue: if truthy(x, "timeCue") { text(x, "timeCue", at)? } else { .None }
+        })
+    }
+    for i in 0..out.len() {
+        let launch = launch_energy(i, out.len())
+        if shaped { out[i].energy = launch; out[i].shaped = true }
+        // The arranger shapes any act left unset, even beside authored ones
+        if shaped || out[i].composed.is_none() { out[i].composed = .Some(launch) }
+    }
+    out
+}
+
+/// `""` counts as left out: `cue new` writes the field empty to be filled in.
+priv fn read_time_mode(act: std.json.Value, at: str) -> Option<TimeMode> fails { Error } {
+    if !truthy(act, "timeMode") { return .None }
+    match choice(act, "timeMode", at, ["real", "fast", "slow", "skip"])? ?? "" {
+        "real" => .Some(.Real), "fast" => .Some(.Fast), "slow" => .Some(.Slow), "skip" => .Some(.Skip), _ => .None,
+    }
+}
+
+priv fn launch_energy(i: u64, n: u64) -> f64 {
+    if i + 1 == n { 0.35 } else if i + 2 == n { 0.95 } else { 0.5 + 0.35 * (i.to_f64() / (n - 2).to_f64()) }
+}
+
+priv fn read_arrange(g: Grid, raw: std.json.Value, score: std.json.Value, treatment: std.json.Value, style: str, total_beats: f64) -> Arrange fails { Error } {
+    let at = "score.arrange"
+    let opts = carried(score, "arrange")
+    let own = text(opts, "key", at)?
+    let film = text(treatment, "key", "treatment")?
+    let written = own.clone() ?? (film ?? "")
+    let .Some(key) = Key.read(written) else {
+        fail Error {
+            at: if own.is_some() { "score.arrange.key" } else { "treatment.key" }
+            message: if written == "" { "the arranger needs a key; write one like \"F# minor\"" } else { "\"$written\" has no key in it; write one like \"F# minor\"" }
+        }
+    }
+    let progression = texts(opts, "progression", at)?
+    for i in 0..progression.len() {
+        if numeral_degree(progression[i]).is_none() {
+            fail Error { at: "$at.progression[$i]", message: "\"${progression[i]}\" is not a roman numeral from I to VII, like \"vi\"" }
+        }
+    }
+    let motif: Vec<i64> = []
+    for n in numbers(opts, "motif", at)? { motif.push(std.f64.floor(n).to_i64()) }
+    if motif.len() > 4 { fail Error { at: "$at.motif", message: "write at most 4 scale degrees, like [0, 2, 4, 1]" } }
+    let payoff: Option<f64> = .None
+    if text(treatment, "payoff", "treatment")? is .Some(id) {
+        let events = list(raw, "events", "")?
+        for i in 0..events.len() {
+            if (text(events[i], "id", "events[$i]")? ?? "") == id {
+                // Snapped like the event, but not swung or nudged: the music stays on the beat, and
+                // swings when it's placed
+                payoff = .Some(g.point(g.spec(events[i], "at", "events[$i]")?, read_snap(events[i], "events[$i]")?).beat)
+                break
+            }
+        }
+    }
+    Arrange {
+        grid: g.clone(), key, progression: move progression, motif: move motif
+        density: num(opts, "density", at)?
+        // Not the synth's 0.42: phone speakers drop the sub, so a hotter bass only buys a quieter master
+        bass: num(opts, "bassGain", at)? ?? 0.26
+        fills: flag(opts, "fills", at)? ?? true
+        register: num(opts, "register", at)? ?? 0.0
+        payoff
+        shape: text(treatment, "payoffShape", "treatment")? ?? "lift"
+        style: style.clone()
+        total_beats
+        seed: num(raw, "seed", "")? ?? 7.0
+    }
+}
+
+/// How many divisions of a beat an event snaps to.
+priv fn read_snap(event: std.json.Value, at: str) -> Option<f64> fails { Error } {
+    match choice(event, "snap", at, ["beat", "half", "quarter", "none"])? ?? "none" { "beat" => .Some(1.0), "half" => .Some(2.0), "quarter" => .Some(4.0), _ => .None }
+}
+
+priv fn read_events(g: Grid, raw: std.json.Value, total_frames: i64) -> Vec<Sheet.Event> fails { Error } {
+    let out: Vec<Sheet.Event> = []
+    let seen: Map<str, u64> = []
+    let items = list(raw, "events", "")?
+    for i in 0..items.len() {
+        let x = items[i]
+        let at = "events[$i]"
+        let id = text(x, "id", at)? ?? ""
+        if id == "" { fail Error { at: "$at.id", message: "give the event an id of its own, like \"logo.hit\"" } }
+        if seen.lookup(id) is .Some(first) { fail Error { at: "$at.id", message: "\"$id\" is already the id of events[$first]; ids must be unique" } }
+        seen.insert(id.clone(), i)
+
+        let start = g.swung(g.spec(x, "at", at)?, read_snap(x, at)?)
+        let nudge = num(x, "nudgeFrames", at)? ?? 0.0
+        if nudge != std.f64.floor(nudge) {
+            fail Error { at: "$at.nudgeFrames", message: "write a whole number of frames, like -4, not ${js_number(nudge)}" }
+        }
+        if nudge != 0.0 { start = g.at_frame(start.frame + nudge.to_i64()) }
+        if start.frame < 0 || start.frame >= total_frames {
+            fail Error { at: "$at.at", message: "\"$id\" lands on frame ${start.frame}, outside the film's 0 to ${total_frames - 1}; move it or lengthen the film" }
+        }
+        let frames = num(x, "durFrames", at)?
+        let in_beats = num(x, "durBeats", at)?
+        let in_sec = num(x, "durSec", at)?
+        let dur = if frames is .Some(n) { js_round(n) }
+            else if in_beats is .Some(n) { g.beats_to_frames(n) }
+            else if in_sec is .Some(n) { js_round(n * g.fps) }
+            else { 0 }
+        let end = std.num.min(total_frames, start.frame + dur)
+        let visual = object(x, "visual", at)?
+        let audio = object(x, "audio", at)?
+        let sync = object(x, "sync", at)?
+        let on_sync = "$at.sync"
+        check_audio(audio, "$at.audio")?
+        out.push(Sheet.Event {
+            id: move id
+            frame: start.frame, sec: start.sec, sample: start.sample, beat: start.beat
+            nudge_frames: nudge.to_i64()
+            dur_frames: dur, dur_sec: g.secs(dur)
+            end_frame: end, end_sec: g.secs(end)
+            sync: Sheet.Sync {
+                tolerance_frames: num(sync, "toleranceFrames", on_sync)? ?? 1.0
+                check_visual: flag(sync, "checkVisual", on_sync)? ?? !visual.is_null()
+                check_audio: flag(sync, "checkAudio", on_sync)? ?? !audio.is_null()
+                lead: flag(sync, "lead", on_sync)? ?? false
+            }
+            visual: move visual
+            audio: move audio
+            voice: .None
+        })
+    }
+    out.sort_by { a, b => a.frame.cmp(b.frame) }
+    out
+}
+
+/// The `audio` fields this package acts on. The rest pass through to the synth.
+priv fn check_audio(audio: std.json.Value, at: str) fails { Error } {
+    let _ = choice(audio, "hit", at, ["stab", "accent", "drop"])?
+    let _ = text(audio, "voice", at)?
+    let _ = text(audio, "voiceId", at)?
+    let .Some(tune) = field(audio, "tune") else { return }
+    if !tune.is_bool() { let _ = choice(audio, "tune", at, ["root", "third", "fifth"])? }
+}
+
+priv fn place_notes(g: Grid, notes: Vec<DraftNote>) -> Vec<Sheet.Note> {
+    let out: Vec<Sheet.Note> = []
+    for n in notes {
+        let at = g.swung(n.at)
+        let dur = g.beats_to_frames(n.dur_beats)
+        out.push(Sheet.Note {
+            frame: at.frame, sec: at.sec, sample: at.sample, dur_frames: dur, dur_sec: g.secs(dur)
+            midi: n.midi, gain: n.gain, instrument: n.instrument.clone(), pan: n.pan
+        })
+    }
+    out
+}
+
+/// The chord sounding on `frame`.
+priv fn chord_under(chords: Vec<Sheet.Chord>, frame: i64) -> Option<u64> {
+    for i in 0..chords.len() { if chords[i].from_frame <= frame && frame < chords[i].to_frame { return .Some(i) } }
+    .None
+}
+
+priv fn number_value(n: f64) -> std.json.Value { .Number { value: std.json.Number { text: js_number(n) } } }
+
+priv fn numbers_value(ns: Vec<f64>) -> std.json.Value {
+    let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for n in ns { items.push(number_value(n)) }
+    .List { items: move items }
+}
+
+/// Where the event sits in `cues.json`, which the sheet's frame order loses.
+priv fn written_index(raw: std.json.Value, id: str) -> u64 fails { Error } {
+    let items = list(raw, "events", "")?
+    for i in 0..items.len() { if (text(items[i], "id", "")? ?? "") == id { return i } }
+    items.len()
+}
+
+/// `audio.hit`: a composed response on the event. A `stab` or `accent` takes the chord under it; a
+/// `drop` silences the whole score for the beat before.
+priv fn voice_hits(g: Grid, raw: std.json.Value, mut events: Vec<Sheet.Event>, mut score: Sheet.Score, key: str) fails { Error } {
+    for e in mut events {
+        let .Some(hit) = text(e.audio, "hit", "")? else { continue }
+        if hit == "drop" {
+            // Silence has nothing to hear on its frame, unless the event also carries a sound
+            if !truthy(e.audio, "sfx") && !truthy(e.audio, "file") && !truthy(e.audio, "voice") { e.sync.check_audio = false }
+            let from = std.num.max(0, e.frame - js_round(g.frames_per_beat))
+            score.dynamics.push(Sheet.Dynamic { from_frame: from, to_frame: e.frame, from_sec: from.to_f64() / g.fps, to_sec: e.sec, gain_db: -40.0, lowpass_hz: .None })
+        }
+        if chord_under(score.chords, e.frame) is .Some(i) {
+            e.audio = with_key(e.audio.clone(), "hitMidi", numbers_value(score.chords[i].midi))
+        } else if hit != "drop" {
+            // No chord under it (a fitted track, an unarranged score): the key's tonic triad, so a
+            // stab over produced music still lands in key
+            let .Some(k) = Key.read(key) else {
+                fail Error { at: "events[${written_index(raw, e.id)?}].audio.hit", message: "\"$hit\" has no chord under it to play; set score.key or treatment.key, like \"F# minor\"" }
+            }
+            let third: i64 = if k.mode is .Minor | .Dorian { 3 } else { 4 }
+            let midi: Vec<f64> = []
+            for m in [60 + k.tonic, 60 + k.tonic + third, 60 + k.tonic + 7] { midi.push((if m > 69 { m - 12 } else { m }).to_f64()) }
+            e.audio = with_key(e.audio.clone(), "hitMidi", numbers_value(midi))
+        }
+    }
+}
+
+/// `audio.tune`: the pitch class of the chord tone a tonal cue should sound.
+priv fn tune_cues(mut events: Vec<Sheet.Event>, chords: Vec<Sheet.Chord>) {
+    for e in mut events {
+        if !truthy(e.audio, "tune") { continue }
+        let .Some(i) = chord_under(chords, e.frame) else { continue }
+        let midi = chords[i].midi
+        let root = wrap((chords[i].root ?? lowest(midi)).to_i64(), 12)
+        // The third or fifth as the chord has it: major before minor, perfect before altered
+        let wanted: Vec<i64> = match e.audio.get_view("tune") {
+            .Some(v) => match v.as_str() ?? "" { "third" => [4, 3], "fifth" => [7, 6, 8], _ => [] },
+            .None => [],
+        }
+        let pick: i64 = 0
+        for w in wanted {
+            if midi.any({ m => wrap(m.to_i64() - root, 12) == w }) { pick = w; break }
+        }
+        e.audio = with_key(e.audio.clone(), "tunePc", number_value(wrap(root + pick, 12).to_f64()))
+    }
+}
+
+/// A voice line's cache key: its text, voice, model and settings. `cue voice` names takes by it.
+pub fn voice_key(line: str, voice_id: str, voice: std.json.Value) -> str fails { Error } {
+    let model = text(voice, "model", "voice")? ?? DEFAULT_VOICE_MODEL
+    let speed = num(voice, "speed", "voice")? ?? 1.0
+    // Eleven v3 and v4 ignore speed: a changed one would only buy the same take again
+    if speed != 1.0 && (model.starts_with("eleven_v3") || model.starts_with("eleven_v4")) {
+        fail Error { at: "voice.speed", message: "$model ignores speed; pace the line with punctuation, or set voice.model to \"eleven_multilingual_v2\" or \"eleven_flash_v2_5\"" }
+    }
+    let o = Out.new(false)
+    o.open('{')
+    o.str("text", line)
+    o.str("voiceId", voice_id)
+    o.key("settings")
+    o.open('{')
+    o.str("model", model)
+    o.num("stability", num(voice, "stability", "voice")? ?? 0.45)
+    o.num("similarity", num(voice, "similarity", "voice")? ?? 0.75)
+    o.num("style", num(voice, "style", "voice")? ?? 0.0)
+    o.num("speed", speed)
+    // Its own seed: changing the film's must not buy every take again
+    o.num("seed", num(voice, "seed", "voice")? ?? 42.0)
+    o.close('}')
+    o.close('}')
+    let digest = std.enc.hex_str(std.crypto.sha256(o.finish()))
+    digest[0..16].clone()
+}
+
+/// Joins each `audio.voice` event to its generated take: the file, where speech starts in it, its
+/// length, and word timings on the film clock.
+priv fn attach_takes(g: Grid, mut events: Vec<Sheet.Event>, voice: std.json.Value, inputs: Inputs, total_frames: i64) fails { Error } {
+    let manifest: std.json.Value = .Null
+    let film_voice = text(voice, "voiceId", "voice")? ?? DEFAULT_VOICE_ID
+    for e in mut events {
+        if !truthy(e.audio, "voice") { continue }
+        if manifest.is_null() && inputs.voice_manifest.trim().len() > 0 { manifest = parse(inputs.voice_manifest, VOICE_MANIFEST)? }
+        let line = text(e.audio, "voice", "")? ?? ""
+        let key = voice_key(line, text(e.audio, "voiceId", "")? ?? film_voice, voice)?
+        let take: Option<Sheet.Take> = .None
+        if field(manifest, e.id) is .Some(m) { take = read_take(g, e, m, key, inputs)? }
+        if take is .Some(t) {
+            // The event lasts at least as long as its take: an authored entrance can be shorter
+            let frames = js_round(t.dur_sec * g.fps)
+            if e.dur_frames == 0 || e.dur_frames < frames {
+                e.dur_frames = frames
+                e.dur_sec = g.secs(frames)
+                e.end_frame = std.num.min(total_frames, e.frame + frames)
+                e.end_sec = g.secs(e.end_frame)
+            }
+        }
+        e.voice = .Some(Sheet.Voice { key: move key, take: move take })
+    }
+}
+
+/// The take, or `.None` when the line changed since it was made or its file is gone.
+priv fn read_take(g: Grid, e: Sheet.Event, m: std.json.Value, key: str, inputs: Inputs) -> Option<Sheet.Take> fails { Error } {
+    let at = "$VOICE_MANIFEST ${e.id}"
+    if (text(m, "key", at)? ?? "") != key { return .None }
+    let file = text(m, "file", at)? ?? ""
+    if !inputs.voice_files.contains(file) { return .None }
+    let lead = needed(m, "leadSec", at)?
+    let words: Vec<Word> = []
+    let items = list(m, "words", at)?
+    for i in 0..items.len() {
+        let here = "$at.words[$i]"
+        let start = needed(items[i], "start", here)?
+        let end = needed(items[i], "end", here)?
+        words.push(Word {
+            text: text(items[i], "w", here)? ?? ""
+            sec: to_fixed(std.f64.max(e.sec, e.sec + start - lead), 4)
+            end_sec: to_fixed(std.f64.max(e.sec, e.sec + end - lead), 4)
+        })
+    }
+    .Some(Sheet.Take { file: move file, lead_sec: lead, dur_sec: to_fixed(needed(m, "durSec", at)? - lead, 6), words: move words })
+}
+
+priv fn needed(obj: std.json.Value, key: str, path: str) -> f64 fails { Error } {
+    if num(obj, key, path)? is .Some(n) { return n }
+    fail Error { at: at_key(path, key), message: "the take has no \"$key\"; run `cue voice` again" }
+}

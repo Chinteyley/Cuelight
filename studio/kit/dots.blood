@@ -1,0 +1,92 @@
+/// A picture made of dots that fly into another picture: a flock, a pointillist drawing, a brand's
+/// mark that gathers from dust.
+///
+/// ```blood
+/// // Once, in the film's setup: finding the dots inside a shape is slow
+/// let word = dots_in(world.letters("hello", face).loops, rect(140.0, 480.0, 800.0, 300.0), 9.0, up: true)
+/// let dust = dots_over(rect(0.0, 0.0, 1080.0, 1350.0), 2400)
+/// // Then on every frame
+/// flock(mut c, s.dust, s.word, s.cue.since(at, s.gather), INK)
+/// ```
+namespace kit
+
+/// Dots scattered evenly over a rectangle.
+pub fn dots_over(r: draw.Rect, count: u64, seed: u32 = 3) -> Vec<(f64, f64)> {
+    // Each next dot steps by the golden ratio's cousins, which leaves no clumps and no grid
+    [(r.x + r.w * std.f64.fract(dice(seed, 0) + 0.7548776662 * i.to_f64()), r.y + r.h * std.f64.fract(dice(seed, 1) + 0.5698402910 * i.to_f64())) for i in 0..count]
+}
+
+@derive(Copy)
+pub struct Fill {
+    /// The outline's y grows upwards, as in 3D.
+    pub up: bool = false
+    /// How far each dot strays from the grid, as a share of `step`.
+    pub loose: f64 = 0.35
+    pub seed: u32 = 5
+}
+
+/// Dots about `step` apart inside closed outlines, which are scaled to fit `r`. An outline inside
+/// another is a hole. Get the outlines from `world.letters`, `world.logo`, or list the corners.
+pub fn dots_in(loops: [Vec<(f64, f64)>], r: draw.Rect, step: f64, how: Fill = Fill {}) -> Vec<(f64, f64)> {
+    let (x0, y0, x1, y1) = (1e30f64, 1e30f64, -1e30f64, -1e30f64)
+    for l in loops { for (x, y) in l {
+        x0 = std.f64.min(x0, x); y0 = std.f64.min(y0, y); x1 = std.f64.max(x1, x); y1 = std.f64.max(y1, y)
+    } }
+    let out: Vec<(f64, f64)> = []
+    if x1 <= x0 || y1 <= y0 || step <= 0.0 { return out }
+    let k = std.f64.min(r.w / (x1 - x0), r.h / (y1 - y0))
+    let left = r.x + (r.w - (x1 - x0) * k) * 0.5
+    let top = r.y + (r.h - (y1 - y0) * k) * 0.5
+    let rows = ((y1 - y0) * k / (step * 0.866)).to_u64() + 1
+    let cols = ((x1 - x0) * k / step).to_u64() + 1
+    for row in 0..rows {
+        let y = (row.to_f64() + 0.5) * step * 0.866
+        let v = if how.up { y1 - y / k } else { y0 + y / k }
+        // Where this row crosses an outline, going up or down
+        let marks: Vec<(f64, i64)> = []
+        for l in loops { for i in 0..l.len() {
+            let (ax, ay) = l[i]
+            let (bx, by) = l[(i + 1) % l.len()]
+            if (ay <= v) != (by <= v) { marks.push((ax + (v - ay) / (by - ay) * (bx - ax), if by > ay { 1i64 } else { -1i64 })) }
+        } }
+        for col in 0..cols {
+            let x = (col.to_f64() + if row % 2 == 1 { 0.75 } else { 0.25 }) * step
+            let turns = 0i64
+            for (mx, way) in marks { if mx <= x0 + x / k { turns += way } }
+            if turns == 0 { continue }
+            let n = row * 4096 + col
+            let stray = how.loose * step
+            out.push((left + x + (dice(how.seed, n) - 0.5) * stray, top + y + (dice(how.seed + 1, n) - 0.5) * stray))
+        }
+    }
+    out
+}
+
+@derive(Copy)
+pub struct Flock {
+    /// Each dot's radius; they vary by about a third around it.
+    pub size: f64 = 3.2
+    /// Seconds one dot flies, and seconds between the first leaving and the last.
+    pub flight: f64 = 0.9
+    pub spread: f64 = 0.5
+    /// How high the paths bend, as a share of their length.
+    pub lift: f64 = 0.14
+    /// How far dots drift while they wait.
+    pub sway: f64 = 1.6
+    pub seed: u32 = 9
+}
+
+/// Dots at `from` that fly to `to`, starting on the cue. Either may have more: spare dots split or
+/// join on the way, so nothing pops.
+pub fn flock(mut c: draw.Canvas, from: [(f64, f64)], to: [(f64, f64)], t: f64, p: draw.Paint, how: Flock = Flock {}) {
+    if from.is_empty() || to.is_empty() { return }
+    let n = std.num.max(from.len(), to.len())
+    for i in 0..n {
+        let luck = dice(how.seed, i)
+        let turn = dice(how.seed + 1, i)
+        let q = ease((t - how.spread * (0.35 * i.to_f64() / n.to_f64() + 0.65 * luck)) / how.flight)
+        let (x, y) = arc(q, from[i * from.len() / n], to[i * to.len() / n], how.lift * (2.0 * turn - 0.6))
+        let around = t * (0.7 + luck) + turn * 6.2832
+        c.circle(x + how.sway * std.f64.sin(around), y + how.sway * std.f64.cos(around * 0.83), how.size * (0.68 + 0.64 * turn), p)
+    }
+}

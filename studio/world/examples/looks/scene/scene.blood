@@ -1,0 +1,4 @@
+/// Seven 3D looks to copy from: `cue sheet world/examples/looks`.
+namespace scene
+
+pub fn main() -> u8 { provide { film.Live } { film.run({ move f => try world.looks_setup(move f) }, world.looks) } }

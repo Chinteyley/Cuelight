@@ -1,0 +1,151 @@
+namespace world
+
+pub struct Looks {
+    cue: cues.Cue
+    glaze: cues.Event, candle: cues.Event, beam: cues.Event, films: cues.Event, crowd: cues.Event, flag: cues.Event, shapes: cues.Event
+}
+
+pub fn looks_setup(move f: film.Film) -> Looks fails { cues.Error } {
+    Looks {
+        glaze: f.cue.event("glaze")?, candle: f.cue.event("candle")?, beam: f.cue.event("beam")?, films: f.cue.event("films")?
+        crowd: f.cue.event("crowd")?, flag: f.cue.event("flag")?, shapes: f.cue.event("shapes")?, cue: f.cue
+    }
+}
+
+pub fn looks(s: Looks, at: cues.Time, mut c: draw.Canvas) needs { World, draw.Stage } {
+    // Light that has been through wax needs more samples to settle
+    let dim = s.cue.since(at, s.candle) >= 0.0 && s.cue.since(at, s.beam) < 0.0
+    let picture = shot("looks", at, c.w, c.h, samples: if dim { 128 } else { 0 }) { at =>
+        if s.cue.since(at, s.shapes) >= 0.0 { shapes_look(s.cue.since(at, s.shapes)) }
+        else if s.cue.since(at, s.flag) >= 0.0 { flag_look(s.cue.since(at, s.flag)) }
+        else if s.cue.since(at, s.crowd) >= 0.0 { crowd_look(s.cue.since(at, s.crowd)) }
+        else if s.cue.since(at, s.films) >= 0.0 { films_look(s.cue.since(at, s.films)) }
+        else if s.cue.since(at, s.beam) >= 0.0 { beam_look(s.cue.since(at, s.beam)) }
+        else if s.cue.since(at, s.candle) >= 0.0 { candle_look(s.cue.since(at, s.candle)) }
+        else { glaze_look(s.cue.since(at, s.glaze)) }
+    }
+    c.image(picture, draw.rect(0.0, 0.0, c.w, c.h))
+}
+
+// --- 1: a material written in the film's own Metal, lit by a room that turns ------------------
+
+fn glaze_look(t: f64) -> Scene needs { World, draw.Stage } {
+    let s = Scene.new(Camera { at: (0.04, 0.17, 0.62), to: (0.0, 0.064, 0.0), lens: 84.0, fstop: 5.6 }, Sky { level: 1.0, around: .Some(WINDOW), turn: 30.0 + 12.0 * t })
+    s.cyclorama(draw.hex(0xD9D2C6))
+    stand_vase(mut s, t, at(0.0, 0.0, 0.0).yaw(20.0 * t))
+    s
+}
+
+fn stand_vase(mut s: Scene, t: f64, where_: Place) needs { World } {
+    // Outside from the foot up, over the lip, and down the neck
+    let shape = lathe(rounded([(0.0, 0.0), (0.024, 0.0), (0.029, 0.003), (0.034, 0.010), (0.038, 0.020), (0.0405, 0.031), (0.041, 0.042), (0.0395, 0.053), (0.036, 0.064), (0.031, 0.075), (0.0255, 0.085), (0.021, 0.094), (0.0185, 0.102), (0.018, 0.109), (0.0195, 0.116), (0.0235, 0.123), (0.0215, 0.124), (0.017, 0.116), (0.0155, 0.108), (0.0, 0.102)]), 0.0012)
+    s.add(shape, Material { shader: .Some(shader("scene/glaze.metal", t, [0.7])), ..plastic() }, where_)
+}
+
+/// The same outline with its corners cut off twice, so it turns without edges.
+fn rounded(line: [(f64, f64)]) -> Vec<(f64, f64)> {
+    let now = [p for p in line]
+    for _ in 0..2 {
+        let next: Vec<(f64, f64)> = [now[0]]
+        for i in 1..now.len() {
+            let (ax, ay) = now[i - 1]
+            let (bx, by) = now[i]
+            next.push((ax * 0.75 + bx * 0.25, ay * 0.75 + by * 0.25))
+            next.push((ax * 0.25 + bx * 0.75, ay * 0.25 + by * 0.75))
+        }
+        next.push(now[now.len() - 1])
+        now = move next
+    }
+    now
+}
+
+// --- 2: a flame that lights the wax from inside, and the haze around it -----------------------
+
+fn candle_look(t: f64) -> Scene needs { World, draw.Stage } {
+    let s = Scene.new(Camera { at: (0.05, 0.16, 0.50), to: (0.0, 0.072, 0.0), lens: 62.0, fstop: 4.0 }, Sky { level: 0.02 })
+    s.desk()
+    s.fog = .Some(Fog { density: 0.35 })
+    // It flickers slowly, and never by much
+    let burn = 1.0 + 0.07 * std.f64.sin(t * 9.0) + 0.05 * std.f64.sin(t * 14.3 + 1.0)
+    let flame = Light { level: 110.0 * burn, color: draw.hex(0xFFB161) }
+    let candle = lathe([(0.0, 0.0), (0.030, 0.0), (0.030, 0.097), (0.028, 0.099), (0.024, 0.093), (0.012, 0.088), (0.0, 0.087)], 0.0015)
+    s.add(candle, Material { deep: 0.012, ..wax() }, at(0.0, 0.0, 0.0))
+    s.add(cylinder(0.0007, 0.012), rubber(), at(0.0, 0.093, 0.0))
+    s.add(lathe([(0.0, 0.0), (0.0034, 0.004), (0.0040, 0.009), (0.0020, 0.019), (0.0, 0.026)], 0.001), light(flame.level, flame.color), at(0.0006 * std.f64.sin(t * 5.0), 0.099, 0.0))
+    s
+}
+
+// --- 3: a lamp through moving mist -------------------------------------------------------------
+
+fn beam_look(t: f64) -> Scene needs { World, draw.Stage } {
+    let s = Scene.new(Camera { at: (0.12 - 0.06 * t, 0.50, 2.3), to: (0.0, 0.42, 0.0), lens: 58.0 }, Sky { level: 0.06 })
+    s.add(floor(8.0, 8.0), backdrop(draw.hex(0x5E5B57)))
+    s.add(block(8.0, 4.0, 0.1), backdrop(draw.hex(0x4C5157)), at(0.0, 2.0, -1.4))
+    s.add(block(0.24, 0.34, 0.24, 0.004), plastic(draw.hex(0xCFC8BB)), at(0.0, 0.17, 0.0).yaw(28.0))
+    stand_vase(mut s, t, at(0.0, 0.34, 0.0).stretch(2.2, 2.2, 2.2))
+    s.spot(20.0, (-0.85, 1.75, 0.25), (0.0, 0.42, 0.0), Light { level: 5.0, color: draw.hex(0xFFE9CC) })
+    s.fog = .Some(Fog { density: 0.4, clouds: 0.5, size: 0.35, drift: math.Vec3.new(0.10, 0.02, 0.0) })
+    s
+}
+
+// --- 4: colour from a soap film, and from glass that splits white light ------------------------
+
+fn films_look(t: f64) -> Scene needs { World, draw.Stage } {
+    let s = Scene.new(Camera { at: (0.0, 0.13, 0.46), to: (0.0, 0.060, 0.0), lens: 84.0 }, Sky { level: 0.5, around: .Some(STUDIO), turn: 6.0 * t })
+    s.add(sweep(4.0, 2.0, 2.0, 0.3), backdrop(draw.hex(0x2A2D33)), at(0.0, 0.0, -0.3))
+    // Pale lines for the glass to take apart
+    for i in 0..5 { s.add(block(0.0014, 0.0006, 0.26, 0.0002), backdrop(draw.hex(0xCFCBC2)), at((i.to_f64() - 2.0) * 0.022, 0.0003, -0.02)) }
+    let clear = Material { rough: 0.005, absorb: math.Vec3.ZERO, ..glass() }
+    s.add(ball(0.030), Material { thin: true, film: 420.0, ior: 1.33, ..clear }, at(-0.024, 0.090 + 0.006 * std.f64.sin(t * 1.3), -0.02))
+    s.add(ball(0.017), Material { thin: true, film: 360.0, ior: 1.33, ..clear }, at(0.036, 0.118 + 0.005 * std.f64.sin(t * 1.6 + 1.0), -0.03))
+    let wedge = slab(polygon([(-0.026, -0.0135), (0.026, -0.0135), (0.0, 0.0315)]), 0.07, 0.0008)
+    s.add(wedge, Material { prism: 0.05, ior: 1.6, ..clear }, at(0.012, 0.0137, 0.02).yaw(62.0 + 8.0 * t))
+    s.sun(-60.0, 35.0, Light { level: 1.0 })
+    s
+}
+
+// --- 5: twenty thousand beads, each with its own place and colour -------------------------------
+
+const BEADS: u64 = 20000
+
+fn crowd_look(t: f64) -> Scene needs { World, draw.Stage } {
+    let s = Scene.new(Camera { at: (0.0, 0.52, 1.05), to: (0.0, 0.06, 0.0), lens: 46.0, fstop: 5.6 }, Sky { level: 0.4, around: .Some(STUDIO) })
+    s.cyclorama(draw.hex(0xE2DDD3))
+    s.crowd(ball(0.0024), plastic(draw.WHITE), BEADS) { i => bead_at(i, t) }
+    s
+}
+
+/// The seeds of a sunflower, with a wave running out from the middle.
+fn bead_at(i: u64, t: f64) -> One {
+    let k = std.f64.sqrt((i.to_f64() + 0.5) / BEADS.to_f64())
+    let a = i.to_f64() * 2.399963
+    let r = 0.36 * k
+    let up = 0.05 * std.f64.pow(std.f64.max(std.f64.cos((r - 0.22 * t) * 17.0), 0.0), 2.0)
+    let warm = up / 0.05
+    One { place: at(r * std.f64.cos(a), 0.0024 + up, r * std.f64.sin(a)), tint: draw.Color { r: 0.20 + 0.62 * warm, g: 0.34 + 0.05 * warm, b: 0.42 - 0.22 * warm, a: 1.0 } }
+}
+
+// --- 6: cloth in the wind -----------------------------------------------------------------------
+
+fn flag_look(t: f64) -> Scene needs { World, draw.Stage } {
+    let s = Scene.new(Camera { at: (0.1, 0.50, 1.55), to: (0.02, 0.50, 0.0), lens: 50.0 }, Sky { level: 0.45 })
+    s.cyclorama(draw.hex(0xE6E1D8), 1.0)
+    s.sun(-40.0, 40.0, Light { level: 1.0 })
+    s.add(cylinder(0.006, 0.86), steel(), at(-0.262, 0.43, 0.0))
+    s.add(poster(0.5, 0.32).fine(0.012).flag(t, 46.0), Material { thin: true, soft: 0.3, ..paper(draw.hex(0xC4482E)) }, at(0.0, 0.67, 0.0))
+    s
+}
+
+// --- 7: shapes that twist, bend, ripple and turn into each other ---------------------------------
+
+fn shapes_look(t: f64) -> Scene needs { World, draw.Stage } {
+    let k = 0.5 - 0.5 * std.f64.cos(t * 2.0)
+    let s = Scene.new(Camera { at: (0.0, 0.19, 0.66), to: (0.0, 0.062, 0.0), lens: 66.0 }, Sky { level: 0.55, around: .Some(STUDIO) })
+    s.cyclorama(draw.hex(0xE6E1D8))
+    s.add(block(0.028, 0.13, 0.028, 0.002).fine(0.006).twist(140.0 * k), plastic(draw.hex(0x2E5E8C)), at(-0.072, 0.065, 0.0))
+    s.add(block(0.040, 0.12, 0.004, 0.001).fine(0.006).bend(100.0 * k), plastic(draw.hex(0xD8A23A)), at(-0.020, 0.06, -0.01).yaw(65.0))
+    let can = cylinder(0.024, 0.09, 0.004).fine(0.005)
+    s.add(can.clone().toward(can.twist(90.0).ripple(0.0, 0.010, 0.06), k), plastic(draw.hex(0xC4532E)), at(0.042, 0.045, 0.0))
+    s.add(floor(0.075, 0.075).fine(0.004).ripple(t, 0.004, 0.03, 0.05), Material { thin: true, ..paper() }, at(0.0, 0.004, 0.085).yaw(20.0))
+    s
+}

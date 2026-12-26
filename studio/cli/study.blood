@@ -1,0 +1,28 @@
+/// `cue study`: how someone else's edit carries the eye and ear across its cuts
+/// (`references/editing.md`, "Study a reference").
+namespace studio.cli
+
+pub fn study(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let usage = "cue study <reference.mp4> [--out <folder>] [--bpm N] [--crop x,y,w,h]"
+    let w = Words { list: args }
+    let named = w.value("--out", usage)?
+    let bpm = w.number("--bpm", usage)?
+    let crop = w.value("--crop", usage)?
+    let .Some(file) = w.word() else { fail misused("the video is missing", usage) }
+    w.done(usage)?
+    let video = absolute(file)?
+    if !std.sys.Fs.exists(video)? { fail misused("there is no $video", usage) }
+    let out = if named is .Some(path) { absolute(path)? } else {
+        let name = leaf(video)
+        "${home()?}/studies/${slugged(name[0..name.len() - extension(name).len()].clone())}"
+    }
+    std.sys.Fs.make_dir_all(out)?
+    let seams: Vec<str> = [video.clone(), "--sheet", "$out/seams.png", "--json", "$out/seams.json"]
+    if bpm is .Some(x) { seams.push("--bpm"); seams.push(plain(x)) }
+    // One word, so that a value can't be read as an option
+    if crop is .Some(box) { seams.push("--crop=$box") }
+    let code = script("seams.py", seams)?
+    if code != 0 { fail Stop { why: "", code } }
+    ffmpeg("make the contact sheet", ["-i", video, "-vf", "fps=1,scale=240:-2,tile=8x8:padding=4:color=0x0b0b0f", "-frames:v", "1", "$out/contact.png"])?
+    say("study -> $out (seams.png, seams.json, contact.png)")?
+}

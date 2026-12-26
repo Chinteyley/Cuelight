@@ -1,0 +1,166 @@
+/// Particles by the ten thousand, drawn on the GPU: sparks, dust, snow, confetti, and pictures that
+/// blow away or gather from nothing. Where each one is depends only on its number and `t`, and it is
+/// blurred along its own path. For a few hundred dots that must sit in exact places see `flock`.
+///
+/// ```blood
+/// spray(mut c, t, .Point { x: 540.0, y: 900.0 }, [WHITE, AMBER, RUST], speed: 900.0, gravity: 1400.0)
+/// let word = c.capture(box) { c => show(mut c, title, ink(INK)) }
+/// scatter(mut c, t, word, box)                                    // the word blows away from its cue on
+/// reform(mut c, t, word, box, mark, logo_box)                     // or turns into the logo
+/// ```
+namespace kit
+
+/// Where particles start.
+pub enum Source {
+    Point { x: f64, y: f64 }
+    Line { x0: f64, y0: f64, x1: f64, y1: f64 }
+    /// An ellipse that fills `r`; `hollow` 0.9 leaves only its rim.
+    Round { r: draw.Rect, hollow: f64 }
+    Box { r: draw.Rect }
+    /// Wherever a picture has something: letters, a logo, a shape from `c.capture`. Particles take
+    /// its colours when none are given.
+    Ink { picture: draw.Image, r: draw.Rect }
+}
+
+pub struct Spray {
+    /// How many there are, or how many live at once when they keep coming.
+    pub count: u64 = 3000
+    /// Seconds over which they start. 0 is one burst; [[FOREVER]] never stops.
+    pub until: f64 = 0.0
+    /// The longest any lives, and how much shorter some are, as a share.
+    pub life: f64 = 1.4
+    pub life_vary: f64 = 0.55
+    /// Units a second at the start, and how much slower some are.
+    pub speed: f64 = 320.0
+    pub speed_vary: f64 = 0.85
+    /// Which way, in radians (0 right, pi/2 down), and how wide the fan is.
+    pub toward: f64 = 0.0
+    pub fan: f64 = 6.2832
+    /// Units a second, each second. A stone filmed close falls at 1500 or more, ash at 60.
+    pub gravity: f64 = 0.0
+    /// How quickly the air stops it: 0.5 a stone, 3 a spark, 8 a feather.
+    pub drag: f64 = 2.0
+    /// Air that swirls: its speed, how large the swirls are and how fast they change.
+    pub wind: f64 = 0.0
+    pub wind_size: f64 = 320.0
+    pub churn: f64 = 0.35
+    /// Air that blows steadily, right and down.
+    pub push_x: f64 = 0.0
+    pub push_y: f64 = 0.0
+    /// Across, in canvas units. Then its share at the end of life, and how much smaller some are.
+    pub size: f64 = 5.0
+    pub end_size: f64 = 0.4
+    pub size_vary: f64 = 0.6
+    /// The shares of a life spent growing in and fading out.
+    pub grow: f64 = 0.04
+    pub fade: f64 = 0.5
+    /// 0 is a crisp dot, 1 a puff.
+    pub soft: f64 = 0.0
+    /// Draws this instead of a dot, turning up to `spin` radians a second.
+    pub sprite: Option<draw.Image> = .None
+    pub spin: f64 = 0.0
+    pub seed: u32 = 1
+}
+
+pub const FOREVER: f64 = 1e9
+
+/// Throws particles from somewhere, starting on the cue. `colors` run through each one's life.
+pub fn spray(mut c: draw.Canvas, t: f64, from: Source, colors: [draw.Color], how: Spray = Spray {}) {
+    if t < 0.0 || t > how.until + how.life { return }
+    let pictures: Vec<draw.Image> = []
+    let (kind, hollow, area) = match from {
+        .Line { x0, y0, x1, y1 } => (0.0f64, 0.0f64, rect(x0, y0, x1, y1))
+        .Point { x, y } => (0.0f64, 0.0f64, rect(x, y, x, y))
+        .Round { r, hollow } => (1.0f64, hollow, r)
+        .Box { r } => (2.0f64, 0.0f64, r)
+        .Ink { picture, r } => { pictures.push(picture); (3.0f64, 0.0f64, r) }
+    }
+    let sprite = 0.0f64
+    if how.sprite is .Some(p) {
+        pictures.push(p)
+        sprite = pictures.len().to_f64()
+    }
+    let last = std.f64.max((colors.len().to_f64() - 1.0), 1.0)
+    let stops: Vec<draw.Stop> = if colors.is_empty() { [draw.stop(0.0, WHITE)] } else { [draw.stop(i.to_f64() / last, colors[i]) for i in 0..colors.len()] }
+    let own = if colors.is_empty() && kind == 3.0 { 1.0 } else { 0.0 }
+    c.swarm(.Thrown, how.count, rect(area.x, area.y, 1.0, 1.0), t, how.seed, stops, pictures, [
+        area.x, area.y, area.w, area.h, kind, hollow, how.until, how.life, how.life_vary
+        how.speed, how.speed_vary, how.toward, how.fan, how.gravity, how.drag, how.wind, how.wind_size, how.churn
+        how.size, how.end_size, how.size_vary, how.grow, how.fade, how.soft, how.spin, sprite, own, how.push_x, how.push_y
+    ])
+}
+
+@derive(Copy)
+pub struct Dust {
+    pub count: u64 = 40000
+    /// One mote's size. Enough of them must touch to look like the picture they leave.
+    pub size: f64 = 3.0
+    /// Seconds a mote is in the air, and seconds between the first leaving and the last.
+    pub flight: f64 = 1.1
+    pub spread: f64 = 0.8
+    /// How far swirling air carries them off their way, and the size of the swirls.
+    pub wind: f64 = 110.0
+    pub wind_size: f64 = 260.0
+    /// Where the air takes a picture that blows away, or comes from when it gathers: right and down.
+    pub away_x: f64 = 260.0
+    pub away_y: f64 = -150.0
+    /// The way it crumbles, as in [[Front]].
+    pub angle: f64 = 0.0
+    pub rough: f64 = 0.45
+    pub lump: f64 = 170.0
+    /// How high paths arch on the way to another picture, as a share of their length.
+    pub lift: f64 = 0.10
+    pub seed: u32 = 1
+}
+
+priv const CRUMBLE: str = """
+// What hasn't left yet, or has already landed. The motes read the same front, so none is missing.
+float4 kit_crumble(Spot s) {
+    float when = s.num(1) * fx::front(s.p, s.size, s.num(2), s.num(3), s.num(4), s.num(5));
+    float t = s.t - when;
+    float there = s.num(0) > 0 ? smoothstep(-0.07, 0.02, t - s.num(6)) : 1 - smoothstep(0.0, 0.07, t);
+    return fx::straight(s.cut(0, s.uv)) * float4(1, 1, 1, there);
+}
+"""
+
+priv fn crumble(mut c: draw.Canvas, t: f64, pic: draw.Image, r: draw.Rect, landing: bool, how: Dust) needs { draw.Stage } {
+    c.shade(draw.Stage.program(CRUMBLE, "kit_crumble"), r, [if landing { 1.0 } else { 0.0 }, how.spread, how.angle, how.rough, how.lump, how.seed.to_f64(), how.flight], t: t, pictures: [pic])
+}
+
+priv fn carried(mut c: draw.Canvas, t: f64, a: draw.Image, ra: draw.Rect, b: draw.Image, rb: draw.Rect, ends: f64, how: Dust) {
+    c.swarm(.Carried, how.count, rect(ra.x, ra.y, 1.0, 1.0), t, how.seed, [draw.stop(0.0, WHITE)], [a, b], [
+        ra.x, ra.y, ra.w, ra.h, rb.x, rb.y, rb.w, rb.h, ends, how.flight, how.spread, how.wind, how.wind_size, how.size
+        how.away_x, how.away_y, how.angle, how.rough, how.lift, how.lump
+    ])
+}
+
+/// Seconds from the first mote leaving to the last landing.
+pub fn dust_time(how: Dust = Dust {}) -> f64 { how.flight + how.spread }
+
+/// A picture crumbles from its cue on and the air takes it. Draw nothing else in its place: this
+/// draws the part that still stands, too.
+pub fn scatter(mut c: draw.Canvas, t: f64, pic: draw.Image, r: draw.Rect, how: Dust = Dust {}) needs { draw.Stage } {
+    if t <= 0.0 { return c.image(pic, r) }
+    if t >= dust_time(how) { return }
+    if t < how.spread + 0.07 { crumble(mut c, t, pic, r, false, how) }
+    carried(mut c, t, pic, r, pic, r, 1.0, how)
+}
+
+/// Dust gathers into a picture, which is whole on the cue. It starts [[dust_time]] before.
+pub fn gather(mut c: draw.Canvas, t: f64, pic: draw.Image, r: draw.Rect, how: Dust = Dust {}) needs { draw.Stage } {
+    if t >= 0.0 { return c.image(pic, r) }
+    let u = t + dust_time(how)
+    if u <= 0.0 { return }
+    crumble(mut c, u, pic, r, true, how)
+    carried(mut c, u, pic, r, pic, r, 2.0, how)
+}
+
+/// One picture turns to dust from its cue on, and the dust forms the other: words become the logo.
+/// The second is whole after [[dust_time]]. Colours change on the way.
+pub fn reform(mut c: draw.Canvas, t: f64, from: draw.Image, at: draw.Rect, to: draw.Image, there: draw.Rect, how: Dust = Dust {}) needs { draw.Stage } {
+    if t <= 0.0 { return c.image(from, at) }
+    if t >= dust_time(how) { return c.image(to, there) }
+    if t < how.spread + 0.07 { crumble(mut c, t, from, at, false, how) }
+    crumble(mut c, t, to, there, true, how)
+    carried(mut c, t, from, at, to, there, 3.0, how)
+}

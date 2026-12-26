@@ -1,0 +1,275 @@
+/// Models made elsewhere: binary glTF (`.glb`), the format every 3D tool and shop exports. Sizes,
+/// parts, colours, textures, roughness, metal, clear coat and glass come along; animation, bones and
+/// compressed geometry do not.
+///
+/// ```blood
+/// let shoe = world.model("assets/shoe.glb")
+/// s.model(shoe, at(0.0, 0.0, 0.0).yaw(30.0), 0.12)
+/// ```
+namespace world
+
+struct Part { key: u64, matter: Material, m: math.Transform }
+
+/// A loaded file. Asking for the same one again on every frame is cheap: its geometry stays on the GPU.
+pub struct Model {
+    parts: Vec<Part>
+    /// The corners of its bounding box, in the file's own metres.
+    pub low: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub high: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+pub fn model(path: str) -> Model needs { World } { World.model(path) }
+
+/// Stands a model on the floor at `where_`, centred, scaled to be `tall` metres high (0 keeps the
+/// file's size). `finish` replaces every material in the file.
+pub fn Scene.model(mut s: Scene, m: Model, where_: Place = HERE, tall: f64 = 0.0, finish: Option<Material> = .None) {
+    let high = (m.high.y - m.low.y).to_f64()
+    let mid = m.low.add(m.high).scale(0.5)
+    let k = if tall > 0.0 && high > 0.0 { tall / high } else { 1.0 }
+    let base = where_.size(k).shift(-mid.x.to_f64(), -m.low.y.to_f64(), -mid.z.to_f64())
+    for p in m.parts {
+        let matter = if finish is .Some(f) { f } else { p.matter }
+        s.things.push(Thing { shape: Shape { key: p.key, make: .Loaded }, matter, m: s.pen.m.mul(base.m).mul(p.m) })
+    }
+}
+
+// --- reading --------------------------------------------------------------------------------
+
+/// One drawable piece: which primitive, and where its node puts it.
+struct Piece { mesh: u64, prim: u64, m: math.Transform }
+
+/// Numbers in the binary half: `count` items of `width` components, `step` bytes apart.
+struct Run { from: u64, count: u64, step: u64, width: u64, kind: u64, scaled: bool }
+
+priv fn num(v: std.json.Value, key: str, or: f64) -> f64 { if v.get_view(key) is .Some(n) { n.as_f64() ?? or } else { or } }
+priv fn index(v: std.json.Value, key: str) -> Option<u64> { if v.get_view(key) is .Some(n) { n.as_u64() } else { .None } }
+priv fn nth(v: std.json.Value, i: u64, or: f64) -> f64 { if v.at_view(i) is .Some(n) { n.as_f64() ?? or } else { or } }
+priv fn whole(v: std.json.Value, key: str) -> u64 { index(v, key) ?? 0 }
+
+fn u32_at(b: [u8], at: u64) -> u32 {
+    if at + 4 > b.len() { return 0 }
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+priv fn node_place(n: std.json.Value) -> math.Transform {
+    if n.get_view("matrix") is .Some(q) {
+        return math.Transform.from_cols(v3(nth(q, 0, 1.0), nth(q, 1, 0.0), nth(q, 2, 0.0)), v3(nth(q, 4, 0.0), nth(q, 5, 1.0), nth(q, 6, 0.0)), v3(nth(q, 8, 0.0), nth(q, 9, 0.0), nth(q, 10, 1.0)), v3(nth(q, 12, 0.0), nth(q, 13, 0.0), nth(q, 14, 0.0)))
+    }
+    let m = math.Transform {}
+    if n.get_view("translation") is .Some(t) { m = m.mul(math.Transform.from_translation(v3(nth(t, 0, 0.0), nth(t, 1, 0.0), nth(t, 2, 0.0)))) }
+    if n.get_view("rotation") is .Some(r) { m = m.mul(math.Transform.from_quat(math.Quat.from_xyzw(nth(r, 0, 0.0).to_f32(), nth(r, 1, 0.0).to_f32(), nth(r, 2, 0.0).to_f32(), nth(r, 3, 1.0).to_f32()))) }
+    if n.get_view("scale") is .Some(k) { m = m.mul(math.Transform.from_scale(v3(nth(k, 0, 1.0), nth(k, 1, 1.0), nth(k, 2, 1.0)))) }
+    m
+}
+
+priv fn walk(g: std.json.Value, node: u64, above: math.Transform, deep: u64, mut out: Vec<Piece>) {
+    let .Some(nodes) = g.get_view("nodes") else { return }
+    let .Some(n) = nodes.at_view(node) else { return }
+    let m = above.mul(node_place(n))
+    if index(n, "mesh") is .Some(k) {
+        if g.get_view("meshes") is .Some(all) { if all.at_view(k) is .Some(mesh) { if mesh.get_view("primitives") is .Some(ps) {
+            // Points and lines have no surface to light.
+            for i in 0..ps.len() { if ps.at_view(i) is .Some(p) { if num(p, "mode", 4.0) == 4.0 { out.push(Piece { mesh: k, prim: i, m }) } } }
+        } } }
+    }
+    if deep > 64 { return } // a file whose nodes contain each other
+    if n.get_view("children") is .Some(c) { for i in 0..c.len() { walk(g, nth(c, i, 0.0).to_u64(), m, deep + 1, mut out) } }
+}
+
+/// Every piece of the file's scene.
+fn pieces(g: std.json.Value) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let .Some(scenes) = g.get_view("scenes") else { return out }
+    let .Some(s) = scenes.at_view(whole(g, "scene")) else { return out }
+    let .Some(roots) = s.get_view("nodes") else { return out }
+    for i in 0..roots.len() { walk(g, nth(roots, i, 0.0).to_u64(), math.Transform {}, 0, mut out) }
+    out
+}
+
+fn run_of(g: std.json.Value, accessor: u64) -> Option<Run> {
+    let .Some(all) = g.get_view("accessors") else { return .None }
+    let .Some(a) = all.at_view(accessor) else { return .None }
+    let .Some(which) = index(a, "bufferView") else { return .None }
+    let .Some(views) = g.get_view("bufferViews") else { return .None }
+    let .Some(v) = views.at_view(which) else { return .None }
+    let kind = whole(a, "componentType")
+    let name = if a.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+    let width: u64 = match name { "SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, _ => return .None }
+    let bytes: u64 = match kind { 5120 | 5121 => 1, 5122 | 5123 => 2, 5125 | 5126 => 4, _ => return .None }
+    let step = whole(v, "byteStride")
+    .Some(Run { from: whole(v, "byteOffset") + whole(a, "byteOffset"), count: whole(a, "count"), step: if step > 0 { step } else { width * bytes }, width, kind, scaled: if a.get_view("normalized") is .Some(n) { n is .Bool { value: true } } else { false } })
+}
+
+priv fn named(g: std.json.Value, among: std.json.Value, key: str) -> Option<Run> {
+    let .Some(i) = index(among, key) else { return .None }
+    run_of(g, i)
+}
+
+priv fn Run.at(r: Run, bin: [u8], i: u64, c: u64) -> f64 {
+    let p = r.from + i * r.step
+    match r.kind {
+        5126 => std.f32.from_bits(u32_at(bin, p + c * 4)).to_f64()
+        5125 => u32_at(bin, p + c * 4).to_f64()
+        5123 => { let q = p + c * 2; if q + 2 > bin.len() { return 0.0 }; (bin[q].to_f64() + bin[q + 1].to_f64() * 256.0) / (if r.scaled { 65535.0 } else { 1.0 }) }
+        5121 => { let q = p + c; if q >= bin.len() { return 0.0 }; bin[q].to_f64() / (if r.scaled { 255.0 } else { 1.0 }) }
+        _ => 0.0
+    }
+}
+
+/// The triangles of one primitive. `bin` is the file's binary half.
+fn mesh_of(g: std.json.Value, prim: std.json.Value, bin: [u8]) -> Mesh {
+    let m = Mesh.new()
+    let .Some(attrs) = prim.get_view("attributes") else { return m }
+    let .Some(pos) = named(g, attrs, "POSITION") else { return m }
+    let normals = named(g, attrs, "NORMAL")
+    let uvs = named(g, attrs, "TEXCOORD_0")
+    if pos.from + pos.count * 12 > bin.len() + 12 { return m }
+    for i in 0..pos.count {
+        let n = if normals is .Some(r) { v3(r.at(bin, i, 0), r.at(bin, i, 1), r.at(bin, i, 2)) } else { math.Vec3.Y }
+        let uv = if uvs is .Some(r) { v2(r.at(bin, i, 0), r.at(bin, i, 1)) } else { v2(0.0, 0.0) }
+        let _ = m.put(v3(pos.at(bin, i, 0), pos.at(bin, i, 1), pos.at(bin, i, 2)), n, uv)
+    }
+    let picks = named(g, prim, "indices")
+    let count = if picks is .Some(r) { r.count } else { pos.count }
+    let last = pos.count.to_u32()
+    for t in 0..(count / 3) {
+        let q: [u32; 3] = [0, 0, 0]
+        for c in 0..3u64 { q[c] = if picks is .Some(r) { r.at(bin, t * 3 + c, 0).to_u32() } else { (t * 3 + c).to_u32() } }
+        if q[0] < last && q[1] < last && q[2] < last { m.tri(q[0], q[1], q[2]) }
+    }
+    if normals is .None { return m.smooth(30.0) }
+    m
+}
+
+priv fn from_linear(x: f64) -> f64 { if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 } }
+
+priv fn textured(g: std.json.Value, slot: Option<view std.json.Value>, get: (u64) -> Option<draw.Image>) -> Option<draw.Image> {
+    let .Some(s) = slot else { return .None }
+    let .Some(all) = g.get_view("textures") else { return .None }
+    let .Some(t) = all.at_view(whole(s, "index")) else { return .None }
+    if index(t, "source") is .Some(i) { get(i) } else { .None }
+}
+
+/// A glTF material in this package's terms. `get` loads one of the file's pictures.
+fn matter_of(g: std.json.Value, prim: std.json.Value, get: (u64) -> Option<draw.Image>) -> Material {
+    let plain = Material { rough: 0.6, wear: 0.1 }
+    let .Some(which) = index(prim, "material") else { return plain }
+    let .Some(all) = g.get_view("materials") else { return plain }
+    let .Some(m) = all.at_view(which) else { return plain }
+    let out = Material { rough: 1.0, metal: 1.0, shine: 1.0, wear: 0.1, color: draw.WHITE }
+    if m.get_view("pbrMetallicRoughness") is .Some(p) {
+        if p.get_view("baseColorFactor") is .Some(c) { out.color = draw.Color { r: from_linear(nth(c, 0, 1.0)), g: from_linear(nth(c, 1, 1.0)), b: from_linear(nth(c, 2, 1.0)), a: 1.0 } }
+        out.metal = num(p, "metallicFactor", 1.0)
+        out.rough = num(p, "roughnessFactor", 1.0)
+        out.picture = textured(g, p.get_view("baseColorTexture"), get)
+        out.surface = textured(g, p.get_view("metallicRoughnessTexture"), get)
+    }
+    out.normals = textured(g, m.get_view("normalTexture"), get)
+    if m.get_view("emissiveFactor") is .Some(c) {
+        let k = std.f64.max(nth(c, 0, 0.0), std.f64.max(nth(c, 1, 0.0), nth(c, 2, 0.0)))
+        if k > 0.0 {
+            out.screen = textured(g, m.get_view("emissiveTexture"), get)
+            if out.screen is .None {
+                out.glow = k
+                out.glow_color = draw.Color { r: from_linear(nth(c, 0, 0.0) / k), g: from_linear(nth(c, 1, 0.0) / k), b: from_linear(nth(c, 2, 0.0) / k), a: 1.0 }
+            }
+        }
+    }
+    if m.get_view("extensions") is .Some(x) {
+        if x.get_view("KHR_materials_transmission") is .Some(q) { out.clear = num(q, "transmissionFactor", 0.0) }
+        if x.get_view("KHR_materials_ior") is .Some(q) { out.ior = num(q, "ior", 1.5) }
+        if x.get_view("KHR_materials_clearcoat") is .Some(q) { out.coat = num(q, "clearcoatFactor", 0.0); out.coat_rough = num(q, "clearcoatRoughnessFactor", 0.0) }
+    }
+    out
+}
+
+/// The box around every piece, from the limits the file must state for its positions.
+fn limits(g: std.json.Value, all: [Piece]) -> (math.Vec3, math.Vec3) {
+    let lo = v3(1e30, 1e30, 1e30)
+    let hi = v3(-1e30, -1e30, -1e30)
+    for p in all {
+        let .Some(prim) = prim_of(g, p) else { continue }
+        let .Some(attrs) = prim.get_view("attributes") else { continue }
+        let .Some(list) = g.get_view("accessors") else { continue }
+        let .Some(a) = list.at_view(whole(attrs, "POSITION")) else { continue }
+        let .Some(small) = a.get_view("min") else { continue }
+        let .Some(large) = a.get_view("max") else { continue }
+        for k in 0..8u64 {
+            let q = p.m.transform_point3(v3(nth(if k & 1 == 0 { small } else { large }, 0, 0.0), nth(if k & 2 == 0 { small } else { large }, 1, 0.0), nth(if k & 4 == 0 { small } else { large }, 2, 0.0)))
+            lo = lo.min(q)
+            hi = hi.max(q)
+        }
+    }
+    if lo.x > hi.x { return (math.Vec3.ZERO, math.Vec3.ZERO) }
+    (lo, hi)
+}
+
+fn prim_of(g: std.json.Value, p: Piece) -> Option<view std.json.Value> {
+    let .Some(all) = g.get_view("meshes") else { return .None }
+    let .Some(mesh) = all.at_view(p.mesh) else { return .None }
+    let .Some(ps) = mesh.get_view("primitives") else { return .None }
+    ps.at_view(p.prim)
+}
+
+/// Loads what isn't on the GPU yet, and describes the rest.
+fn native_model(path: str) -> Model needs { Native } {
+    let none = Model { parts: [] }
+    let head = native_read(path, 0, 20)
+    if head.len() < 20 { return none } // the host already said why
+    if u32_at(head, 0) != 0x46546C67 || u32_at(head, 16) != 0x4E4F534A { Native.fail_("$path is not a .glb model"); return none }
+    let size = u32_at(head, 12).to_u64()
+    let text = native_read(path, 20, size)
+    let g = try { std.json.Value.parse_bytes(text)? } catch { std.json.Bad { .. } => { Native.fail_("$path has a damaged header"); return none } }
+    if g.get_view("extensionsRequired") is .Some(x) { for i in 0..x.len() {
+        let name = if x.at_view(i) is .Some(n) { n.as_str() ?? "" } else { "" }
+        if name == "KHR_draco_mesh_compression" || name == "EXT_meshopt_compression" || name == "KHR_mesh_quantization" || name == "KHR_texture_basisu" {
+            Native.fail_("$path is compressed ($name); export it again without compression")
+            return none
+        }
+    } }
+    let id = Digest {}
+    for i in 0..path.len() { id.word(path.byte(i).to_u64()) }
+    let start = 28 + size // past the binary chunk's own header
+    let bin: Vec<u8> = []
+    let all = pieces(g)
+    let parts: Vec<Part> = []
+    for p in all {
+        let .Some(prim) = prim_of(g, p) else { continue }
+        let d = Digest { h: id.h }
+        d.word(p.mesh); d.word(p.prim)
+        if Native.mesh(d.h) == 0 {
+            if bin.is_empty() { bin = native_read(path, start, 1 << 40) }
+            let m = mesh_of(g, prim, bin)
+            if m.tris.is_empty() { continue }
+            let _ = Native.mesh_add(d.h, m.verts, m.tris, 1)
+        }
+        parts.push(Part { key: d.h, matter: matter_of(g, prim, { i => native_picture(path, g, start, id.h, i) }), m: p.m })
+    }
+    if parts.is_empty() { Native.fail_("$path has nothing to draw") }
+    let box_ = limits(g, all)
+    Model { parts: move parts, low: box_.0, high: box_.1 }
+}
+
+priv fn native_picture(path: str, g: std.json.Value, start: u64, id: u64, i: u64) -> Option<draw.Image> needs { Native } {
+    let d = Digest { h: id }
+    d.word(0x1111); d.word(i)
+    let none: Vec<u8> = []
+    let made = Native.file(d.h, none)
+    if made == 0 {
+        let .Some(all) = g.get_view("images") else { return .None }
+        let .Some(image) = all.at_view(i) else { return .None }
+        let .Some(views) = g.get_view("bufferViews") else { return .None }
+        let .Some(v) = views.at_view(whole(image, "bufferView")) else { return .None }
+        made = Native.file(d.h, native_read(path, start + whole(v, "byteOffset"), whole(v, "byteLength")))
+    }
+    .Some(draw.Image.native(made, 1.0, 1.0, (d.h & 0xFFFF_FFFF).to_u32()))
+}
+
+/// Up to `most` bytes of a file.
+priv fn native_read(path: str, from: u64, most: u64) -> Vec<u8> needs { Native } {
+    let none: Vec<u8> = []
+    let left = Native.read(path, from, mut none)
+    let out = Vec.filled<u8>(std.num.min(left, most), 0)
+    if !out.is_empty() { let _ = Native.read(path, from, mut out) }
+    out
+}

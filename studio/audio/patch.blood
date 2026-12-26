@@ -1,0 +1,124 @@
+/// One sound at unit gain, described by the few numbers that shape it.
+///
+/// A score repeats itself: the same kick, the same loop of chords. Equal patches are rendered once
+/// and stamped wherever they play, which is most of why this engine is quick.
+namespace studio.audio
+
+@derive(Eq)
+pub enum Patch {
+    // Drums
+    Kick { punch: f64 }
+    Snare { brush: bool }
+    Clap
+    Rim
+    Gated
+    Tom
+    Shaker
+    Hat { open: bool }
+    // Bass
+    SawBass { hz: f64, sec: f64 }
+    SubBass { hz: f64, sec: f64 }
+    Bass808 { hz: f64, sec: f64 }
+    PluckBass { hz: f64, sec: f64, seed: i64 }
+    // Chords and melody
+    Pad { midi: Vec<f64>, sec: f64, dark: bool }
+    Saws { hz: Vec<f64>, sec: f64, tone: SawTone }
+    Rhodes { hz: f64, sec: f64 }
+    Bell { hz: f64, sec: f64 }
+    Pluck { hz: f64, sec: f64, seed: i64 }
+    Felt { hz: f64, sec: f64 }
+    Marimba { hz: f64, sec: f64 }
+    Glass { hz: f64, sec: f64 }
+    // Foley: `salt` picks the noise, `pan` is only here for sounds that move
+    Foley { name: str, pitch: f64, sec: f64, pan: f64, salt: u64 }
+    Shard { hz: f64 }
+    // Everything in `library.blood`
+    Drum { kit: str, piece: Piece }
+    Voiced { name: str, midi: Vec<f64>, sec: f64 }
+    Sound { name: str, pitch: f64, sec: f64, seed: u64 }
+}
+
+/// A part of a drum kit.
+@derive(Copy, Eq)
+pub enum Piece { Kick, Back, Closed, Open }
+
+/// A detuned saw ensemble: `attack` decides whether it's a pad, a stab or a lead.
+@derive(Copy, Eq)
+pub struct SawTone { pub kind: SawKind, pub attack: f64, pub release: f64, pub cutoff: f64, pub vibrato: f64 = 0.0 }
+
+@derive(Copy, Eq)
+pub enum SawKind { Ensemble, Super, Lead, Analog }
+
+/// Rendered audio: interleaved stereo, or mono for a sound the mix pans.
+pub struct Clip { pub stereo: bool, pub samples: Vec<f32> }
+
+pub fn Clip.frames(c: Clip) -> u64 { if c.stereo { c.samples.len() / 2 } else { c.samples.len() } }
+
+/// Samples in `sec` seconds, rounded up.
+priv fn span(sec: f64) -> u64 { std.f64.ceil(sec * SR).to_u64() }
+
+/// How long the patch rings, in samples. Also what a render of it costs.
+pub fn Patch.frames(p: Patch, pal: Palette) -> u64 {
+    match p {
+        .Kick { .. } => span(hi(0.34, pal.kick.decay * 3.4))
+        .Snare { brush } => span(if brush { 0.24 } else { 0.2 })
+        .Clap => span(0.26)
+        .Rim => span(0.06)
+        .Gated => span(0.25)
+        .Tom => span(0.6)
+        .Shaker => span(0.09)
+        .Hat { open } => span((if open { 0.13 } else { 0.028 }) * pal.hat.decay_mul * 5.5)
+        .SawBass { sec, .. } => span(sec + 0.04)
+        .SubBass { sec, .. } => span(sec + 0.06)
+        .Bass808 { sec, .. } => span(sec + 0.25)
+        .PluckBass { sec, .. } => span(sec + 0.05)
+        .Pad { sec, .. } => span(sec + 0.2)
+        .Saws { sec, tone, .. } => span(sec + tone.release + 0.05)
+        .Rhodes { sec, .. } => span(sec + 0.15)
+        .Bell { sec, .. } => span(sec + 0.2)
+        .Pluck { sec, .. } => span(sec)
+        .Felt { sec, .. } => span(sec + 0.6)
+        .Marimba { sec, .. } => span(lo(1.4, sec + 0.5))
+        .Glass { sec, .. } => span(sec + 1.2)
+        .Foley { sec, .. } => span(sec)
+        .Shard { .. } => span(0.14)
+        .Drum { kit, piece } => span(drum_sec(kit, piece))
+        .Voiced { name, sec, .. } => span(sec + voiced_tail(name))
+        .Sound { sec, .. } => span(sec)
+    }
+}
+
+/// Renders the patch from sample 0. `pool` is the film's noise.
+pub fn Patch.render(p: Patch, pal: Palette, pool: [f32]) -> Clip {
+    let n = p.frames(pal)
+    match p {
+        .Kick { punch } => mono(kick(n, pal.kick, punch, pool))
+        .Snare { brush } => mono(snare(n, brush, pool))
+        .Clap => mono(clap(n, pool))
+        .Rim => mono(rim(n, pool))
+        .Gated => mono(gated(n, pool))
+        .Tom => mono(tom(n))
+        .Shaker => mono(shaker(n, pool))
+        .Hat { open } => mono(hat(n, (if open { 0.13 } else { 0.028 }) * pal.hat.decay_mul, pool))
+        .SawBass { hz, sec } => mono(saw_bass(n, hz, sec))
+        .SubBass { hz, sec } => mono(sub_bass(n, hz, sec))
+        .Bass808 { hz, sec } => mono(bass_808(n, hz, sec))
+        .PluckBass { hz, sec, seed } => mono(pluck_bass(n, hz, sec, seed))
+        .Pad { midi, sec, dark } => stereo(pad(n, midi, sec, dark))
+        .Saws { hz, sec, tone } => stereo(saws(n, hz, sec, tone))
+        .Rhodes { hz, sec } => mono(rhodes(n, hz, sec))
+        .Bell { hz, sec } => mono(bell(n, hz, sec))
+        .Pluck { hz, sec, seed } => mono(pluck(n, hz, sec, seed))
+        .Felt { hz, sec } => mono(felt(n, hz, sec))
+        .Marimba { hz, .. } => mono(marimba(n, hz, pool))
+        .Glass { hz, sec } => mono(glass(n, hz, sec))
+        .Foley { name, pitch, sec, pan, salt } => foley(n, name, pitch, sec, pan, salt, pool)
+        .Shard { hz } => mono(shard(n, hz, pool))
+        .Drum { kit, piece } => stereo(drum(n, kit, piece))
+        .Voiced { name, midi, sec } => stereo(voiced(n, name, midi, sec))
+        .Sound { name, pitch, sec, seed } => stereo(sound(n, name, pitch, sec, seed))
+    }
+}
+
+priv fn mono(move samples: Vec<f32>) -> Clip { Clip { stereo: false, samples: move samples } }
+priv fn stereo(move samples: Vec<f32>) -> Clip { Clip { stereo: true, samples: move samples } }

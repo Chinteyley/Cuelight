@@ -1,0 +1,14 @@
+/// Numbers and columns, written the way Python's format strings write them.
+namespace studio.qa
+
+/// `x` with `d` decimals.
+priv fn fix(x: f64, d: u64) -> str { std.text.fmt_f64_fixed_ties_even(x, d) }
+/// `x` with `d` decimals and always a sign.
+priv fn signed(x: f64, d: u64) -> str { let s = fix(x, d); if s.starts_with("-") { s } else { "+$s" } }
+priv fn signed_int(x: i64) -> str { if x < 0 { "$x" } else { "+$x" } }
+priv fn percent(share: f64) -> str { "${fix(share * 100.0, 0)}%" }
+
+priv fn width(s: str) -> u64 { let n: u64 = 0; for _c in s.chars() { n += 1 }; n }
+priv fn left(s: str, w: u64) -> str { let out = s.clone(); for _i in width(s)..std.num.max(w, width(s)) { out.push(" ") }; out }
+priv fn right(s: str, w: u64) -> str { let out = ""; for _i in width(s)..std.num.max(w, width(s)) { out.push(" ") }; out.push(s); out }
+priv fn rule(n: u64) -> str { let out = ""; for _i in 0..n { out.push("-") }; out }

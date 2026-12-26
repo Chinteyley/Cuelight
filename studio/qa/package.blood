@@ -1,0 +1,12 @@
+/// Reads the finished MP4 and checks it. The checks are pure; only `studio.qa.report` reads files
+/// and starts ffmpeg.
+Package {
+    name: "studio.qa"
+    entry: "studio.qa.report.main"
+    test_caps: [.Fs, .Env, .Process, .Stdio, .Clock]
+    deps: [
+        Dep { name: "image", source: .Blood },
+        Dep { name: "regex", source: .Blood },
+        Dep { name: "brotli", source: .Blood },
+    ]
+}

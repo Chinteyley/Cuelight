@@ -1,0 +1,188 @@
+/// A pointer moved by a person. It sets off, aims slightly wrong, corrects, waits a moment and
+/// then clicks; the time each reach takes comes from its distance.
+///
+/// ```blood
+/// let plan = [Reach { x: 900.0, y: 1500.0 }, Reach { at: 1.4, x: 420.0, y: 700.0, act: .Click }]
+/// let h = hand(cue.since(crisp(at), start), plan)
+/// button(mut c, pressed: h.press)
+/// cursor(mut c, h)                                                 // or touch(mut c, h) on a phone
+/// let y = scroll(t, [Flick { at: 2.0, by: 640.0 }, Flick { at: 2.7, by: 900.0 }])
+/// ```
+namespace kit
+
+@derive(Copy, Eq)
+pub enum Act {
+    /// Just be there.
+    Move,
+    Click,
+    /// Press and hold; the next `Up` lets go. Between them it drags.
+    Down,
+    Up,
+}
+
+/// Something the hand does at `at` seconds. The first one is where it waits.
+@derive(Copy)
+pub struct Reach { pub at: f64 = 0.0, pub x: f64, pub y: f64, pub act: Act = .Move }
+
+@derive(Copy)
+pub struct Hand {
+    pub x: f64, pub y: f64
+    /// 0 to 1, how far the button is down. Press the UI with the same number.
+    pub press: f64
+    /// Seconds since the last press began; 1000 before the first.
+    pub since: f64
+    /// Where that press was.
+    pub from: (f64, f64)
+    /// 0 to 1, how close a finger is to the glass.
+    pub contact: f64
+}
+
+/// Seconds between arriving and clicking.
+priv const AIM: f64 = 0.10
+/// How long a click holds the button down.
+priv const HOLD: f64 = 0.10
+
+pub fn hand(t: f64, reaches: [Reach], seed: u32 = 1) -> Hand {
+    let h = Hand { x: 0.0, y: 0.0, press: 0.0, since: 1000.0, from: (0.0, 0.0), contact: 0.0 }
+    if reaches.len() == 0 { return h }
+    h.x = reaches[0].x
+    h.y = reaches[0].y
+    let held = false
+    for i in 0..reaches.len() {
+        let r = reaches[i]
+        if i > 0 {
+            let a = reaches[i - 1]
+            let far = std.f64.hypot(r.x - a.x, r.y - a.y)
+            let end = r.at - (if r.act == .Click || r.act == .Down { AIM } else { 0.0 })
+            // Held back by what it is dragging.
+            let want = travel_time(far, weight: if held { .Heavy } else { .Medium })
+            let ready = a.at + (if a.act == .Click { HOLD + 0.06 } else if a.act == .Down { 0.08 } else { 0.0 })
+            let start = std.f64.max(ready, end - want)
+            if t > start && far > 0.5 {
+                let p = reach((t - start) / std.f64.max(end - start, 0.05), (a.x, a.y), (r.x, r.y), seed, i, held)
+                h.x = p.0
+                h.y = p.1
+            }
+        }
+        if r.act == .Click || r.act == .Down {
+            h.contact = std.f64.max(h.contact, ease((t - r.at + 0.14) / 0.14) * (if r.act == .Click { 1.0 - ease((t - r.at - HOLD) / 0.18) } else { 1.0 }))
+        }
+        if t < r.at { break }
+        match r.act {
+            .Move => {}
+            .Click => { h.press = ease((t - r.at) / 0.05) * (1.0 - ease((t - r.at - HOLD) / 0.12)); h.since = t - r.at; h.from = (r.x, r.y) }
+            .Down => { held = true; h.press = ease((t - r.at) / 0.05); h.since = t - r.at; h.from = (r.x, r.y) }
+            .Up => { held = false; h.press = 1.0 - ease((t - r.at) / 0.12); h.contact = 1.0 - ease((t - r.at) / 0.18) }
+        }
+    }
+    h
+}
+
+/// One reach: a quick throw that lands a little off, then a small correction that overlaps its end.
+/// The path bows to one side by an amount that differs each time, most in its first half.
+priv fn reach(u: f64, a: (f64, f64), b: (f64, f64), seed: u32, i: u64, held: bool) -> (f64, f64) {
+    let dx = b.0 - a.0
+    let dy = b.1 - a.1
+    let far = std.f64.hypot(dx, dy)
+    let r1 = dice(seed, i * 3)
+    let r2 = dice(seed, i * 3 + 1)
+    let r3 = dice(seed, i * 3 + 2)
+    // Mostly a touch too far, now and then short; a careful drag hardly misses.
+    let miss = std.f64.min(far * 0.03, 16.0) * (if held { 0.3 } else { 1.0 }) * (if r1 < 0.25 { -0.7 } else { 0.5 + r1 * 0.6 })
+    let side = std.f64.min(far * 0.012, 7.0) * (r2 - 0.5) * 2.0
+    let bow = far * (0.015 + 0.055 * r3) * (if r2 > 0.35 { 1.0 } else { -1.0 }) * (if held { 0.4 } else { 1.0 })
+    let k = ease(u / 0.82)
+    let fix = 1.0 - ease((u - 0.66) / 0.34)
+    let along = far * k + miss * k * fix
+    let swing = 1.0 - k
+    let across = bow * 6.75 * k * swing * swing * 0.9 + side * k * fix
+    let nx = dx / far
+    let ny = dy / far
+    (a.0 + nx * along + ny * across, a.1 + ny * along - nx * across)
+}
+
+@derive(Copy, Eq)
+pub enum Shape { Arrow, Finger, Beam }
+
+@derive(Copy)
+pub struct Cursor {
+    pub shape: Shape = .Arrow
+    /// Film units per point. 3.2 is larger than life, which a phone needs.
+    pub scale: f64 = 3.2
+    /// A quiet ring where it clicked.
+    pub ring: bool = true
+}
+
+/// The system's pointer with its tip at the hand.
+pub fn cursor(mut c: draw.Canvas, h: Hand, how: Cursor = Cursor {}) needs { draw.Stage } {
+    if how.ring && h.since < 0.42 {
+        let k = 1.0 - std.f64.pow(1.0 - clamp01(h.since / 0.42), 3.0)
+        let r = lerp(4.0, 17.0, k) * how.scale
+        c.circle(h.from.0, h.from.1, r, ink(hex(0x101014, 0.16 * (1.0 - k))))
+        c.ring(h.from.0, h.from.1, r, 1.4 * how.scale, ink(hex(0xFFFFFF, 0.9 * (1.0 - k))))
+    }
+    c.save()
+    c.shift(h.x, h.y)
+    c.scale(how.scale * (1.0 - 0.10 * h.press))
+    match how.shape {
+        .Arrow => {
+            let q = draw.Path.svg("M0 0 L0 16.4 L3.75 12.85 L6.15 18.5 L8.75 17.4 L6.4 11.85 L11.6 11.85 Z")
+            shadowed(mut c, q, 2.4)
+            c.stroke(q, 2.4, ink(WHITE))
+            c.path(q, ink(BLACK))
+        }
+        .Finger => {
+            // Tip of the index finger at the origin.
+            let q = draw.Path.svg("M-2 2 C-2 -0.7 2 -0.7 2 2 L2 8.2 C2.4 6.6 5.6 6.7 5.7 8.8 C6.3 7.5 9.1 7.8 9.2 9.9 C9.9 8.9 12.3 9.3 12.3 11.6 L12.3 15.4 C12.3 19.8 9.6 22.6 5.4 22.6 L4.2 22.6 C1.4 22.6 -0.3 21.4 -1.8 19.2 L-6.3 12.9 C-7.6 10.8 -5.2 9 -3.5 10.7 L-2 12.4 Z")
+            shadowed(mut c, q, 1.8)
+            c.path(q, ink(WHITE))
+            c.stroke(q, 1.25, ink(hex(0x0B0B0D)))
+            for x in [2.0f64, 5.7, 9.2] { c.line(x, 9.6, x, 12.8, 1.05, ink(hex(0x0B0B0D))) }
+        }
+        .Beam => {
+            let q = draw.Path.svg("M-3 -8.5 C-1.2 -8.5 0 -7.8 0 -6.4 L0 6.4 C0 7.8 -1.2 8.5 -3 8.5 M3 -8.5 C1.2 -8.5 0 -7.8 0 -6.4 M0 6.4 C0 7.8 1.2 8.5 3 8.5")
+            c.stroke(q, 2.8, ink(hex(0xFFFFFF, 0.9)))
+            c.stroke(q, 1.2, ink(BLACK))
+        }
+    }
+    c.restore()
+}
+
+priv fn shadowed(mut c: draw.Canvas, q: draw.Path, width: f64) needs { draw.Stage } {
+    c.layer(draw.Layer { opacity: 0.34, blur: 1.1 }) { c =>
+        c.shift(0.3, 1.2)
+        c.stroke(q, width, ink(BLACK))
+        c.path(q, ink(BLACK))
+    }
+}
+
+/// A fingertip on glass, seen only while it is close: 44 points across, `scale` film units each.
+pub fn touch(mut c: draw.Canvas, h: Hand, scale: f64 = 2.4) {
+    if h.contact <= 0.0 { return }
+    let r = 22.0 * scale * lerp(1.35, 1.0 - 0.08 * h.press, h.contact)
+    c.save()
+    c.fade(h.contact)
+    c.shadow(around(h.x, h.y, 2.0 * r, 2.0 * r), r, blur: 9.0 * scale, dy: 2.0 * scale, color: hex(0x000000, 0.22))
+    c.circle(h.x, h.y, r, ink(hex(0x8C8C93, 0.42)))
+    c.ring(h.x, h.y, r, 1.6 * scale, ink(hex(0xFFFFFF, 0.92)))
+    c.restore()
+}
+
+/// A flick of the finger or the trackpad that ends up scrolling by `by`.
+@derive(Copy)
+pub struct Flick { pub at: f64, pub by: f64 }
+
+/// How far a list has scrolled: each flick follows the finger for a moment, then coasts and slows
+/// the way the system does. Flicks close together add up.
+pub fn scroll(t: f64, flicks: [Flick]) -> f64 {
+    let push: f64 = 0.13
+    let coast: f64 = 0.36
+    let y = 0.0
+    for f in flicks {
+        let u = t - f.at
+        if u <= 0.0 { continue }
+        let k = 1.0 / (push * 0.5 + coast)
+        y += f.by * (if u < push { k * u * u / (2.0 * push) } else { k * (push * 0.5 + coast * (1.0 - std.f64.exp(-(u - push) / coast))) })
+    }
+    y
+}

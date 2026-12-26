@@ -1,0 +1,149 @@
+/// A camera over a flat stage. Say what each shot looks at and it works out the rest: how long the
+/// move takes, a zoom that feels even all the way, and a stop without a bump. A shot that starts
+/// during a move takes over from it at the speed it has.
+///
+/// ```blood
+/// let shots = [Shot { on: stage }, Shot { at: 1.2, on: button }, Shot { at: 4.0, on: total, cut: true }]
+/// let view = camera(cue.since(at, open), stage, shots)
+/// c.save(); look(mut c, view, stage); draw_app(mut c); c.restore()
+/// let (x, y) = view.at(stage, button.cx(), button.cy())           // where the button is on the film now
+/// ```
+namespace kit
+
+/// What the camera sees: the point in the middle of the frame, and how much larger things are.
+@derive(Copy, Eq, Show)
+pub struct View { pub x: f64, pub y: f64, pub zoom: f64 }
+
+@derive(Copy)
+pub struct Shot {
+    /// When the camera leaves for it. The first shot is simply where it starts.
+    pub at: f64 = 0.0
+    /// What to look at. It ends as large as fits, but never larger than 2 times life, or 3 on a cut.
+    pub on: draw.Rect
+    /// Air around it, as a share of the frame.
+    pub air: f64 = 0.08
+    pub weight: Weight = .Heavy
+    pub cut: bool = false
+}
+
+/// The view that frames `on`, never showing past the edges of the stage.
+pub fn framing(stage: draw.Rect, on: draw.Rect, air: f64 = 0.08, most: f64 = 2.0) -> View {
+    let k = 1.0 - 2.0 * air
+    let fit = std.f64.min(stage.w * k / on.w, stage.h * k / on.h)
+    inside(View { x: on.cx(), y: on.cy(), zoom: std.f64.max(1.0, std.f64.min(most, fit)) }, stage)
+}
+
+priv fn inside(v: View, stage: draw.Rect) -> View {
+    let z = std.f64.max(v.zoom, 1.0)
+    let hw = stage.w * 0.5 / z
+    let hh = stage.h * 0.5 / z
+    View { x: std.f64.max(stage.x + hw, std.f64.min(stage.right() - hw, v.x)), y: std.f64.max(stage.y + hh, std.f64.min(stage.bottom() - hh, v.y)), zoom: z }
+}
+
+/// Where a place on the stage is on the film.
+pub fn View.at(v: View, stage: draw.Rect, x: f64, y: f64) -> (f64, f64) {
+    (stage.cx() + (x - v.x) * v.zoom, stage.cy() + (y - v.y) * v.zoom)
+}
+
+/// The view at `t`. `shots` are in time order.
+pub fn camera(t: f64, stage: draw.Rect, shots: [Shot]) -> View {
+    let from = View { x: stage.cx(), y: stage.cy(), zoom: 1.0 }
+    if shots.len() == 0 { return from }
+    from = framing(stage, shots[0].on, shots[0].air, 3.0)
+    let speed = View { x: 0.0, y: 0.0, zoom: 0.0 }
+    for i in 1..shots.len() {
+        let s = shots[i]
+        if t < s.at { break }
+        let to = framing(stage, s.on, s.air, if s.cut { 3.0 } else { 2.0 })
+        if s.cut {
+            from = to
+            speed = View { x: 0.0, y: 0.0, zoom: 0.0 }
+            continue
+        }
+        let time = travel_time(view_distance(from, to, stage), weight: s.weight, span: std.f64.min(stage.w, stage.h))
+        let last = i + 1 == shots.len() || t < shots[i + 1].at
+        let u = (if last { t } else { shots[i + 1].at }) - s.at
+        let now = moving(from, to, speed, u, time)
+        if last { return inside(now, stage) }
+        let near = moving(from, to, speed, u - 0.001, time)
+        speed = View { x: (now.x - near.x) / 0.001, y: (now.y - near.y) / 0.001, zoom: (std.f64.ln(now.zoom) - std.f64.ln(near.zoom)) / 0.001 }
+        from = now
+    }
+    inside(from, stage)
+}
+
+/// Seconds until the camera rests on the last of two shots: leave the copy alone until then.
+pub fn camera_time(stage: draw.Rect, from: Shot, to: Shot) -> f64 {
+    travel_time(view_distance(framing(stage, from.on, from.air), framing(stage, to.on, to.air), stage), weight: to.weight, span: std.f64.min(stage.w, stage.h))
+}
+
+/// How far the picture travels across the frame, at its worst corner.
+priv fn view_distance(a: View, b: View, stage: draw.Rect) -> f64 {
+    let far: f64 = 1.0
+    let hw = stage.w * 0.5
+    let hh = stage.h * 0.5
+    for sx in [-1.0f64, 1.0f64] {
+        for sy in [-1.0f64, 1.0f64] {
+            let p = a.at(stage, b.x + sx * hw / b.zoom, b.y + sy * hh / b.zoom)
+            let q = b.at(stage, a.x + sx * hw / a.zoom, a.y + sy * hh / a.zoom)
+            let d1 = std.f64.hypot(p.0 - stage.cx() - sx * hw, p.1 - stage.cy() - sy * hh)
+            let d2 = std.f64.hypot(q.0 - stage.cx() - sx * hw, q.1 - stage.cy() - sy * hh)
+            far = std.f64.max(far, std.f64.sqrt(d1 * d2))
+        }
+    }
+    far
+}
+
+/// The size changes by equal ratios, and the middle follows it so that one point of the stage
+/// stays put, as when a lens closes in. What was left of the last move's speed dies out on top.
+priv fn moving(a: View, b: View, speed: View, t: f64, time: f64) -> View {
+    let p = clamp01(t / time)
+    let k = ease(p)
+    let zoom = std.f64.exp(lerp(std.f64.ln(a.zoom), std.f64.ln(b.zoom), k))
+    let wa = 1.0 / a.zoom
+    let wb = 1.0 / b.zoom
+    let left = if std.f64.abs(wa / wb - 1.0) > 0.001 { (1.0 / zoom - wb) / (wa - wb) } else { 1.0 - k }
+    // Starts at speed 1, ends at rest: p - 6p^3 + 8p^4 - 3p^5
+    let rest = time * p * (1.0 + p * p * (-6.0 + p * (8.0 - 3.0 * p)))
+    View { x: b.x + (a.x - b.x) * left + speed.x * rest, y: b.y + (a.y - b.y) * left + speed.y * rest, zoom: zoom * std.f64.exp(speed.zoom * rest) }
+}
+
+/// Puts the canvas under the camera. Save before it, restore after what it films; copy and
+/// captions belong outside.
+pub fn look(mut c: draw.Canvas, v: View, stage: draw.Rect) {
+    c.shift(stage.cx(), stage.cy())
+    c.scale(v.zoom)
+    c.shift(-v.x, -v.y)
+}
+
+/// Keeps something moving in the frame, the way an operator does: a little late, never twitching,
+/// and quicker when it is about to get away.
+/// `path` answers where it is, in stage units, at any second.
+pub fn follow(t: f64, stage: draw.Rect, zoom: f64, path: (f64) -> (f64, f64)) -> View {
+    let x = 0.0
+    let y = 0.0
+    let all = 0.0
+    for i in 0..25 {
+        let u = i.to_f64() / 24.0
+        // From half a second ago to a tenth of a second ahead.
+        let w = 0.5 - 0.5 * std.f64.cos(std.f64.PI * 2.0 * (u * 0.96 + 0.02))
+        let p = path(t - 0.5 + 0.6 * u)
+        x += p.0 * w
+        y += p.1 * w
+        all += w
+    }
+    let p = path(t)
+    let z = std.f64.max(zoom, 1.0)
+    inside(View { x: p.0 - held(p.0 - x / all, stage.w * 0.5 / z), y: p.1 - held(p.1 - y / all, stage.h * 0.5 / z), zoom }, stage)
+}
+
+/// How far off the middle a subject may be when the frame reaches `half` each way. Up to 0.6 of the
+/// way out it is left alone; from there it slows down and stops at 0.85, so the camera picks up
+/// speed instead of jerking when the subject nears the edge.
+priv fn held(off: f64, half: f64) -> f64 {
+    let far = std.f64.abs(off) - half * 0.6
+    if far <= 0.0 { return off }
+    let room = half * 0.25
+    let kept = half * 0.6 + room * (1.0 - std.f64.exp(-far / room))
+    if off < 0.0 { -kept } else { kept }
+}

@@ -4,8 +4,14 @@
 !/README.md
 !/skills/
 !/engine/
+!/studio/
 
 __pycache__/
 node_modules/
 .DS_Store
 .env*
+
+# What checking or rendering an example leaves beside it.
+studio/*/examples/*/.build/
+studio/*/examples/*/assets/cues.js
+studio/*/examples/*/cues.resolved.json

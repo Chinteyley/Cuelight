@@ -1,0 +1,127 @@
+/// Everything a film's `main` needs. A whole film is a setup that resolves cue ids once, and a
+/// function that paints any moment:
+///
+/// ```blood
+/// struct Scene { cue: cues.Cue, hit: cues.Event }
+///
+/// fn setup(move f: film.Film) -> Scene fails { cues.Error } {
+///     Scene { hit: f.cue.event("logo.hit")?, cue: f.cue }
+/// }
+///
+/// fn paint(s: Scene, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+///     c.fill(ink(hex(0xF4EFE6)))
+/// }
+///
+/// pub fn main() -> u8 { provide { film.Live } { film.run({ move f => try setup(move f) }, paint) } }
+/// ```
+///
+/// `cue render|still|sheet` builds that program and runs it inside the film's folder, so asset
+/// paths are relative to it.
+namespace film
+
+/// What `main` must provide to [[run]].
+pub bundle Live = { std.sys.Host, draw.Live, world.Live }
+
+/// What a film is told before it draws. `w` and `h` are the canvas, from `width` and `height` in
+/// `cues.json`.
+pub struct Film {
+    pub cue: cues.Cue
+    /// How loud each stem is on every frame. Reads 0 until `cue audio` has run.
+    pub tel: cues.Tel
+    pub sheet: cues.Sheet
+    pub w: f64
+    pub h: f64
+}
+
+/// A string in an event's `visual`, so copy lives in `cues.json` and nowhere else:
+/// `f.words("win.1", "handle")?`.
+pub fn Film.words(f: Film, id: str, key: str = "text") -> str fails { cues.Error } {
+    let e = f.cue.event(id)?
+    for x in f.sheet.events {
+        if x.id == id {
+            if x.visual.get_view(key) is .Some(v) { if v is .Str { value } { return value.clone() } }
+        }
+    }
+    fail cues.Error { at: "$id.visual.$key", message: "there is no such text at frame ${e.frame}" }
+}
+
+/// The film's own mistake, or the machine's.
+@derive(Eq)
+struct Wrong { what: str }
+
+priv fn oops(what: str) -> Wrong { Wrong { what: what.clone() } }
+
+/// Reads the command line, compiles `cues.json` and does what was asked. Returns the exit status.
+pub fn run<S>(setup: (move Film) -> Result<S, cues.Error>, paint: (S, cues.Time, mut draw.Canvas) -> ()) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, draw.Host, draw.Stage, world.World } {
+    try {
+        let ask = Ask.read(std.os.args())?
+        if ask.draft { world.World.rough() }
+        world.World.shutter(ask.how.shutter)
+        let film = load()?
+        let format = draw.Format { w: film.w.to_u32(), h: film.h.to_u32(), fps: film.sheet.fps, frames: film.sheet.total_frames }
+        let marks = Marks.new(film.sheet)
+        for path in fonts()? { draw.load_font(path)? }
+        let scene = setup(move film)?
+        ask.run(format, marks, scene, paint)?
+        0
+    } catch {
+        cues.Error { at, message } => { std.sys.Stdio.eprintln("$at: $message"); 1 }
+        draw.Error { message } => { std.sys.Stdio.eprintln("render: $message"); 1 }
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); 1 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("a file is not UTF-8 text"); 1 }
+        Wrong { what } => { std.sys.Stdio.eprintln(what); 2 }
+    }
+}
+
+priv fn text_or_empty(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
+}
+
+/// Font files in `assets/fonts` work by family name, no install needed.
+priv fn fonts() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "assets/fonts"
+    if !std.sys.Fs.exists(dir)? { return [] }
+    let out: Vec<str> = []
+    for f in std.sys.Fs.list(dir)? {
+        for ext in [".ttf", ".otf", ".woff2", ".ttc"] { if f.name.ends_with(ext) { out.push("$dir/${f.name}") } }
+    }
+    out.sort()
+    out
+}
+
+priv fn load() -> Film needs { std.sys.Fs } fails { cues.Error, std.sys.IoError, std.Malformed } {
+    let source = std.sys.Fs.read_text("cues.json")?
+    let manifest = text_or_empty("assets/voice/manifest.json")?
+    let takes: Vec<str> = []
+    for file in cues.voice_files(manifest)? { if std.sys.Fs.exists(file)? { takes.push(file.clone()) } }
+    let feel = text_or_empty("assets/music/track-feel.json")?
+    let sheet = cues.compile(source, voice_manifest: manifest, voice_files: takes, track_feel: feel)?
+    let top = std.json.Value.parse(source) catch { _ => { fail cues.Error { at: "cues.json", message: "not valid JSON" } } }
+    let tel = text_or_empty("assets/telemetry.json")?
+    Film { cue: cues.Cue.new(sheet), tel: telemetry(tel)?, w: side(top, "width")?, h: side(top, "height")?, sheet }
+}
+
+priv fn side(top: std.json.Value, key: str) -> f64 fails { cues.Error } {
+    if top.get_view(key) is .Some(v) {
+        if v.as_f64() is .Some(n) { if n >= 16.0 && n <= 8192.0 && n % 2.0 == 0.0 { return n } }
+    }
+    fail cues.Error { at: "cues.json $key", message: "write the canvas size as an even number of pixels, like \"width\": 1080, \"height\": 1920" }
+}
+
+priv fn telemetry(text: str) -> cues.Tel fails { cues.Error } {
+    if text == "" { return cues.Tel {} }
+    let doc = std.json.Value.parse(text) catch { _ => { fail cues.Error { at: "assets/telemetry.json", message: "not valid JSON; run cue audio again" } } }
+    cues.Tel {
+        kick: levels(doc, "kick"), snare: levels(doc, "snare"), bass: levels(doc, "bass"), motif: levels(doc, "motif")
+        foley: levels(doc, "foley"), voice: levels(doc, "voice"), rms: levels(doc, "rms")
+    }
+}
+
+priv fn levels(doc: std.json.Value, key: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if doc.get_view(key) is .Some(list) {
+        for i in 0..list.len() { out.push(if list.at_view(i) is .Some(n) { n.as_f64() ?? 0.0 } else { 0.0 }) }
+    }
+    out
+}

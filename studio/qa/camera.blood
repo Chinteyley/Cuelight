@@ -1,0 +1,59 @@
+/// How the camera of a screen recording moves: the 75th percentile of optical flow, so a cursor or a
+/// value ticking inside a held screen stays low while pans and zooms stand out.
+namespace studio.qa
+
+pub struct Camera {
+    pub fps: f64
+    /// Pixels per frame at 1920 wide and 60 fps, for every frame but the first.
+    pub speeds: Vec<f64>
+    last: Option<Fits>
+}
+
+pub const CAMERA_W: u64 = 480
+
+pub fn Camera.new(fps: f64) -> Camera { Camera { fps, speeds: [], last: .None } }
+
+/// Takes the next frame, [[CAMERA_W]] pixels wide.
+pub fn Camera.see(mut c: Camera, frame: Plane) requires frame.w > 5 && frame.h > 5 {
+    let now = Fits.of(frame)
+    let flow = if c.last is .Some(was) { was.flow(now) } else { Plane { w: 0, h: 0, px: [] } }
+    c.last = .Some(move now)
+    if flow.px.len() == 0 { return }
+    let size = Vec.with_capacity<f64>(flow.px.len() / 2)
+    for i in 0..flow.px.len() / 2 {
+        let x = flow.px[2 * i].to_f64()
+        let y = flow.px[2 * i + 1].to_f64()
+        size.push(std.f64.sqrt(x * x + y * y))
+    }
+    c.speeds.push(percentile(size, 75.0) * (1920.0 / flow.w.to_f64()) * (c.fps / 60.0))
+}
+
+/// The report: peak and median speed, how much runs fast or held, every fast run, and each second.
+pub fn Camera.lines(c: Camera, fast: f64, still: f64) -> Vec<str> requires c.speeds.len() > 0 && c.fps > 0.0 {
+    let n = c.speeds.len()
+    let out: Vec<str> = []
+    let quick: u64 = 0
+    let held: u64 = 0
+    for m in c.speeds { if m > fast { quick += 1 }; if m < still { held += 1 } }
+    out.push("frames $n  fps ${fix(c.fps, 2)}  duration ${fix(n.to_f64() / c.fps, 2)}s")
+    out.push("peak ${fix(peak(c.speeds), 1)} px/frame (60fps eq) at ${fix(arg_max(c.speeds).to_f64() / c.fps, 2)}s   median ${fix(median(c.speeds), 2)}")
+    out.push("above $fast px/frame: ${fix(quick.to_f64() / n.to_f64() * 100.0, 1)}% of runtime   held (<$still): ${fix(held.to_f64() / n.to_f64() * 100.0, 1)}%")
+    let i: u64 = 0
+    while i < n {
+        if c.speeds[i] <= fast { i += 1; continue }
+        let j = i
+        while j < n && c.speeds[j] > fast { j += 1 }
+        let from = i.to_f64() / c.fps
+        let to = (j - 1).to_f64() / c.fps
+        if to - from >= 0.05 { out.push("  fast ${right(fix(from, 2), 6)}-${right(fix(to, 2), 6)}s  peak ${right(fix(peak(c.speeds[i..j]), 1), 5)}") }
+        i = j
+    }
+    let seconds: Vec<str> = []
+    for s in 0..(n.to_f64() / c.fps).to_u64() + 1 {
+        let a = (s.to_f64() * c.fps).to_u64()
+        let b = std.num.min(((s + 1).to_f64() * c.fps).to_u64(), n)
+        if a < n { seconds.push(fix(mean(c.speeds[a..b]), 0)) }
+    }
+    out.push("per second (p75 mean): ${std.text.join(seconds, " ")}")
+    out
+}

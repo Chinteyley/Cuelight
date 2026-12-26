@@ -1,0 +1,63 @@
+namespace cues
+
+/// 120 BPM at 60 fps, a beat every 30 frames.
+priv fn scene() -> Cue fails { Error } {
+    Cue.new(compile("""
+        {
+            "title": "T", "bpm": 120, "durationSec": 8,
+            "acts": [{ "id": "hook", "from": "1:1", "to": "3:1", "energy": 0.2 }, { "id": "reveal", "from": "3:1", "to": "5:1", "energy": 1 }],
+            "score": { "melody": [{ "at": "1:1", "midi": 60, "durBeats": 2 }, { "at": "1:2", "midi": 64, "durBeats": 2 }] },
+            "events": [{ "id": "logo.hit", "at": "2:1", "durBeats": 2 }, { "id": "cta.in", "at": "4:1" }]
+        }
+        """)?)
+}
+
+test "an unknown id names itself and the closest ids" {
+    let c = scene()?
+    let event = try { let _ = c.event("logo.hti")?; "" } catch { Error { at, message } => "$at: $message" }
+    assert event == "Cue.event(\"logo.hti\"): no such event; the closest are \"logo.hit\", \"cta.in\""
+    let act = try { let _ = c.act("reveel")?; "" } catch { Error { at, message } => "$at: $message" }
+    assert act == "Cue.act(\"reveel\"): no such act; the closest are \"reveal\", \"hook\""
+}
+
+test "time carries a sub-frame offset across frames" {
+    assert Time.new(10, 1.25) == Time { frame: 11, sub: 0.25 }
+    assert Time.new(10, -0.25) == Time { frame: 9, sub: 0.75 }
+    assert Time.at(10).plus(-1e-20) == Time.at(10)
+    assert Time.new(30, 0.5).frames_since(29) == 1.5
+}
+
+test "an event answers from its first frame, sub-frames included" {
+    let c = scene()?
+    let hit = c.event("logo.hit")?
+    let before = Time.new(119, 0.99)
+    assert !c.reached(before, hit) && c.env(before, hit) == 0.0
+    assert c.reached(Time.at(120), hit) && c.active(Time.at(180), hit) && !c.active(Time.new(180, 0.5), hit)
+    assert c.progress(Time.new(134, 1.0), hit) == 0.25
+    // The attack is over at 0.015 s; one decay later the hit is down to 1/e
+    let late = Time.new(120, (0.015 + 0.5) * 60.0)
+    assert std.f64.abs(c.env(late, hit, decay: 0.5) - std.f64.exp(-1.0)) < 1e-9
+}
+
+test "energy eases from one act to the next over a quarter second" {
+    let c = scene()?
+    assert c.energy(Time.at(239)) == 0.2
+    assert c.energy(Time.at(240)) == 0.2
+    assert std.f64.abs(c.energy(Time.new(247, 0.5)) - 0.6) < 1e-9
+    assert c.energy(Time.at(255)) == 1.0
+    assert c.in_act(Time.at(240), c.act("reveal")?) && !c.in_act(Time.at(240), c.act("hook")?)
+}
+
+test "overlapping notes read as the latest, and the beat reads 0 on its frame" {
+    let c = scene()?
+    assert c.note_at(Time.at(45)).map({ move n => n.index }) == .Some(1)
+    assert c.note_at(Time.at(200)).is_none()
+    assert c.beat_phase(Time.at(90)) < 1e-6
+    assert std.f64.abs(c.beat_phase(Time.at(105)) - 0.5) < 1e-6
+}
+
+test "telemetry holds its ends and an unrendered stem is silent" {
+    let tel = Tel { kick: [0.1, 0.9] }
+    assert (tel.kick(Time.at(-3)), tel.kick(Time.new(0, 0.9)), tel.kick(Time.at(50))) == (0.1, 0.1, 0.9)
+    assert tel.snare(Time.at(1)) == 0.0
+}

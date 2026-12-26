@@ -1,0 +1,17 @@
+namespace studio.qa
+
+priv fn block_picture(w: u64, h: u64, x0: u64, x1: u64, inside: u8, outside: u8) -> image.Image {
+    let px: Vec<u8> = []
+    for _y in 0..h { for x in 0..w { let v = if x >= x0 && x < x1 { inside } else { outside }; px.push(v); px.push(v); px.push(v); px.push(255) } }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: px }
+}
+
+test "a hero object needs 60% of the width and 0.25 of luma from its ground" {
+    let mask = block_picture(200, 100, 40, 160, 255, 0)
+    let good = Figure.of(block_picture(200, 100, 40, 160, 204, 51), mask, false)? ?? Figure { share: 0.0, portrait: false, object: 0.0, ground: 0.0 }
+    assert good.share == 0.6 && good.passes()
+    assert std.f64.abs(good.apart() - 0.6) < 1e-9
+    let dim = Figure.of(block_picture(200, 100, 40, 160, 110, 51), mask, false)? ?? Figure { share: 0.0, portrait: false, object: 0.0, ground: 0.0 }
+    assert dim.share == 0.6 && !dim.passes()
+    assert Figure.of(mask, block_picture(200, 100, 0, 0, 255, 0), false)?.is_none()
+}

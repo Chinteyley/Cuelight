@@ -1,0 +1,30 @@
+namespace studio.cli
+
+priv fn heard(bpm: f64, phase: f64) -> Heard { Heard { bpm, bar: .Some(1.5), agree: .Some(1.0), phase } }
+
+test "half and double time are the same tempo" {
+    let f = fit_track(heard(60.0, 0.0), 120.0, .Bar)?
+    assert f.measured == 120.0 && f.stretch == 1.0 && f.from_sec == 1.5
+}
+
+test "a track more than 8% off is refused, with the nearest tempo that works" {
+    let why = try { let _ = fit_track(heard(101.0, 0.0), 120.0, .Bar)?; "" } catch { Stop { why, .. } => why }
+    assert why.starts_with("TRACK REJECTED: it reads 101 BPM") && why.contains("Set \"bpm\": 100 ")
+}
+
+test "a generated track moves by under half a beat, cut or padded" {
+    let cut = fit_track(heard(120.0, 0.6), 120.0, .Onset)?
+    assert std.f64.abs(cut.from_sec - 0.1) < 1.0e-9 && cut.pad_sec == 0.0
+    let padded = fit_track(heard(120.0, 0.4), 120.0, .Onset)?
+    assert padded.from_sec == 0.0 && std.f64.abs(padded.pad_sec - 0.1) < 1.0e-9
+    assert padded.filters() == "atrim=start=0,asetpts=N/SR/TB,adelay=100:all=1"
+}
+
+test "a track mutes the score it replaces, unless it's laid over it" {
+    let raw = json("{\"bpm\": 120, \"score\": {\"style\": \"organic\", \"mute\": [\"bass\"]}}", "test")?
+    let fit = Fit { measured: 119.0, stretch: 1.008403, from_sec: 0.0 }
+    let under = with_track(raw, "t.wav", "s.mp3", fit, Wish {})
+    assert at(under, "score.mute") is .Some(parts) && parts.len() == 4
+    assert text_at(under, "score.style") == "organic" && number_at(under, "score.track.stretch") == .Some(1.0084)
+    assert at(with_track(raw, "t.wav", "s.mp3", fit, Wish { layer: true }), "score.mute").is_none()
+}

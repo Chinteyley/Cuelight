@@ -1,0 +1,572 @@
+/// Whether every cue is heard and seen on its frame, and whether sound and picture move together.
+/// Gates the film: an event out of its tolerance fails it.
+namespace studio.qa
+
+/// The decoded picture as [[Sync.check]] needs it: one value per frame.
+pub struct Motion {
+    /// Half mean change, half the 98.5th percentile, so a small crisp click still shows.
+    pub level: Vec<f64>
+    pub mean: Vec<f64>
+    /// Change inside each event's own box, in event order; empty for an event without one.
+    pub boxes: Vec<Vec<f64>>
+}
+
+/// Mono samples at the sheet's rate. A stem that wasn't rendered is `.None`.
+pub struct Tracks {
+    pub mix: Vec<f32>
+    pub foley: Option<Vec<f32>>
+    pub voice: Option<Vec<f32>>
+    /// Drums, bass and music summed.
+    pub score: Option<Vec<f32>>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Status { Pass, Warn, Fail, Skip }
+
+pub fn Status.word(s: Status) -> str { match s { .Pass => "PASS", .Warn => "WARN", .Fail => "FAIL", .Skip => "SKIP" } }
+
+/// One event's verdict.
+pub struct Sync.Row {
+    pub id: str
+    pub frame: i64
+    /// Offsets as printed: `+1f`, `MISS`, or `-` when unchecked.
+    pub audio: str
+    pub visual: str
+    pub tolerance: i64
+    pub status: Status
+    pub notes: Vec<str>
+}
+
+pub struct Sync {
+    pub frames: u64
+    pub rows: Vec<Sync.Row>
+    pub orphans: Vec<u64>
+    pub findings: Vec<Finding>
+    /// Attack strength of the mix, for the chart.
+    pub onset: Vec<f64>
+    /// Picture motion over its peak, for the chart.
+    pub motion: Vec<f64>
+    pub fails: u64
+    pub warns: u64
+    /// Everything after the per-event table, one line each.
+    pub notes: Vec<str>
+}
+
+/// An attack near a cue. `frame` is `.None` when nothing there stands out.
+@derive(Copy)
+priv struct Attack { frame: Option<i64>, delta: i64 }
+
+const NONE: Attack = Attack { frame: .None, delta: 0 }
+
+/// The attack nearest `target` within 18 frames. It must beat the film (`ratio` of the global
+/// peak) and its own neighbourhood, so a quiet act still resolves; then it is walked back to where
+/// the rise began.
+priv fn nearest_attack(curve: [f64], target: i64, ratio: f64) -> Attack {
+    let n = curve.len().to_i64()
+    let lo = std.num.max(0, target - 18)
+    let hi = std.num.min(n - 1, target + 18)
+    if hi < lo { return NONE }
+    let around = span(target - 45, target + 45, curve.len())
+    let floor = median(curve[around.0..around.1]) + 1e-6
+    let top = peak(curve[lo.to_u64()..hi.to_u64() + 1])
+    if top < std.f64.max(ratio * (peak(curve) + 1e-8), floor * 2.2) { return NONE }
+    let best: i64 = -1
+    let strength = 0.0
+    for f in lo..hi + 1 {
+        let v = curve[f.to_u64()]
+        let before = if f > lo { curve[(f - 1).to_u64()] } else { -1.0 }
+        let after = if f < hi { curve[(f + 1).to_u64()] } else { -1.0 }
+        if v < before || v < after || v < top * 0.45 { continue }
+        let d = gap(f - target)
+        let was = gap(best - target)
+        if best < 0 || d < was || (d == was && v > strength) { best = f; strength = v }
+    }
+    let rise = best
+    while rise > lo && curve[(rise - 1).to_u64()] >= strength * 0.42 && curve[(rise - 1).to_u64()] > floor * 1.8 { rise -= 1 }
+    let at = if gap(rise - target) <= gap(best - target) { rise } else { best }
+    Attack { frame: .Some(at), delta: at - target }
+}
+
+/// Dot product, eight lanes at a time.
+priv fn dot(a: [f32], b: [f32]) -> f64 requires a.len() == b.len() {
+    let sum = std.simd.f32x8.splat(0.0)
+    let whole = a.len() / 8 * 8
+    loop (i: u64 = 0) {
+        if i >= whole { break }
+        sum = std.simd.f32x8.fma(std.simd.f32x8.load_slice(a, i), std.simd.f32x8.load_slice(b, i), sum)
+        continue(i + 8)
+    }
+    let out = std.simd.f32x8.reduce_add(sum).to_f64()
+    for i in whole..a.len() { out += a[i].to_f64() * b[i].to_f64() }
+    out
+}
+
+priv fn differences(y: [f32]) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(y.len())
+    for i in 1..std.num.max(y.len(), 1) { out.push(y[i] - y[i - 1]) }
+    out
+}
+
+/// How much of `stem` over the 10 frames from `at` is really in `mix`: about the master's gain
+/// when it is there, about 0 when something else on the beat passes for it. Differences act as a
+/// gentle high-pass, and the lag allows for a limiter's few milliseconds. `.None` when the stem is
+/// silent there.
+priv fn carried(stem: [f32], mix: [f32], at: i64, per_frame: u64, rate: u64) -> Option<f64> {
+    let a0 = std.num.max(at, 0).to_u64() * per_frame
+    let a1 = std.num.min(std.num.min(stem.len(), mix.len()), a0 + 10 * per_frame)
+    if a1 <= a0 + 1 { return .None }
+    let lag = rate / 100
+    let s = differences(stem[a0..a1])
+    let e = dot(s, s)
+    if e <= 1e-8 { return .None }
+    let m = differences(mix[a0 - std.num.min(a0, lag)..std.num.min(mix.len(), a1 + lag)])
+    if m.len() < s.len() { return .None }
+    let best = -1e30
+    for k in 0..m.len() - s.len() + 1 {
+        let c = dot(s, m[k..k + s.len()])
+        if c > best { best = c }
+    }
+    .Some(best / e)
+}
+
+/// What the checks share about one film.
+priv struct Ear {
+    n: u64
+    fps: f64
+    per_frame: u64
+    rate: u64
+    mix: Envelopes
+    foley: Option<Envelopes>
+    voice: Option<Envelopes>
+    /// Frames each spoken line covers.
+    lines: Vec<(i64, i64)>
+}
+
+/// A verdict being built.
+priv struct Verdict {
+    audio: str
+    visual: str
+    fail: bool
+    warn: bool
+    notes: Vec<str>
+    /// What each note asks for.
+    fixes: Vec<str>
+}
+
+priv fn note(mut v: Verdict, move message: str, move fix: str) { v.notes.push(move message); v.fixes.push(move fix) }
+
+/// Where the stem says this cue sounds.
+priv fn stem_attack(ear: Ear, e: Film.Event, speech: bool) -> Attack {
+    if e.lead && ear.foley.is_some() {
+        // A whoosh or riser is judged by its crest, which lands on the frame.
+        let .Some(foley) = ear.foley else { return NONE }
+        let w = span(std.num.max(0, e.frame - 14), std.num.min(ear.n.to_i64() - 1, e.frame + 14) + 1, ear.n)
+        let near = foley.rms[w.0..w.1]
+        if near.len() == 0 || peak(near) <= 1e-4 { return NONE }
+        let at = (w.0 + arg_max(near)).to_i64()
+        return Attack { frame: .Some(at), delta: at - e.frame }
+    }
+    if speech && ear.voice.is_some() {
+        // A line often opens on a soft consonant: time it by where its energy first rises, after
+        // the line before it, with the rule `cue voice` placed it by.
+        let .Some(voice) = ear.voice else { return NONE }
+        let before: i64 = 0
+        for l in ear.lines { if l.0 < e.frame && l.1 > before { before = l.1 } }
+        let w = span(std.num.max(std.num.max(0, e.frame - 18), std.num.min(before + 1, e.frame)), e.frame + 90, ear.n)
+        let near = voice.rms[w.0..w.1]
+        let top = peak(near)
+        if near.len() == 0 || top <= 1e-5 { return NONE }
+        for i in 0..near.len() {
+            if near[i] >= 0.03 * top { let at = (w.0 + i).to_i64(); return Attack { frame: .Some(at), delta: at - e.frame } }
+        }
+        return NONE
+    }
+    if ear.foley is .Some(foley) { return nearest_attack(foley.onset, e.frame, 0.025) }
+    NONE
+}
+
+priv fn judge_audio(mut v: Verdict, ear: Ear, tracks: Tracks, e: Film.Event) {
+    let tol = e.tolerance
+    let speech = if e.audio is .Some(a) { a.speech } else { false }
+    let heard = nearest_attack(ear.mix.onset, e.frame, 0.04)
+    let stem = stem_attack(ear, e, speech)
+    let on_stem = stem.frame.is_some() && gap(stem.delta) <= tol
+    let ad = heard.delta
+    if speech && ear.voice.is_some() {
+        if stem.frame is .Some(at) {
+            v.audio = "${signed_int(stem.delta)}f"
+            let w = span(at, at + 30, ear.n)
+            let level = mean(ear.mix.rms[w.0..w.1])
+            if gap(stem.delta) > std.num.max(tol, 2) {
+                v.fail = true
+                note(mut v, "voice starts ${signed_int(stem.delta)}f off its frame", "re-run `cue voice` so the take's lead-in is trimmed, or move the event")
+            } else if w.1 <= w.0 || level < 0.05 * peak(ear.mix.rms) {
+                v.fail = true
+                note(mut v, "voice not audible in the MP4 mix", "raise the line's gain or duck the score under it")
+            }
+        } else {
+            v.audio = "MISS"
+            v.fail = true
+            note(mut v, "voice line silent in its stem", "run `cue voice`, then mix again")
+        }
+    } else if e.lead && on_stem {
+        // Its crest is on the cue; whether the mix still holds it is asked below. The nearest attack
+        // in the mix is no help: a swell has none, so that is always some neighbour.
+        v.audio = "${signed_int(stem.delta)}f"
+    } else if heard.frame.is_none() {
+        v.audio = "MISS"
+        v.fail = true
+        if on_stem { note(mut v, "missing/masked in MP4 mix (stem at ${signed_int(stem.delta)}f)", "raise the cue or thin the score under it") }
+        else { note(mut v, "no audible onset in MP4", "give the event a sound with a clear attack, or set `sync.audio: false`") }
+    } else if e.lead {
+        if ad < -10 || ad > tol + 1 {
+            v.audio = "${signed_int(ad)}f"
+            v.fail = true
+            note(mut v, "lead-in onset off (${signed_int(ad)}f)", "start the whoosh so its crest lands on the frame")
+        } else if ear.foley.is_some() {
+            v.audio = if stem.frame.is_none() { "MISS" } else { "${signed_int(stem.delta)}f" }
+            if !on_stem {
+                v.fail = true
+                note(mut v, "whoosh/riser crest off (${v.audio})", "move the sound so its loudest point lands on the frame")
+            }
+        } else { v.audio = "${signed_int(ad)}f" }
+    } else {
+        v.audio = "${signed_int(ad)}f"
+        if gap(ad) > (if speech { std.num.max(tol, 3) } else { tol }) {
+            if on_stem {
+                // On time in its stem; the nearest strong attack is a louder neighbour.
+                let w = span(e.frame - tol, e.frame + tol + 1, ear.n)
+                let around = span(e.frame - 45, e.frame + 45, ear.n)
+                if peak(ear.mix.onset[w.0..w.1]) >= 2.0 * (median(ear.mix.onset[around.0..around.1]) + 1e-6) {
+                    v.audio = "${signed_int(stem.delta)}f"
+                    note(mut v, "heard on time (a louder sound sits ${signed_int(ad)}f away)", "")
+                } else {
+                    v.fail = true
+                    note(mut v, "masked: on time in the foley stem but not audible in the mix — raise the cue or thin the score under it", "raise the cue or thin the score under it")
+                }
+            } else {
+                v.fail = true
+                note(mut v, "MP4 audio off by ${signed_int(ad)}f (${signed(ad.to_f64() * 1000.0 / ear.fps, 0)}ms)", "move the sound's attack onto the event, or the event onto the sound")
+            }
+        }
+        // A cue shifted by a whole beat must not hide behind a kick drum.
+        let known = if speech { ear.voice.is_some() } else { ear.foley.is_some() }
+        if !v.fail && known && (stem.frame.is_none() || gap(stem.delta) > tol + 1) {
+            v.fail = true
+            let where = if stem.frame.is_none() { "MISS" } else { "${signed_int(stem.delta)}f" }
+            note(mut v, "${if speech { "voice" } else { "foley" }} stem mismatch ($where; MP4 matched background beat)", "the drum on this beat is not the cue: fix the cue's own sound")
+        }
+    }
+    if v.fail { return }
+    let own = if speech { tracks.voice } else { tracks.foley }
+    let .Some(stem_audio) = own else { return }
+    let .Some(g) = carried(stem_audio, tracks.mix, stem.frame ?? e.frame, ear.per_frame, ear.rate) else { return }
+    if g < 0.15 {
+        v.fail = true
+        note(mut v, "absent from the MP4 mix (stem present, mix carries ${fix(g, 2)}x of it) — something else is passing for it", "mix again: the shipped audio is not the stems' audio")
+    }
+}
+
+priv fn judge_visual(mut v: Verdict, film: Film, i: u64, motion: Motion, jolt: [f64], fps: f64) {
+    let e = film.events[i]
+    let target: i64 = if e.frame == 0 { 1 } else { e.frame }
+    // A cut nudged early just before this event owns the motion before it: look forward only.
+    let early = false
+    for o in film.events {
+        if o.id != e.id && o.nudge < 0 && o.visual.is_some() && o.frame >= e.frame - 10 && o.frame < e.frame { early = true }
+    }
+    let seen = if motion.boxes[i].len() > 0 {
+        nearest_attack(normalized(motion.boxes[i]), target, 0.05)
+    } else if early {
+        let from = std.num.min(std.num.max(0, target - e.tolerance).to_u64(), jolt.len())
+        let after = Vec.filled<f64>(from, 0.0)
+        for f in from..jolt.len() { after.push(jolt[f]) }
+        nearest_attack(after, target, 0.05)
+    } else { nearest_attack(jolt, target, 0.05) }
+    if seen.frame.is_none() {
+        // Nothing comes before the first frame, so what opens the film can't be seen to arrive.
+        if e.frame == 0 { v.visual = "open"; return }
+        v.visual = "MISS"
+        v.warn = true
+        note(mut v, "low visual delta", "make the change bigger or faster, or give the event a `visual.bbox` where it happens")
+        return
+    }
+    v.visual = "${signed_int(seen.delta)}f"
+    // A move starts from rest on its cue and is fastest later: that is good motion, not a late cut.
+    let move_ = if e.visual is .Some(x) { x.kind == "move" } else { false }
+    if move_ && seen.delta >= -e.tolerance && seen.delta <= 18 { return }
+    // A morph or spring may visibly peak a frame or two after its trigger.
+    if gap(seen.delta) > e.tolerance + 2 {
+        v.fail = true
+        note(mut v, "visual off by ${signed_int(seen.delta)}f (${signed(seen.delta.to_f64() * 1000.0 / fps, 0)}ms)", "drive the change from this event's frame in the scene")
+    } else if gap(seen.delta) > e.tolerance {
+        v.warn = true
+        note(mut v, "visual soft (${signed_int(seen.delta)}f)", "sharpen the first frames of the move")
+    }
+}
+
+/// Runs every sync check. `audio_only` skips the picture, for a mix checked before a render.
+pub fn Sync.check(film: Film, motion: Motion, tracks: Tracks, frames: u64, audio_only: bool = false) -> Sync
+    requires motion.level.len() == frames && motion.mean.len() == frames && motion.boxes.len() == film.events.len() {
+    let fps = film.fps.to_f64()
+    let lines: Vec<(i64, i64)> = []
+    for e in film.events { if e.audio is .Some(a) { if a.speech { lines.push((e.frame, e.end_frame)) } } }
+    let voice: Option<Envelopes> = .None
+    if tracks.voice is .Some(y) { if lines.len() > 0 { voice = .Some(Envelopes.of(y, film.rate, film.fps, frames)) } }
+    let foley: Option<Envelopes> = .None
+    if tracks.foley is .Some(y) { foley = .Some(Envelopes.of(y, film.rate, film.fps, frames)) }
+    let ear = Ear {
+        n: frames, fps, per_frame: film.rate / film.fps, rate: film.rate,
+        mix: Envelopes.of(tracks.mix, film.rate, film.fps, frames),
+        foley: move foley, voice: move voice, lines: move lines,
+    }
+    let moved = normalized(motion.level)
+    let jump = Vec.filled<f64>(frames, 0.0)
+    for f in 1..std.num.max(frames, 1) { jump[f] = std.f64.max(0.0, moved[f] - moved[f - 1]) }
+    let sharp = normalized(jump)
+    let jolt = Vec.with_capacity<f64>(frames)
+    for f in 0..frames { jolt.push(0.55 * moved[f] + 0.45 * sharp[f]) }
+
+    let out = Sync { frames, rows: [], orphans: [], findings: [], onset: [], motion: [], fails: 0, warns: 0, notes: [] }
+    for i in 0..film.events.len() {
+        let e = film.events[i]
+        let look = e.check_visual && !audio_only
+        let v = Verdict { audio: "-", visual: "-", fail: false, warn: false, notes: [], fixes: [] }
+        if e.check_audio { judge_audio(mut v, ear, tracks, e) }
+        if look { judge_visual(mut v, film, i, motion, jolt, fps) }
+        let status: Status = if !e.check_audio && !look { .Skip } else if v.fail { .Fail } else if v.warn { .Warn } else { .Pass }
+        if status == .Fail { out.fails += 1 }
+        if status == .Warn { out.warns += 1 }
+        if status == .Fail || status == .Warn {
+            out.findings.push(Finding {
+                check: "sync.cue", severity: if status == .Fail { .Fail } else { .Warn },
+                at_frame: .Some(std.num.max(e.frame, 0).to_u64()),
+                message: "${e.id}: ${std.text.join(v.notes, ", ")}",
+                fix: std.text.join(v.fixes.filter { f => f != "" }, "; "),
+            })
+        }
+        if status == .Skip { v.notes.push("unchecked") }
+        out.rows.push(Sync.Row { id: e.id.clone(), frame: e.frame, audio: v.audio, visual: v.visual, tolerance: e.tolerance, status, notes: v.notes })
+    }
+    find_orphans(mut out, film, ear)
+    if film.acts.len() > 0 && !audio_only { match_energy(mut out, film, ear, motion) }
+    judge_mix(mut out, tracks.mix, film.rate)
+    judge_payoff(mut out, film, ear, tracks, moved, audio_only)
+    if !audio_only { find_quiet_changes(mut out, film, moved) }
+    out.onset = ear.mix.onset.clone()
+    out.motion = move moved
+    out
+}
+
+priv fn loudest(y: [f32]) -> f64 {
+    let m = 0.0
+    for x in y { let v = std.f64.abs(x.to_f64()); if v > m { m = v } }
+    m
+}
+
+priv fn warn(mut s: Sync, check: str, at: Option<u64>, message: str, fix: str) {
+    s.warns += 1
+    s.findings.push(Finding { check: check.clone(), severity: .Warn, at_frame: at, message: message.clone(), fix: fix.clone() })
+}
+
+priv fn rem(x: f64, m: f64) -> f64 { x - m * std.f64.floor(x / m) }
+
+/// Loud attacks in the mix that belong to no cue, beat, swung off-beat or (when the score plays
+/// them) sixteenth. Speech is off the grid by nature, so spoken lines are left out.
+priv fn find_orphans(mut out: Sync, film: Film, ear: Ear) {
+    let beat = 60.0 / film.bpm * ear.fps
+    let grid: Vec<f64> = [0.0, beat, std.f64.round_ties_even(beat * 0.5) + film.swing]
+    let sixteenths = film.track
+    for s in film.sections { if s.drums == "broken" { sixteenths = true } }
+    if sixteenths { grid.push(beat * 0.25); grid.push(beat * 0.75 + film.swing * 0.5) }
+    let curve = ear.mix.onset.view_of()
+    let floor = std.f64.max(0.42, median(curve) * 3.5)
+    for i in 3..std.num.max(ear.n, 6) - 3 {
+        let v = curve[i]
+        if v < floor || v < curve[i - 1] || v < curve[i + 1] { continue }
+        let f = i.to_i64()
+        let owned = false
+        for l in ear.lines { if l.0 - 3 <= f && f <= l.1 + 3 { owned = true } }
+        for e in film.events {
+            let .Some(a) = e.audio else { continue }
+            let burst = if a.sfx == "key.burst" { a.count * a.step_frames } else { 0 }
+            // A file may hit before its frame and ring after it.
+            let slack: i64 = if a.file { 60 } else { 0 }
+            let from = e.frame - (if a.file { 60 } else { 4 })
+            let to = e.frame + std.num.max(std.num.max(4, e.dur_frames), burst) + slack
+            if from <= f && f <= to { owned = true }
+            if e.lead && e.frame - 10 <= f && f <= e.frame + 4 { owned = true }
+        }
+        let phase = rem(i.to_f64() - film.offset_sec * ear.fps, beat)
+        for g in grid { if std.f64.abs(phase - g) <= 2.5 { owned = true } }
+        if owned { continue }
+        if out.orphans.len() > 0 { if i - out.orphans[out.orphans.len() - 1] <= 12 { continue } }
+        out.orphans.push(i)
+    }
+    if out.orphans.len() > 0 { out.notes.push(rule(86)) }
+    for i in 0..out.orphans.len() {
+        let f = out.orphans[i]
+        let m = "orphan off-grid audio transient at frame $f (${fix(f.to_f64() / ear.fps, 2)}s)"
+        out.notes.push("WARN  $m")
+        warn(mut out, "sync.orphan", .Some(f), m, "move the sound onto the beat or an event, or give it an event of its own")
+    }
+}
+
+/// Busy sound over a still picture, act by act.
+priv fn match_energy(mut out: Sync, film: Film, ear: Ear, motion: Motion) {
+    let loud = peak(ear.mix.rms) + 1e-8
+    let busy = peak(motion.level) + 1e-8
+    let film_db = db(mean(ear.mix.rms) + 1e-9)
+    out.notes.push(rule(86))
+    out.notes.push("ACT ENERGY MATCH:")
+    for i in 0..film.acts.len() {
+        let a = film.acts[i]
+        let w = span(a.from, a.to, ear.n)
+        if w.1 <= w.0 + 2 { continue }
+        let level = mean(ear.mix.rms[w.0..w.1])
+        let sound = level / loud
+        let moves = mean(motion.level[w.0..w.1]) / busy
+        let still: u64 = 0
+        for f in w.0..w.1 { if motion.mean[f] < 0.004 { still += 1 } }
+        let share = still.to_f64() / (w.1 - w.0).to_f64()
+        let line = "  ${left(a.id, 16)} [${right(fix(w.0.to_f64() / ear.fps, 2), 5)}s–${right(fix(w.1.to_f64() / ear.fps, 2), 5)}s]  audio_rms=${fix(sound, 2)}  vis_motion=${fix(moves, 2)}"
+        // The closing act holds its lockup on purpose.
+        if i + 1 < film.acts.len() && ((sound > 0.40 && moves < 0.06) || (share > 0.8 && db(level + 1e-9) > film_db - 6.0)) {
+            line.push("  <-- WARN: score plays over a still picture (${percent(share)} of the act near-still) — fine for a deliberate reading hold, otherwise give the eye something to inspect")
+            warn(mut out, "sync.still_act", .Some(w.0), "act ${a.id}: score plays over a still picture (${percent(share)} of the act near-still)", "fine for a deliberate reading hold; otherwise give the eye something to inspect")
+        }
+        out.notes.push(move line)
+    }
+}
+
+/// Phone balance, and the film's first second.
+priv fn judge_mix(mut out: Sync, y: [f32], rate: u64) {
+    let bal = phone_balance(y, rate)
+    out.notes.push(rule(86))
+    let line = "PHONE BALANCE: sub (<120 Hz) is ${signed(bal, 1)} dB against the phone band (250 Hz–5 kHz)"
+    if bal > 6.0 {
+        line.push("  <-- WARN: the low end carries the mix; a phone will play it thin — lower the sub/bass or lift the mids")
+        warn(mut out, "sync.phone_balance", .None, "sub (<120 Hz) is ${signed(bal, 1)} dB against the phone band", "lower the sub and bass, or lift the mids")
+    }
+    out.notes.push(move line)
+    let top = loudest(y) + 1e-12
+    let first = db(loudest(y[0..std.num.min(rate / 2, y.len())]) / top + 1e-12)
+    // A click is a jump at the very start, not a fast attack on frame 0.
+    let click = loudest(y[0..std.num.min(std.num.max(1, rate / 5000), y.len())]) / top
+    let open = "FIRST SECOND: loudest sound in the first 0.5 s is ${signed(first, 1)} dB under the film's peak; first 0.2 ms reach ${fix(click, 2)}x of it"
+    if first < -30.0 {
+        open.push("  <-- WARN: near-silent open — the hook needs a sound on frame 0 (a muted autoplay still shows motion, an unmuted one hears nothing)")
+        warn(mut out, "sync.silent_open", .Some(0), "near-silent open (${signed(first, 1)} dB under the film's peak)", "put a sound on frame 0")
+    }
+    if click > 0.1 {
+        open.push("  <-- WARN: the very first samples start hot — a click on every loop; fade in 5 ms or start the sound on a zero crossing")
+        warn(mut out, "sync.click", .Some(0), "the first samples start hot (${fix(click, 2)}x of the peak): a click on every loop", "fade in 5 ms, or start the sound on a zero crossing")
+    }
+    out.notes.push(move open)
+}
+
+/// The score around a frame, in decibels.
+priv struct Swell { rms: Vec<f64>, bar: i64, beat: i64 }
+
+priv fn Swell.level(s: Swell, from: i64, to: i64) -> f64 {
+    let w = span(from, to, s.rms.len())
+    if w.1 <= w.0 { -120.0 } else { db(mean(s.rms[w.0..w.1]) + 1e-9) }
+}
+priv fn Swell.lift(s: Swell, f: i64) -> f64 { s.level(f, f + s.bar) - s.level(f - s.bar, f) }
+/// A one-beat breath or a whole-bar drop, whichever is deeper.
+priv fn Swell.breath(s: Swell, f: i64) -> f64 {
+    std.f64.min(s.level(f - s.beat, f) - s.level(f - s.bar, f - s.beat), s.level(f - s.bar, f) - s.level(f - 2 * s.bar, f - s.bar))
+}
+
+priv fn arrival(moved: [f64], f: i64) -> f64 { let w = span(f - 3, f + 4, moved.len()); peak(moved[w.0..w.1]) }
+
+/// Share of `xs` under `x`, in percent.
+priv fn rank(xs: Vec<f64>, x: f64) -> f64 {
+    let under: u64 = 0
+    for v in xs { if v < x { under += 1 } }
+    100.0 * under.to_f64() / std.num.max(1, xs.len()).to_f64()
+}
+
+/// The music lifts, drops or holds into the payoff as the treatment says, and the picture arrives
+/// on it, more than on the film's ordinary bars.
+priv fn judge_payoff(mut out: Sync, film: Film, ear: Ear, tracks: Tracks, moved: [f64], audio_only: bool) {
+    let found = film.events.find_index { e => e.id == film.payoff }
+    let .Some(at) = found else { return }
+    let pay = film.events[at]
+    let beat = 60.0 / film.bpm * ear.fps
+    // The score's own stems, so a loud impact or narration can't stand in for the music.
+    let score = if tracks.score is .Some(y) { frame_rms(y, ear.per_frame, ear.n) } else { ear.mix.rms.clone() }
+    let s = Swell { rms: move score, bar: std.f64.round_ties_even(beat * film.beats_per_bar.to_f64()).to_i64(), beat: beat.to_i64() }
+    let f = pay.frame
+    let lift = s.lift(f)
+    let breath = s.breath(f)
+    let raw = arrival(moved, f)
+    let arrive = raw / (median(moved) + 1e-6)
+    let lifts: Vec<f64> = []
+    let arrivals: Vec<f64> = []
+    for k in 1..std.num.max(1, ear.n.to_i64() / s.bar) {
+        let d = k * s.bar
+        if gap(d - f) > s.bar / 2 { lifts.push(s.lift(d)); arrivals.push(arrival(moved, d)) }
+    }
+    let lift_rank = rank(lifts, lift)
+    let arrive_rank = rank(arrivals, raw)
+    let heard = if film.payoff_shape == "lift" { (lift >= 1.5 && lift_rank >= 80.0) || breath <= -4.0 }
+        else if film.payoff_shape == "release" { lift <= -3.0 }
+        else { true }
+    let seen = audio_only || (arrive >= 2.0 && arrive_rank >= 80.0)
+    out.notes.push(rule(86))
+    let look = if audio_only { ("", "") } else { (", picture change ${fix(arrive, 1)}x median", ", arrival above ${fix(arrive_rank, 0)}%") }
+    let line = "PAYOFF ${pay.id} (${film.payoff_shape}) @ ${fix(f.to_f64() / ear.fps, 2)}s: score ${signed(lift, 1)} dB across it, breath before ${signed(breath, 1)} dB${look.0} (lift ranks above ${fix(lift_rank, 0)}% of downbeats${look.1})"
+    if !heard || !seen {
+        let why: Vec<str> = []
+        let how: Vec<str> = []
+        if !heard { why.push("the score doesn't ${film.payoff_shape} into it"); how.push("shape the score around this frame, or set `treatment.payoffShape` to what it does") }
+        if !seen { why.push(if arrive < 2.0 { "no visible arrival" } else { "most other bars change the picture more" }); how.push("make the picture change land here, bigger than on other downbeats") }
+        line.push("  <-- WARN: ${std.text.join(why, ", ")}")
+        warn(mut out, "sync.payoff", .Some(std.num.max(f, 0).to_u64()), "payoff ${pay.id}: ${std.text.join(why, ", ")}", std.text.join(how, "; "))
+    }
+    out.notes.push(move line)
+}
+
+/// Section and act changes in the music that the picture doesn't answer.
+priv fn find_quiet_changes(mut out: Sync, film: Film, moved: [f64]) {
+    if moved.len() == 0 { return }
+    let n = moved.len().to_i64()
+    let bar = percentile(moved, 80.0) + 1e-6
+    let last = if film.acts.len() > 0 { film.acts[film.acts.len() - 1].from } else { n }
+    let bounds: Vec<(i64, str)> = []
+    for s in film.sections { bounds.push((s.from, "section ${s.drums}")) }
+    for a in film.acts { bounds.push((a.from, "act ${a.id}")) }
+    bounds.sort_by { (a: (i64, str), b: (i64, str)) -> Ordering => match a.0.cmp(b.0) { .Equal => a.1.cmp(b.1), o => o } }
+    for i in 0..bounds.len() {
+        let at = bounds[i].0
+        let label = bounds[i].1.clone()
+        if i > 0 { if bounds[i - 1].0 == at && bounds[i - 1].1 == label { continue } }
+        // The closing act holds its lockup on purpose.
+        if at <= 0 || at >= n - 3 || at > last { continue }
+        // From 10 frames early (a nudged cut) to 6 after.
+        let w = span(at - 10, at + 7, moved.len())
+        if peak(moved[w.0..w.1]) >= bar { continue }
+        let m = "$label changes at ${fix(at.to_f64() / film.fps.to_f64(), 2)}s but the picture doesn't (music moves, image holds)"
+        out.notes.push("WARN  $m")
+        warn(mut out, "sync.quiet_change", .Some(at.to_u64()), m, "cut, move the camera or change the light on this frame")
+    }
+}
+
+/// The report as text.
+pub fn Sync.lines(s: Sync, film: Film, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push("AV-SYNC QA: $name (${s.frames} frames @ ${film.fps}fps, ${film.bpm} BPM)")
+    out.push(rule(86))
+    out.push("${left("CUE ID", 22)} ${right("EXP F", 6)} ${right("AUD Δ", 7)} ${right("VIS Δ", 7)} ${right("TOL", 4)} ${left("STATUS", 10)} NOTE")
+    out.push(rule(86))
+    for r in s.rows {
+        out.push("${left(r.id, 22)} ${right("${r.frame}", 6)} ${right(r.audio, 7)} ${right(r.visual, 7)} ±${left("${r.tolerance}", 3)} ${left(r.status.word(), 10)} ${std.text.join(r.notes, ", ")}")
+    }
+    for l in s.notes { out.push(l.clone()) }
+    let skipped: u64 = 0
+    for r in s.rows { if r.status == .Skip { skipped += 1 } }
+    out.push(rule(86))
+    out.push("SUMMARY: ${s.fails} FAIL, ${s.warns} WARN (${s.rows.len() - skipped} checked, $skipped skipped)")
+    out
+}

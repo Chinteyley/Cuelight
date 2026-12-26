@@ -1,0 +1,96 @@
+/// How one decode carries every picture QA needs: ffmpeg stacks the full frame and three small
+/// copies of it into one gray image, so each film frame arrives as one block of bytes.
+namespace studio.qa
+
+@derive(Copy)
+pub struct Layout {
+    pub w: u64
+    pub h: u64
+    /// Height of the 240-wide copy that motion is measured on.
+    pub motion_h: u64
+    /// Height of the 160-wide copy that cuts are found on.
+    pub cut_h: u64
+}
+
+pub const MOTION_W: u64 = 240
+pub const CUT_W: u64 = 160
+pub const LOOK_W: u64 = 96
+pub const LOOK_H: u64 = 120
+
+/// The narrowest video whose rows hold the three colour planes of the look.
+pub const LEAST_W: u64 = 288
+
+/// `h` for a copy `to` pixels wide, rounded down to even.
+priv fn scaled_height(w: u64, h: u64, to: u64) -> u64 {
+    std.num.max(2, std.f64.round_ties_even(h.to_f64() * to.to_f64() / w.to_f64()).to_u64() / 2 * 2)
+}
+
+pub fn Layout.new(w: u64, h: u64) -> Layout requires w >= LEAST_W && w % 2 == 0 && h % 2 == 0 {
+    Layout { w, h, motion_h: scaled_height(w, h, MOTION_W), cut_h: scaled_height(w, h, CUT_W) }
+}
+
+/// Bytes per film frame.
+pub fn Layout.size(l: Layout) -> u64 { l.w * (l.h + l.h / 2 + l.motion_h + l.cut_h + LOOK_H) }
+
+/// The filter graph from `[0:v]` to `[packed]`. `extra` is spliced in as one more branch, fed by
+/// `[more]`.
+pub fn Layout.graph(l: Layout, extra: str) -> str {
+    let gray = "format=gray,setrange=tv"
+    let n = if extra == "" { "4" } else { "5" }
+    let more = if extra == "" { "" } else { "[more]" }
+    let g = "[0:v]split=$n[full][a][b][c]$more;"
+    g.push("[full]extractplanes=y+u+v[y][u][v];[u][v]hstack[uv];")
+    g.push("[a]scale=${MOTION_W}:${l.motion_h},$gray,pad=${l.w}:${l.motion_h}[motion];")
+    g.push("[b]scale=${CUT_W}:${l.cut_h},$gray,pad=${l.w}:${l.cut_h}[cut];")
+    g.push("[c]scale=${LOOK_W}:${LOOK_H},format=rgb24,extractplanes=r+g+b[cr][cg][cb];[cr][cg][cb]hstack=inputs=3,$gray,pad=${l.w}:${LOOK_H}[look];")
+    g.push("[y][uv][motion][cut][look]vstack=inputs=5[packed]")
+    if extra != "" { g.push(";[more]$extra") }
+    g
+}
+
+/// Copies the top-left `w` by `h` block that starts `row` rows down.
+priv fn block(bytes: [u8], stride: u64, row: u64, w: u64, h: u64, mut out: std.bytes.Bytes) {
+    out.clear()
+    for y in 0..h {
+        let at = (row + y) * stride
+        out.push_bytes(bytes[at..at + w])
+    }
+}
+
+/// The 240-wide gray copy.
+pub fn Layout.motion(l: Layout, bytes: [u8], mut out: std.bytes.Bytes) { block(bytes, l.w, l.h + l.h / 2, MOTION_W, l.motion_h, mut out) }
+/// The 160-wide gray copy.
+pub fn Layout.cut(l: Layout, bytes: [u8], mut out: std.bytes.Bytes) { block(bytes, l.w, l.h + l.h / 2 + l.motion_h, CUT_W, l.cut_h, mut out) }
+
+/// The 96 by 120 colour copy, as RGB bytes.
+pub fn Layout.look(l: Layout, bytes: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(LOOK_W * LOOK_H * 3)
+    let top = l.h + l.h / 2 + l.motion_h + l.cut_h
+    for y in 0..LOOK_H {
+        let row = bytes[(top + y) * l.w..(top + y) * l.w + 3 * LOOK_W]
+        for x in 0..LOOK_W { out.push(row[x]); out.push(row[LOOK_W + x]); out.push(row[2 * LOOK_W + x]) }
+    }
+    out
+}
+
+/// The full frame in colour (BT.709, video range), `w` pixels wide.
+pub fn Layout.tile(l: Layout, bytes: [u8], w: u64) -> image.Image fails { image.Error } {
+    let px = Vec.filled<u8>(l.w * l.h * 4, 255)
+    for y in 0..l.h {
+        let luma = bytes[y * l.w..(y + 1) * l.w]
+        let chroma = bytes[(l.h + y / 2) * l.w..(l.h + y / 2 + 1) * l.w]
+        let row = px.slice_mut(y * l.w * 4, (y + 1) * l.w * 4)
+        for x in 0..l.w {
+            let c = 1192 * (luma[x].to_i32() - 16)
+            let u = chroma[x / 2].to_i32() - 128
+            let v = chroma[l.w / 2 + x / 2].to_i32() - 128
+            row[4 * x] = byte((c + 1836 * v + 512) >> 10)
+            row[4 * x + 1] = byte((c - 218 * u - 546 * v + 512) >> 10)
+            row[4 * x + 2] = byte((c + 2163 * u + 512) >> 10)
+        }
+    }
+    let full = image.Image { w: l.w.to_u32(), h: l.h.to_u32(), pixels: move px }
+    image.resample(full, w.to_u32(), (l.h * w / l.w / 2 * 2).to_u32(), .Bicubic)?
+}
+
+priv fn byte(v: i32) -> u8 { if v < 0 { 0 } else if v > 255 { 255 } else { v.to_u8() } }

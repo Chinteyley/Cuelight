@@ -1,0 +1,188 @@
+namespace cues
+
+/// What is wrong and what to write instead. `at` is the JSON path in `cues.json`
+/// (`events[3].at`), or the call that failed (`Cue.event("logo.hti")`).
+@derive(Eq)
+pub struct Error {
+    pub at: str
+    pub message: str
+}
+
+impl std.Show for Error {
+    fn show(e: Self, mut out: str) { out.push("${e.at}: ${e.message}") }
+}
+
+/// A compiled cue sheet: every time in it is a whole frame. Seconds beside a frame are that
+/// frame's seconds, rounded the way `cues.resolved.json` writes them.
+pub struct Sheet {
+    pub title: str
+    pub slug: str
+    pub fps: u64
+    pub sample_rate: u64
+    pub samples_per_frame: u64
+    pub bpm: f64
+    pub beats_per_bar: f64
+    pub beat_sec: f64
+    pub frames_per_beat: f64
+    /// Whether a beat is a whole number of frames.
+    pub exact_beat_grid: bool
+    pub offset_sec: f64
+    pub total_frames: i64
+    pub duration_sec: f64
+    pub seed: f64
+    pub master_target_lufs: f64
+    /// The film's treatment, as written.
+    pub treatment: std.json.Value
+    pub acts: Vec<Sheet.Act>
+    /// In frame order; events on one frame keep the order they were written in.
+    pub events: Vec<Sheet.Event>
+    pub score: Sheet.Score
+}
+
+pub struct Sheet.Act {
+    pub id: str
+    pub label: str
+    pub energy: f64
+    /// The author left every act's energy unset, so the film got the launch shape.
+    pub shaped: bool
+    /// How the act treats time, when it says.
+    pub time_mode: Option<TimeMode>
+    /// What tells the viewer that time isn't real here: a "3x" label, a clock that jumps.
+    pub time_cue: Option<str>
+    pub from_frame: i64
+    pub to_frame: i64
+    pub from_sec: f64
+    pub to_sec: f64
+    pub dur_sec: f64
+}
+
+/// Time as it happened, sped up, slowed down, or jumping past a stretch.
+@derive(Copy, Eq, Show)
+pub enum TimeMode { Real, Fast, Slow, Skip }
+
+/// As written in `cues.json`.
+pub fn TimeMode.name(m: TimeMode) -> str {
+    match m { .Real => "real", .Fast => "fast", .Slow => "slow", .Skip => "skip" }
+}
+
+pub struct Sheet.Event {
+    pub id: str
+    pub frame: i64
+    pub sec: f64
+    pub sample: i64
+    pub beat: f64
+    pub nudge_frames: i64
+    pub dur_frames: i64
+    pub dur_sec: f64
+    pub end_frame: i64
+    pub end_sec: f64
+    /// As written, or `.Null`.
+    pub visual: std.json.Value
+    /// As written, or `.Null`. `hitMidi` and `tunePc` are added for `audio.hit` and `audio.tune`.
+    pub audio: std.json.Value
+    pub sync: Sheet.Sync
+    /// Set on every event with an `audio.voice` line.
+    pub voice: Option<Sheet.Voice>
+}
+
+@derive(Copy, Eq)
+pub struct Sheet.Sync {
+    pub tolerance_frames: f64
+    pub check_visual: bool
+    pub check_audio: bool
+    pub lead: bool
+}
+
+/// A voice line's cache key, and its take when there is one for that exact text, voice and settings.
+pub struct Sheet.Voice {
+    pub key: str
+    /// `.None` when the line has no current take: run `cue voice`.
+    pub take: Option<Sheet.Take>
+}
+
+pub struct Sheet.Take {
+    pub file: str
+    /// Seconds of silence in the file before speech starts.
+    pub lead_sec: f64
+    pub dur_sec: f64
+    pub words: Vec<Word>
+}
+
+/// One spoken word on the film clock.
+pub struct Word {
+    pub text: str
+    pub sec: f64
+    pub end_sec: f64
+}
+
+pub struct Sheet.Score {
+    pub style: str
+    pub room_tone: f64
+    pub reverb_mix: Option<f64>
+    pub sidechain_db: f64
+    pub voice_duck_db: f64
+    pub dynamics: Vec<Sheet.Dynamic>
+    /// The recorded track fitted to the grid, as written, or `.Null`.
+    pub track: std.json.Value
+    /// Score parts that a fitted track replaces: they stay in the sheet but don't sound.
+    pub mute: Vec<str>
+    /// Parts the arranger composed.
+    pub arranged: Vec<str>
+    pub sections: Vec<Sheet.Section>
+    pub chords: Vec<Sheet.Chord>
+    pub bassline: Vec<Sheet.Note>
+    pub melody: Vec<Sheet.Note>
+    /// Frames an off-beat (x.5) moves late.
+    pub swing_frames: i64
+    /// What the fitted track really does (`track-feel.json`), or `.Null`.
+    pub track_feel: std.json.Value
+}
+
+@derive(Copy, Eq)
+pub struct Sheet.Dynamic {
+    pub from_frame: i64
+    pub to_frame: i64
+    pub from_sec: f64
+    pub to_sec: f64
+    pub gain_db: f64
+    pub lowpass_hz: Option<f64>
+}
+
+pub struct Sheet.Section {
+    pub from_frame: i64
+    pub to_frame: i64
+    pub from_sec: f64
+    pub to_sec: f64
+    pub drums: str
+    pub fill: bool
+    pub bass: str
+    pub pad: str
+    pub gain: f64
+}
+
+pub struct Sheet.Chord {
+    pub from_frame: i64
+    pub to_frame: i64
+    pub from_sec: f64
+    pub to_sec: f64
+    pub midi: Vec<f64>
+    pub root: Option<f64>
+    pub instrument: Option<str>
+    pub gain: f64
+}
+
+pub struct Sheet.Note {
+    pub frame: i64
+    pub sec: f64
+    pub sample: i64
+    pub dur_frames: i64
+    pub dur_sec: f64
+    pub midi: f64
+    pub gain: f64
+    pub instrument: Option<str>
+    /// Always 0 on the bassline.
+    pub pan: f64
+}
+
+/// Whether `part` (`"melody"`, `"chords"`, ...) is silenced under a fitted track.
+pub fn Sheet.Score.is_muted(s: Sheet.Score, part: str) -> bool { s.mute.contains(part) }

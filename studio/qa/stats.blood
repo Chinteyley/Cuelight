@@ -1,0 +1,59 @@
+/// Order statistics and levels, with numpy's conventions.
+namespace studio.qa
+
+priv fn sorted(xs: [f64]) -> Vec<f64> {
+    let v = Vec.with_capacity<f64>(xs.len())
+    for x in xs { v.push(x) }
+    std.slice.sort_unstable(mut v.view_of_mut())
+    v
+}
+
+/// The `q`-th percentile (0 to 100) of sorted values, interpolated between neighbours.
+priv fn percentile_sorted(v: [f64], q: f64) -> f64 requires v.len() > 0 {
+    let at = q / 100.0 * (v.len() - 1).to_f64()
+    let i = std.num.min(std.f64.floor(at).to_u64(), v.len() - 1)
+    let j = std.num.min(i + 1, v.len() - 1)
+    v[i] + (v[j] - v[i]) * (at - i.to_f64())
+}
+
+priv fn percentile(xs: [f64], q: f64) -> f64 requires xs.len() > 0 { percentile_sorted(sorted(xs), q) }
+
+priv fn median(xs: [f64]) -> f64 { if xs.len() == 0 { 0.0 } else { percentile(xs, 50.0) } }
+
+priv fn mean(xs: [f64]) -> f64 {
+    if xs.len() == 0 { return 0.0 }
+    let s = 0.0
+    for x in xs { s += x }
+    s / xs.len().to_f64()
+}
+
+priv fn peak(xs: [f64]) -> f64 {
+    let m = 0.0
+    for x in xs { if x > m { m = x } }
+    m
+}
+
+/// The first index holding the largest value.
+priv fn arg_max(xs: [f64]) -> u64 {
+    let at: u64 = 0
+    for i in 0..xs.len() { if xs[i] > xs[at] { at = i } }
+    at
+}
+
+priv fn db(ratio: f64) -> f64 { 20.0 * std.f64.log10(ratio) }
+
+/// `xs` over its own peak.
+priv fn normalized(xs: [f64]) -> Vec<f64> {
+    let top = peak(xs) + 1e-8
+    let out = Vec.with_capacity<f64>(xs.len())
+    for x in xs { out.push(x / top) }
+    out
+}
+
+/// `[from, to)` limited to `0..n`, and empty rather than reversed.
+priv fn span(from: i64, to: i64, n: u64) -> (u64, u64) {
+    let b = std.num.clamp(to, 0, n.to_i64()).to_u64()
+    (std.num.min(std.num.max(from, 0).to_u64(), b), b)
+}
+
+priv fn gap(d: i64) -> i64 { if d < 0 { -d } else { d } }

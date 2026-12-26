@@ -1,0 +1,264 @@
+/// ElevenLabs over `curl`: voices, music and sound effects.
+///
+/// The key only ever travels on curl's standard input. It is never an argument (any program can
+/// list those), never in a file, and is cut out of anything ElevenLabs or curl says back.
+namespace studio.cli
+
+priv const API: str = "https://api.elevenlabs.io"
+/// Plenty for a two-minute song.
+priv const TIMEOUT_SEC: u64 = 600
+
+/// `$$ELEVENLABS_API_KEY`, else that line in `~/.config/launch/secrets.env`.
+priv fn api_key() -> str needs { std.sys.Fs, std.sys.Env } fails { Stop, std.sys.IoError } {
+    let file = "${std.sys.Env.var("HOME") ?? ""}/.config/launch/secrets.env"
+    let key = (std.sys.Env.var("ELEVENLABS_API_KEY") ?? "").trim()
+    if key == "" { key = key_in(text_or_empty(file)?) }
+    if key == "" { fail Stop { why: "No ElevenLabs key: set ELEVENLABS_API_KEY or add ELEVENLABS_API_KEY=... to $file" } }
+    // It goes into curl's config, where a quote or a line break would start another setting
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        if c <= 32 || c >= 127 || c == '"' || c == '\\' { fail Stop { why: "The ElevenLabs key has a character no key has; check ELEVENLABS_API_KEY or $file" } }
+    }
+    key
+}
+
+/// The key in the text of a `secrets.env`, quotes around it removed.
+fn key_in(secrets: str) -> str {
+    let name = "ELEVENLABS_API_KEY="
+    for line in secrets.split("\n") {
+        if !line.starts_with(name) { continue }
+        let v = line[name.len()..line.len()].trim()
+        if v.starts_with("\"") || v.starts_with("'") { v = v[1..v.len()].clone() }
+        if v.ends_with("\"") || v.ends_with("'") { v = v[0..v.len() - 1].clone() }
+        return v
+    }
+    ""
+}
+
+priv struct Reply { status: u64, body: Vec<u8> }
+
+/// The start of what the server said, without the key.
+priv fn Reply.said(r: Reply, key: str) -> str {
+    let text = std.sys.decode_utf8_lossy(r.body).replace(key, "[key]")
+    text[0..text.floor_char_boundary(std.num.min(text.len(), 400))].clone()
+}
+
+/// curl's settings, as it reads them from `--config -`. `body` and `reply` are files.
+fn curl_config(url: str, key: str, body: Option<str>, reply: str) -> str {
+    let out = "silent\nshow-error\ngloboff\nproto = \"=https\"\nmax-time = $TIMEOUT_SEC\nwrite-out = \"%{http_code}\"\n"
+    let setting = "url = ${curl_quoted(url)}\noutput = ${curl_quoted(reply)}\nheader = ${curl_quoted("xi-api-key: $key")}\n"
+    out.push(setting)
+    if body is .Some(file) { out.push("header = \"Content-Type: application/json\"\ndata-binary = ${curl_quoted("@$file")}\n") }
+    out
+}
+
+priv fn curl_quoted(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\"" }
+
+/// One request, tried again while the server says it's busy (429, 503): films made side by side
+/// share the plan's limit. `body` makes it a POST.
+priv fn request(key: str, path: str, body: Option<str>) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Stop, std.sys.IoError } {
+    let dir = private_dir()?
+    defer delete_tree(dir)
+    let sent: Option<str> = .None
+    if body is .Some(text) { std.sys.write_text("$dir/body.json", text)?; sent = .Some("$dir/body.json") }
+    let wait_ms: i64 = 1500
+    for attempt in 0..5u64 {
+        // -q: a ~/.curlrc could ask for a trace, which prints headers
+        let c = std.sys.command("curl")
+        for a in ["-q", "--config", "-"] { std.sys.arg(mut c, a) }
+        let child = std.sys.spawn_stdin(c) catch { std.sys.IoError { kind, .. } => fail Stop { why: "can't run curl: $kind" } }
+        child.write_all(std.bytes.of_str(curl_config("$API$path", key, sent, "$dir/reply"))) catch {
+            // curl stopped early; what it says below is the reason
+            std.sys.IoError { .. } => {}
+        }
+        let done = child.close()?
+        if !(done.status is .Code { code: 0 }) { fail Stop { why: "can't reach ElevenLabs: ${done.stderr.trim().replace(key, "[key]")}" } }
+        let status = std.num.parse_u64(done.stdout.trim()) catch { _ => 0 }
+        if (status == 429 || status == 503) && attempt < 4 {
+            std.sys.Clock.sleep(std.time.millis(wait_ms + (std.sys.Clock.now() / 1000 % 500).to_i64()))
+            wait_ms = wait_ms * 2
+            continue
+        }
+        let got = if std.sys.Fs.exists("$dir/reply")? { std.sys.Fs.read("$dir/reply")? } else { [] }
+        return Reply { status, body: got }
+    }
+    fail Stop { why: "ElevenLabs is busy; try again in a minute" }
+}
+
+priv fn refused(r: Reply, what: str, key: str) -> Stop { Stop { why: "ElevenLabs $what -> ${r.status}: ${r.said(key)}" } }
+
+priv fn Reply.is_ok(r: Reply) -> bool { r.status >= 200 && r.status < 300 }
+
+/// Audio as it came back: at 48 kHz, or on a plan that doesn't include that, as an mp3.
+struct Spoken { bytes: Vec<u8>, format: str }
+
+/// Asks for 48 kHz first. Only a plan that refuses the format is worth asking again: wrong input or
+/// a busy server is not.
+priv fn post_audio(path: str, body: str) -> Spoken needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Stop, std.sys.IoError } {
+    let key = api_key()?
+    let best = request(key, "$path?output_format=wav_48000", .Some(body.clone()))?
+    if best.is_ok() { return Spoken { bytes: best.body, format: "wav_48000" } }
+    let said = std.text.lower(best.said(key))
+    let retry = false
+    for word in ["format", "tier", "subscription", "plan"] { if said.contains(word) { retry = true } }
+    if !(retry && (best.status == 400 || best.status == 403 || best.status == 422)) { fail refused(best, "POST $path", key) }
+    let plain = request(key, "$path?output_format=mp3_44100_128", .Some(body.clone()))?
+    if !plain.is_ok() { fail refused(plain, "POST $path", key) }
+    Spoken { bytes: plain.body, format: "mp3_44100_128" }
+}
+
+/// How a line is spoken: `voice` in `cues.json`, with the defaults its cache key is made from.
+struct Delivery { model: str, stability: f64, similarity: f64, style: f64, speed: f64, seed: f64 }
+
+fn Delivery.read(raw: std.json.Value) -> Delivery {
+    Delivery {
+        model: if at(raw, "voice.model") is .Some(m) { m.as_str() ?? "" } else { "eleven_v4" }
+        stability: number_at(raw, "voice.stability") ?? 0.45
+        similarity: number_at(raw, "voice.similarity") ?? 0.75
+        style: number_at(raw, "voice.style") ?? 0.0
+        speed: number_at(raw, "voice.speed") ?? 1.0
+        seed: number_at(raw, "voice.seed") ?? 42.0
+    }
+}
+
+/// A spoken line and when each word is said, in seconds from the start of the file.
+struct Reading { audio: Spoken, words: Vec<cues.Word> }
+
+fn speak(line: str, voice_id: str, d: Delivery) -> Reading needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Stop, std.sys.IoError } {
+    // It becomes part of the address
+    for i in 0..voice_id.len() {
+        if !is_word_byte(voice_id.byte(i)) && voice_id.byte(i) != '-' { fail Stop { why: "\"$voice_id\" isn't a voice id; see `cue voices`" } }
+    }
+    let path = "/v1/text-to-speech/$voice_id/with-timestamps"
+    let got = post_audio(path, speech_body(line, d))?
+    let reply = json(std.sys.decode_utf8_lossy(got.bytes), "ElevenLabs' answer")?
+    let audio = std.enc.base64_decode_vec(std.bytes.of_str(text_at(reply, "audio_base64")), .Standard) catch {
+        std.Malformed { .. } => fail Stop { why: "ElevenLabs sent audio that can't be read" }
+    }
+    if audio.is_empty() { fail Stop { why: "ElevenLabs sent no audio" } }
+    let words: Vec<cues.Word> = []
+    if at(reply, "alignment") is .Some(a) { words = spoken_words(a) } else if at(reply, "normalized_alignment") is .Some(a) { words = spoken_words(a) }
+    Reading { audio: Spoken { bytes: audio, format: got.format }, words }
+}
+
+fn speech_body(line: str, d: Delivery) -> str {
+    let o = cues.Out.new(false)
+    o.open('{')
+    o.str("text", line)
+    o.str("model_id", d.model)
+    o.num("seed", d.seed)
+    o.key("voice_settings")
+    o.open('{')
+    o.num("stability", d.stability)
+    o.num("similarity_boost", d.similarity)
+    o.num("style", d.style)
+    o.bool("use_speaker_boost", true)
+    o.num("speed", d.speed)
+    o.close('}')
+    o.close('}')
+    o.finish()
+}
+
+/// Groups timed characters into spoken words, without the `[audio tags]`.
+fn spoken_words(a: std.json.Value) -> Vec<cues.Word> {
+    let words: Vec<cues.Word> = []
+    let word = cues.Word { text: "", sec: 0.0, end_sec: 0.0 }
+    let in_tag = false
+    let count = if at(a, "characters") is .Some(c) { c.len() } else { 0 }
+    for i in 0..count + 1 {
+        let c = if i < count { item(a, "characters", i).as_str() ?? "" } else { " " }
+        if in_tag { in_tag = c != "]"; continue }
+        in_tag = c == "["
+        if in_tag || c.trim() == "" {
+            if word.text != "" { words.push(cues.Word { text: word.text.clone(), sec: rounded(word.sec, 4), end_sec: rounded(word.end_sec, 4) }) }
+            word.text = ""
+            continue
+        }
+        if word.text == "" { word.sec = item(a, "character_start_times_seconds", i).as_f64() ?? 0.0 }
+        word.text.push(c)
+        word.end_sec = item(a, "character_end_times_seconds", i).as_f64() ?? word.sec
+    }
+    words
+}
+
+/// `a[list][i]`, or null.
+priv fn item(a: std.json.Value, list: str, i: u64) -> std.json.Value {
+    if at(a, list) is .Some(xs) { if xs.at_view(i) is .Some(x) { return x.to_owned() } }
+    .Null
+}
+
+/// One stretch of music and what it should sound like.
+struct Chunk { text: str, ms: i64, wanted: Vec<str>, unwanted: Vec<str> }
+
+/// `{"chunks":[…],"seed":n}`: what a take is, so also what its file name is made from.
+fn plan_json(chunks: [Chunk], seed: f64) -> str {
+    let o = cues.Out.new(false)
+    o.open('{')
+    chunk_list(mut o, chunks)
+    o.num("seed", seed)
+    o.close('}')
+    o.finish()
+}
+
+priv fn chunk_list(mut o: cues.Out, chunks: [Chunk]) {
+    o.key("chunks")
+    o.open('[')
+    for c in chunks {
+        o.open('{')
+        o.str("text", c.text)
+        o.int("duration_ms", c.ms)
+        o.strs("positive_styles", c.wanted)
+        o.strs("negative_styles", c.unwanted)
+        o.close('}')
+    }
+    o.close(']')
+}
+
+/// Music from a plan, each chunk exactly as long as asked. Returns an mp3.
+fn compose(chunks: [Chunk], seed: f64) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Stop, std.sys.IoError } {
+    let o = cues.Out.new(false)
+    o.open('{')
+    o.str("model_id", "music_v2_5")
+    o.num("seed", seed)
+    o.key("composition_plan")
+    o.open('{')
+    chunk_list(mut o, chunks)
+    o.close('}')
+    o.close('}')
+    let key = api_key()?
+    let got = request(key, "/v1/music?output_format=mp3_48000_192", .Some(o.finish()))?
+    if !got.is_ok() { fail refused(got, "POST /v1/music", key) }
+    got.body
+}
+
+fn sound_effect(what: str, sec: Option<f64>, influence: f64, loops: bool) -> Spoken needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Stop, std.sys.IoError } {
+    let o = cues.Out.new(false)
+    o.open('{')
+    o.str("text", what)
+    o.str("model_id", "eleven_text_to_sound_v3")
+    o.num_or_null("duration_seconds", sec)
+    o.num("prompt_influence", influence)
+    o.bool("loop", loops)
+    o.close('}')
+    post_audio("/v1/sound-generation", o.finish())?
+}
+
+pub fn voices(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let usage = "cue voices [--search <name>]"
+    let w = Words { list: args }
+    let search = w.value("--search", usage)?
+    w.done(usage)?
+    let path = "/v2/voices?page_size=100"
+    if search is .Some(name) { path.push("&search="); std.enc.push_percent(mut path, name, .Component) }
+    let key = api_key()?
+    let got = request(key, path, .None)?
+    if !got.is_ok() { fail refused(got, "GET /v2/voices", key) }
+    let reply = json(std.sys.decode_utf8_lossy(got.body), "ElevenLabs' answer")?
+    let .Some(list) = at(reply, "voices") else { return }
+    for i in 0..list.len() {
+        let .Some(v) = list.at_view(i) else { continue }
+        let labels: Vec<str> = []
+        if at(v, "labels") is .Some(l) { if l is .Object { values, .. } { for i in 0..values.len() { labels.push(values[i].as_str() ?? "") } } }
+        say("${text_at(v, "voice_id")}  ${pad(text_at(v, "name"), 22)} ${pad(text_at(v, "category"), 12)} ${std.text.join(labels, ", ")}")?
+    }
+}

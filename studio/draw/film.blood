@@ -1,0 +1,201 @@
+/// The frame loop: asks the scene for lists, decides how many instants a frame needs, and hands
+/// the result to the host as video, a still or a contact sheet.
+namespace draw
+
+/// What a program must `provide` to draw: `provide { draw.Live } { .. }`.
+pub bundle Live = { Host, Stage.Metal }
+
+/// The first thing that went wrong while drawing or encoding.
+@derive(Eq)
+pub struct Error { pub message: str }
+
+impl std.Show for Error {
+    fn show(e: Self, mut out: str) { out.push(e.message) }
+}
+
+/// A film's frame and length.
+@derive(Copy, Eq)
+pub struct Format { pub w: u32, pub h: u32, pub fps: u64, pub frames: i64 }
+
+@derive(Copy, Eq)
+pub enum Codec { H264, Hevc, ProRes }
+
+pub struct Options {
+    pub codec: Codec = .H264
+    /// 0 to 1. The default is visually clean at a size X accepts.
+    pub quality: f64 = 0.78
+    /// Device pixels per canvas unit.
+    pub scale: f64 = 1.0
+    /// How long the shutter stays open, as a share of the frame. 0.5 is film's 180 degrees; 0
+    /// turns motion blur off.
+    pub shutter: f64 = 0.5
+    /// The most instants averaged into one frame.
+    pub samples: u32 = 48
+    pub from: i64 = 0
+    /// One past the last frame; 0 means the whole film.
+    pub to: i64 = 0
+    /// The film's soundtrack. A stretch of the film gets the same stretch of sound.
+    pub sound: str = ""
+    /// Keep transparency (ProRes only).
+    pub alpha: bool = false
+}
+
+/// What a render did: how many frames were new pictures, and how many instants they took.
+@derive(Copy, Show)
+pub struct Stats { pub frames: i64, pub held: i64, pub instants: i64 }
+
+priv fn check() needs { Host } fails { Error } {
+    let buf = Vec.filled<u8>(2048, 0)
+    let n = Host.error(mut buf)
+    if n > 0 { fail Error { message: std.text.from_utf8_slice(buf.view_of()[0..n]) ?? "the native host failed" } }
+}
+
+/// Loads a font file so its family name works in [[font]].
+pub fn load_font(path: str) needs { Host } fails { Error } {
+    if Host.font_file(path) == 0 { fail Error { message: "can't load the font file $path" } }
+}
+
+/// Three reusable lists: the two ends of the shutter, and the frame before.
+priv struct Desk { a: Canvas, b: Canvas, last: Canvas, has_last: bool, fps: f64 }
+
+priv fn Desk.new(f: Format, scale: f64) -> Desk {
+    let w = f.w.to_f64()
+    let h = f.h.to_f64()
+    Desk { a: Canvas.new(w, h, scale), b: Canvas.new(w, h, scale), last: Canvas.new(w, h, scale), has_last: false, fps: f.fps.to_f64() }
+}
+
+priv fn same(a: Canvas, b: Canvas) -> bool needs { Host } {
+    Host.same(a.cmds, b.cmds, a.insts, b.insts, a.fills, b.fills, a.clips, b.clips) != 0
+}
+
+/// `open` is how many seconds the shutter stays open.
+priv fn send(c: Canvas, k: u32, of: u32, frame: i64, open: f64, alpha: bool) needs { Host } {
+    Host.draw(c.cmds, c.insts, c.fills, c.clips, 1.0 / of.to_f32(), k, of, frame.to_u32(), open.to_f32(), if alpha { 0 } else { 1 })
+}
+
+/// Draws one frame. Returns how many instants it took; 0 means it equals the frame before and
+/// nothing was drawn.
+priv fn draw(mut d: Desk, o: Options, frame: i64, reuse: bool, scene: (cues.Time, mut Canvas) -> () fails E) -> u32 needs { Host } fails E {
+    Host.turn()
+    d.a.reset()
+    scene(cues.Time.at(frame), mut d.a)?
+    let instants: u32 = 1
+    if o.shutter > 0.0 {
+        d.b.reset()
+        scene(cues.Time.new(frame, o.shutter), mut d.b)?
+        if !same(d.a, d.b) {
+            instants = match motion_between(d.a, d.b) {
+                // Different things on screen at each end: a counter ticking, a letter appearing.
+                .None => std.num.min(8, o.samples)
+                // One instant every pixel and a half leaves no visible steps.
+                .Some(px) => if px < 0.75 { 1 } else { std.num.clamp((px / 1.5).to_u32() + 1, 2, std.num.max(o.samples, 2)) }
+            }
+            // Looking ahead may have redrawn a screen inside a 3D shot: put back the one that shows.
+            if instants == 1 { d.a.reset(); scene(cues.Time.at(frame), mut d.a)? }
+        }
+    }
+    if instants == 1 {
+        if reuse && d.has_last && same(d.a, d.last) { return 0 }
+        Host.begin()
+        send(d.a, 0, 1, frame, o.shutter / d.fps, o.alpha)
+        std.mem.swap(mut d.a, mut d.last)
+        d.has_last = true
+        return 1
+    }
+    d.has_last = false
+    Host.begin()
+    for k in 0..instants {
+        d.b.reset()
+        let at = (k.to_f64() + 0.5) / instants.to_f64() * o.shutter
+        scene(cues.Time.new(frame, at), mut d.b)?
+        send(d.b, k, instants, frame, o.shutter / d.fps, o.alpha)
+    }
+    instants
+}
+
+priv fn open(f: Format, scale: f64) needs { Host } fails { Error } {
+    if Host.open(f.w, f.h, scale.to_f32()) == 0 {
+        check()?
+        fail Error { message: "the native host didn't start" }
+    }
+}
+
+/// Renders the film to a video file with no sound.
+pub fn Format.record(f: Format, path: str, scene: (cues.Time, mut Canvas) -> () fails E, o: Options = Options {}) -> Stats needs { Host } fails { Error, E } {
+    open(f, o.scale)?
+    defer Host.close()
+    let codec: u32 = match o.codec { .H264 => 0, .Hevc => 1, .ProRes => 2 }
+    let to = if o.to > 0 { std.num.min(o.to, f.frames) } else { f.frames }
+    let fps = f.fps.to_f64()
+    if Host.record(path, codec, o.quality.to_f32(), f.fps.to_u32(), 1, o.sound, o.from.to_f64() / fps, (to - o.from).to_f64() / fps) == 0 { check()? }
+    let d = Desk.new(f, o.scale)
+    let s = Stats { frames: 0, held: 0, instants: 0 }
+    for n in o.from..to {
+        let k = draw(mut d, o, n, true, scene)?
+        if k == 0 { Host.repeat(); s.held += 1 } else { Host.encode() }
+        s.frames += 1
+        s.instants += k.to_i64()
+        // A missing font or picture shows up on the first frames; don't render a whole film of it.
+        if n < o.from + 2 || n % 120 == 0 { check()? }
+    }
+    Host.finish()
+    check()?
+    s
+}
+
+/// Asks the scene for every frame and draws none: finds a missing picture, font or cue, and a
+/// crash on some late frame, in about a second.
+pub fn Format.walk(f: Format, scene: (cues.Time, mut Canvas) -> () fails E) -> Stats needs { Host } fails { Error, E } {
+    open(f, 1.0)?
+    defer Host.close()
+    let d = Desk.new(f, 1.0)
+    let s = Stats { frames: f.frames, held: 0, instants: 0 }
+    for n in 0..f.frames {
+        Host.turn()
+        d.a.reset()
+        scene(cues.Time.at(n), mut d.a)?
+        check()?
+        if d.has_last && same(d.a, d.last) { s.held += 1 }
+        std.mem.swap(mut d.a, mut d.last)
+        d.has_last = true
+    }
+    s
+}
+
+/// Draws one frame to a PNG.
+pub fn Format.still(f: Format, frame: i64, path: str, scene: (cues.Time, mut Canvas) -> () fails E, o: Options = Options {}) needs { Host } fails { Error, E } {
+    open(f, o.scale)?
+    defer Host.close()
+    let d = Desk.new(f, o.scale)
+    let _ = draw(mut d, o, frame, false, scene)?
+    Host.still(path)
+    check()?
+}
+
+@derive(Copy)
+pub struct Grid {
+    pub cols: u32 = 6
+    /// Width of one picture in pixels.
+    pub tile: u32 = 320
+    pub shutter: f64 = 0.5
+}
+
+/// Draws several frames onto one PNG, left to right then down.
+pub fn Format.sheet(f: Format, frames: [i64], path: str, scene: (cues.Time, mut Canvas) -> () fails E, g: Grid = Grid {}) needs { Host } fails { Error, E } {
+    let cols = std.num.min(g.cols, frames.len().to_u32())
+    let scale = g.tile.to_f64() / f.w.to_f64()
+    open(f, scale)?
+    defer Host.close()
+    let gap: u32 = 8
+    let w = Host.width() + gap
+    let h = Host.height() + gap
+    let rows = (frames.len().to_u32() + cols - 1) / cols
+    Host.sheet(cols * w + gap, rows * h + gap)
+    let d = Desk.new(f, scale)
+    for i in 0..frames.len() {
+        let _ = draw(mut d, Options { scale, shutter: g.shutter }, frames[i], false, scene)?
+        Host.sheet_put(gap + (i.to_u32() % cols) * w, gap + (i.to_u32() / cols) * h)
+    }
+    Host.sheet_save(path)
+    check()?
+}

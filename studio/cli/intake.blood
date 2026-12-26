@@ -1,0 +1,332 @@
+/// `cue intake`: reads a repository or a recording and writes down what a film can use, each
+/// claim with its source. `brief.json` is for programs, `facts.md` for whoever writes the film.
+///
+/// It never opens hidden files, so no `.env`, and doesn't point anyone at a file of credentials.
+namespace studio.cli
+
+struct Fact { claim: str, source: str }
+struct Media { path: str, rel: str, kind: str }
+
+/// How long ago a repository's work began and ended, and where it lives.
+struct History { commits: i64 = 0, url: str = "", mins: Option<i64> = .None }
+
+/// What a README gives up without being understood.
+struct Readme { title: str = "", tagline: str = "", metrics: Vec<str> = [], tables: Vec<Vec<str>> = [] }
+
+pub fn intake(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let usage = "cue intake <repo-or-video> [--out <folder>]"
+    let w = Words { list: args }
+    let named = w.value("--out", usage)?
+    let .Some(source) = w.word() else { fail misused("the repository or video is missing", usage) }
+    w.done(usage)?
+    let src = absolute(source)?
+    if !std.sys.Fs.exists(src)? { fail Stop { why: "there is no $src", code: 2 } }
+    let out = if named is .Some(path) { absolute(path)? } else {
+        let slug = slugged(leaf(src))
+        "${home()?}/films/${if slug == "" { "project" } else { slug }}"
+    }
+    std.sys.Fs.make_dir_all(out)?
+    let (facts, media) = if is_dir(src)? { read_repo(src, out)? } else { read_recording(src, out)? }
+    say("wrote $out/brief.json and $out/facts.md ($facts facts, $media media)")?
+}
+
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.kind == .Dir }
+
+/// `.png` for `shot.PNG`, or `""`.
+fn extension(name: str) -> str {
+    let i = name.len()
+    while i > 1 { i -= 1; if name.byte(i) == '.' { return std.text.lower(name[i..name.len()].clone()) } }
+    ""
+}
+
+priv fn read_recording(src: str, out: str) -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = leaf(src)
+    let name = file[0..file.len() - extension(file).len()].clone()
+    let o = cues.Out.new(true)
+    o.open('{')
+    o.str("kind", "recording")
+    o.str("name", name)
+    o.str("source", src)
+    o.strs("media", [src.clone()])
+    o.strs("colors", [])
+    o.facts([Fact { claim: "Source recording: $file", source: src.clone() }])
+    o.close('}')
+    std.sys.write_text("$out/brief.json", "${o.finish()}\n")?
+    std.sys.write_text("$out/facts.md", "# Facts — $name\n\n- Source recording: `$src`\n")?
+    (1, 1)
+}
+
+priv fn cues.Out.facts(mut o: cues.Out, facts: [Fact]) {
+    o.key("facts")
+    o.open('[')
+    for f in facts { o.open('{'); o.str("claim", f.claim); o.str("source", f.source); o.close('}') }
+    o.close(']')
+}
+
+priv fn read_repo(src: str, out: str) -> (u64, u64) needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let root = std.sys.Fs.resolve(src)?
+    let manifest = repo_text(root, "$src/package.json")?
+    let pkg = std.json.Value.parse(manifest) catch { std.json.Bad { .. } => std.json.Value.Null }
+    let readme_text = repo_text(root, "$src/README.md")?
+    if readme_text == "" { readme_text = repo_text(root, "$src/readme.md")? }
+    let readme = Readme.read(readme_text)?
+    let history = history_of(src)?
+
+    // Brand colours, from the styles or an existing storyboard
+    let styles = readme_text.clone()
+    for rel in ["src/app/globals.css", "app/globals.css", "src/index.css", "video-studio/STORYBOARD.md"] {
+        styles.push("\n${js_start(repo_text(root, "$src/$rel")?, 12000)}")
+    }
+    let colors = hex_colors(styles)?
+
+    let media: Vec<Media> = []
+    find_media(root, src, src, 0, mut media)?
+    media.sort_by { a, b => a.path.cmp(b.path) }
+    let data: Vec<str> = []
+    find_data(root, src, "", 0, mut data)?
+
+    let stack: Vec<str> = []
+    for group in ["dependencies", "devDependencies"] {
+        let .Some(g) = at(pkg, group) else { continue }
+        if g is .Object { keys, .. } {
+            for i in 0..keys.len() { if stack.len() < 20 && !stack.contains(keys[i]) { stack.push(keys[i].clone()) } }
+        }
+    }
+    let name = readme.title.clone()
+    if name == "" { name = text_at(pkg, "name") }
+    if name == "" { name = leaf(src) }
+    let tagline = if readme.tagline != "" { readme.tagline.clone() } else { text_at(pkg, "description") }
+
+    let facts: Vec<Fact> = []
+    if readme.tagline != "" { facts.push(Fact { claim: readme.tagline.clone(), source: "README.md" }) }
+    if history.url != "" { facts.push(Fact { claim: "Repository: ${history.url}", source: "git remote" }) }
+    if history.commits > 0 { facts.push(Fact { claim: "${history.commits} commits${history.span()}", source: "git log" }) }
+    for m in readme.metrics { facts.push(Fact { claim: m.clone(), source: "README.md" }) }
+
+    let o = cues.Out.new(true)
+    o.open('{')
+    o.str("kind", "repo")
+    o.str("name", name)
+    o.str("slug", trim_dashes(slugged(name)))
+    o.str("tagline", tagline)
+    o.str("repoPath", src)
+    o.str("repoUrl", history.url)
+    o.int("commitCount", history.commits)
+    o.key("buildHours")
+    if history.hours() is .Some(h) { o.raw("$h") } else { o.raw("null") }
+    o.strs("stack", stack)
+    o.strs("colors", colors)
+    o.key("media")
+    o.open('[')
+    for m in media { o.open('{'); o.str("path", m.path); o.str("rel", m.rel); o.str("kind", m.kind); o.close('}') }
+    o.close(']')
+    o.facts(facts)
+    o.close('}')
+    std.sys.write_text("$out/brief.json", "${o.finish()}\n")?
+
+    let md: Vec<str> = ["# Facts — $name", "", "Speaker: user (\"i built\" / \"we built\")", "", "## Facts"]
+    for f in facts { md.push("- ${f.claim} *(Source: ${f.source})*") }
+    md.push("")
+    md.push("## Discovered Media")
+    for i in 0..std.num.min(media.len(), 60) { md.push("- `${media[i].rel}` (${media[i].kind}) — `${media[i].path}`") }
+    if media.len() > 60 { md.push("- …and ${media.len() - 60} more: `media` in brief.json lists all ${media.len()}") }
+    if media.is_empty() { md.push("- *(none discovered; capture live app with Playwright / agent-browser)*") }
+    md.push("")
+    md.push("## Palette Hints")
+    md.push(if colors.is_empty() { "*(none extracted)*" } else { std.text.join(["`$c`" for c in colors], " · ") })
+    md.push("")
+    if !readme.tables.is_empty() {
+        md.push("## Tables from README.md (verbatim)")
+        md.push("")
+        for t in readme.tables { for row in t { md.push(row.clone()) }; md.push("") }
+    }
+    if !data.is_empty() {
+        md.push("## Raw data files (read these: the hook is often in the raw results)")
+        for i in 0..std.num.min(data.len(), 30) { md.push("- `$src/${data[i]}`") }
+        md.push("")
+    }
+    md.push(if readme_text == "" { "" } else { "Full README copied to `$out/work/README.source.md` — read it whole; the facts above are an index, not the story." })
+    md.push("")
+    std.sys.write_text("$out/facts.md", std.text.join(md, "\n"))?
+    if readme_text != "" {
+        std.sys.Fs.make_dir_all("$out/work")?
+        std.sys.write_text("$out/work/README.source.md", readme_text)?
+    }
+    (facts.len(), media.len())
+}
+
+/// Whether a resolved path is in the repository at `root` (resolved too), and not in a hidden part of
+/// it. A repository's links can lead anywhere on this machine.
+fn is_inside(root: str, real: str) -> bool { real.starts_with("$root/") && !real[root.len()..real.len()].contains("/.") }
+
+/// A text file of the repository, or `""`. A link must lead to the same kind of file inside it, so a
+/// `README.md` that is really somebody's `.env` or key isn't copied into the facts.
+priv fn repo_text(root: str, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { return "" }
+    let real = std.sys.Fs.resolve(path)?
+    if !is_inside(root, real) || extension(leaf(real)) != extension(leaf(path)) || is_secret(leaf(real)) { return "" }
+    if std.sys.Fs.stat(real)?.kind != .File { return "" }
+    std.sys.decode_utf8_lossy(std.sys.Fs.read(real)?)
+}
+
+/// A name that says the file holds credentials.
+fn is_secret(name: str) -> bool {
+    let s = std.text.lower(name).replace("-", "").replace("_", "")
+    for word in ["secret", "credential", "serviceaccount", "privatekey"] { if s.contains(word) { return true } }
+    s.starts_with(".")
+}
+
+/// Pictures and clips of any size worth showing, four folders deep.
+priv fn find_media(root: str, src: str, dir: str, depth: u64, mut out: Vec<Media>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => { return } }
+    for f in entries {
+        if f.name.starts_with(".") || one_of(["node_modules", "dist", "build", "target", "__pycache__"], f.name) { continue }
+        let path = "$dir/${f.name}"
+        // A link that leads nowhere is skipped
+        let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => { continue } }
+        if !is_inside(root, real) { continue }
+        let st = std.sys.Fs.stat(real) catch { std.sys.IoError { .. } => { continue } }
+        if st.kind == .Dir {
+            if depth < 4 { find_media(root, src, path, depth + 1, mut out)? }
+            continue
+        }
+        let ext = extension(f.name)
+        let video = one_of([".mp4", ".mov", ".webm"], ext)
+        if (video || one_of([".png", ".jpg", ".jpeg", ".webp"], ext)) && st.len > 4096 {
+            let rel = path[src.len() + 1..path.len()].clone()
+            out.push(Media { path, rel, kind: if video { "video" } else { "image" } })
+        }
+    }
+}
+
+/// Raw data a README sums up: the results files are often where the hook is.
+priv fn find_data(root: str, src: str, rel: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(if rel == "" { src.clone() } else { "$src/$rel" })?
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    for f in entries {
+        if f.name.starts_with(".") || f.name == "node_modules" { continue }
+        let path = if rel == "" { f.name.clone() } else { "$rel/${f.name}" }
+        if f.kind == .Dir { if depth < 3 { find_data(root, src, path, depth + 1, mut out)? }; continue }
+        if !is_data(f.name) { continue }
+        let real = std.sys.Fs.resolve("$src/$path") catch { std.sys.IoError { .. } => { continue } }
+        if is_inside(root, real) { out.push(path) }
+    }
+}
+
+fn is_data(name: str) -> bool {
+    let s = std.text.lower(name)
+    if !one_of([".json", ".csv", ".tsv", ".jsonl"], extension(s)) || is_secret(s) { return false }
+    for config in ["package.json", "package-lock.json", "tsconfig", "bun.lock"] { if s.contains(config) { return false } }
+    true
+}
+
+priv fn git(src: str, args: [str]) -> str needs { std.sys.Process } {
+    // Signature checks would run whatever program the repository's settings name
+    let all: Vec<str> = ["-c", "log.showSignature=false"]
+    for a in args { all.push(a.clone()) }
+    let done = quiet("git", all, src)
+    if done.ok { done.out.trim() } else { "" }
+}
+
+priv fn history_of(src: str) -> History needs { std.sys.Process } fails { Stop } {
+    let dates = git(src, ["log", "--format=%ct"]).split("\n")
+    let last = std.num.parse_f64(dates[0]) ?? 0.0
+    let first = std.num.parse_f64(dates[dates.len() - 1]) ?? 0.0
+    History {
+        commits: std.num.parse_i64(git(src, ["rev-list", "--count", "HEAD"])) ?? 0
+        url: public_url(git(src, ["remote", "get-url", "origin"]))?
+        mins: if dates[0] == "" { .None } else { .Some(round(std.num.max(0.0, (last - first) / 60.0)).to_i64()) }
+    }
+}
+
+/// A remote as a link anyone can open, without the login some remotes carry.
+fn public_url(remote: str) -> str fails { Stop } {
+    let ssh = "git@github.com:"
+    let url = if remote.starts_with(ssh) { "https://github.com/${remote[ssh.len()..remote.len()]}" } else { remote.clone() }
+    let login = url.clone()
+    url = swap(pattern("^(https?://)[^/]*@")?, login) { c => c.text(login, 1) ?? "" }
+    if url.ends_with(".git") { url[0..url.len() - 4].clone() } else { url }
+}
+
+priv fn History.hours(h: History) -> Option<i64> {
+    if h.mins is .Some(m) { if m >= 60 { return .Some(round(m.to_f64() / 60.0).to_i64()) } }
+    .None
+}
+
+/// ` across ~3h`
+priv fn History.span(h: History) -> str {
+    if h.hours() is .Some(hours) { return " across ~${hours}h" }
+    if h.mins is .Some(m) { if m > 0 { return " across ~$m min" } }
+    ""
+}
+
+fn Readme.read(text: str) -> Readme fails { Stop } {
+    let heading = pattern("^#\\s+")?
+    let bold = pattern("^\\*\\*[^*]+\\*\\*")?
+    let number = pattern("[0-9]")?
+    let unit = pattern("(?i:ms|s\\b|%|/3|\\$|x\\b|pass|green|fork|pause|views|commits)")?
+    let drawing = pattern("[┌┐└┘│─▼┬┴┼]", true)?
+    let lead = pattern("^[-*|>\\s]+")?
+    let cell = pattern("\\s*\\|\\s*")?
+    let tail = pattern("\\s*—\\s*$", true)?
+
+    let r = Readme {}
+    let table: Vec<str> = []
+    for line in text.split("\n") {
+        let l = line.trim()
+        if r.title == "" && regex.is_match(heading, line) { r.title = swap(heading, line) { _ => "" }.trim() }
+        if r.tagline == "" && js_len(l) < 140 && regex.is_match(bold, l) { r.tagline = l.replace("**", "").trim() }
+
+        // Lines with a number that measures something
+        let size = js_len(l)
+        let prose = size > 15 && size < 180 && !l.starts_with("![") && !l.starts_with("```") && !l.starts_with("#")
+        if prose && r.metrics.len() < 40 && regex.is_match(number, l) && regex.is_match(unit, l) && !regex.is_match(drawing, l) {
+            let m = swap(lead, l.replace("**", "")) { _ => "" }
+            m = swap(cell, m) { _ => " — " }
+            m = swap(tail, m) { _ => "" }
+            r.metrics.push(swap(lead, m) { _ => "" })
+        }
+
+        // Results tables carry the evidence: every one is kept whole
+        if l.len() > 1 && l.starts_with("|") && l.ends_with("|") {
+            table.push(l)
+        } else if !table.is_empty() {
+            r.tables.push(move table)
+            table = []
+        }
+    }
+    if !table.is_empty() { r.tables.push(move table) }
+    r
+}
+
+/// The ten most used six-digit colours.
+fn hex_colors(text: str) -> Vec<str> fails { Stop } {
+    let found: Vec<(str, u64)> = []
+    for c in pattern("#[0-9a-fA-F]{6}\\b")?.captures_all(text) {
+        let color = std.text.upper(c.text(text, 0) ?? "")
+        let known = false
+        for f in mut found { if f.0 == color { f.1 += 1; known = true } }
+        if !known { found.push((color, 1)) }
+    }
+    // Equal counts stay in the order they were first used
+    found.sort_by { a, b => b.1.cmp(a.1) }
+    [found[i].0.clone() for i in 0..std.num.min(found.len(), 10)]
+}
+
+/// The first `n` UTF-16 units of `s`.
+priv fn js_start(s: str, n: u64) -> str {
+    let out = ""
+    let used: u64 = 0
+    for c in s.chars() {
+        used += if c > 0xFFFF { 2 } else { 1 }
+        if used > n { break }
+        out.push_char(c)
+    }
+    out
+}
+
+priv fn trim_dashes(s: str) -> str {
+    let from: u64 = if s.starts_with("-") { 1 } else { 0 }
+    let to = if s.ends_with("-") && s.len() > from { s.len() - 1 } else { s.len() }
+    s[from..to].clone()
+}

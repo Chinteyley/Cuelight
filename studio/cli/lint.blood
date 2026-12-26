@@ -1,0 +1,244 @@
+/// `cue lint`: what must hold before a film is rendered (failures), and what a good film
+/// wouldn't do (warnings).
+namespace studio.cli
+
+pub fn lint(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let w = Words { list: args }
+    let dir = w.film()?
+    w.done("cue lint <film>")?
+    lint_film(dir)?
+}
+
+/// Prints every finding, and stops when one is a failure.
+pub fn lint_film(dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let native = is_native(dir)?
+    let r = Report { lines: [], failures: 0 }
+    if !native { scene_rules(mut r, dir)? }
+    let s = compile_script(dir)?
+    reading_rules(mut r, s.sheet)
+    treatment_rules(mut r, s)
+    time_rules(mut r, s)
+    bloom_rules(mut r, dir)?
+    music_rules(mut r, s)
+    voice_rules(mut r, s.sheet, dir)?
+    for line in r.lines { std.sys.Stdio.eprintln(line) }
+
+    if native {
+        // The scene itself: compiles it and draws every frame's list
+        try { check([dir.clone()])? } catch {
+            Stop { why, .. } => { if why != "" { std.sys.Stdio.eprintln(why) }; r.failures += 1 }
+            e => fail e
+        }
+    } else if !std.sys.Fs.exists("$dir/index.html")? {
+        std.sys.Stdio.eprintln(why_not_native(dir)?)
+        r.failures += 1
+    } else if !run("bunx", ["--bun", "hyperframes", "check"], dir)? {
+        r.failures += 1
+    }
+    if r.failures > 0 { fail Stop { why: "lint failed (${r.failures} issue(s))" } }
+    say(if native { "lint PASSED (cues valid, every frame of the scene checks)" } else { "lint PASSED (cues valid, zero hardcoded scene timestamps, hyperframes check clean)" })?
+}
+
+/// Findings, in the order they were made.
+struct Report { lines: Vec<str>, failures: u64 }
+
+fn Report.fails(mut r: Report, what: str) { r.lines.push("LINT FAIL $what"); r.failures += 1 }
+fn Report.warns(mut r: Report, what: str) { r.lines.push("LINT WARN $what") }
+
+/// The folder's visible and hidden files, by name.
+priv fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(dir)? { return [] }
+    let out = [f.name.clone() for f in std.sys.Fs.list(dir)?]
+    out.sort()
+    out
+}
+
+priv fn scene_rules(mut r: Report, dir: str) needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    for name in names_in("$dir/assets")? {
+        if name.starts_with("scene") && name.ends_with(".js") { timestamp_rules(mut r, name, read_text("$dir/assets/$name")?)? }
+    }
+}
+
+/// `t >= 2.5` in a browser scene: that moment belongs in `cues.json`.
+fn timestamp_rules(mut r: Report, name: str, source: str) fails { Stop } {
+    let timed = pattern("\\bt\\s*(?:>=|<=|>|<)\\s*[0-9]+(?:\\.[0-9]+)?")?
+    let from_zero = pattern("\\bt\\s*(?:>=|<=|>|<)\\s*0\\b")?
+    let lines = source.split("\n")
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if !line.starts_with("//") && regex.is_match(timed, line) && !regex.is_match(from_zero, line) {
+            r.fails("$name:${i + 1}: hardcoded timestamp comparison -> $line")
+        }
+    }
+}
+
+/// Reading time for declared copy only warns: the fix is fewer words. The floor is in
+/// `references/type.md`.
+fn reading_rules(mut r: Report, sheet: cues.Sheet) {
+    for c in copy_holds(sheet) {
+        let need = std.num.max(std.num.max(0.83, words_in(c.line).to_f64() * 0.33), js_len(c.line).to_f64() / 20.0)
+        if c.hold + 1.0e-6 < need {
+            r.warns("reading \"${c.id}\": \"${c.line}\" holds ${fixed(c.hold, 2)}s, needs ${fixed(need, 2)}s — cut words or give it more beats")
+        }
+    }
+}
+
+/// Schema 3 films must declare shine, texture and how each act treats time; older ones are only
+/// warned.
+priv fn declares_realism(raw: std.json.Value) -> bool { (number_at(raw, "schema") ?? 1.0) >= 3.0 }
+
+priv const REQUIRED: [str; 15] = ["product", "audience", "structure", "hook", "payoff", "ground", "type", "layout", "palette", "key", "musicSource", "voice", "signatureSound", "signatureVisual", "ending"]
+priv const STRUCTURES: [str; 8] = ["arc", "cold-open", "countdown", "one-take", "before-after", "loop", "call-response", "real-time"]
+
+/// `s` up to the first of `stops` or a space, in small letters.
+priv fn opening(s: str, stops: str) -> str {
+    let out = ""
+    for c in std.text.lower(s.trim()).chars() {
+        for stop in stops.chars() { if c == stop { return out } }
+        if c <= 32 { return out }
+        out.push_char(c)
+    }
+    out
+}
+
+/// Every creative choice is declared, and agrees with what the cue sheet does.
+fn treatment_rules(mut r: Report, s: Script) {
+    let .Some(tr) = at(s.raw, "treatment") else {
+        if (number_at(s.raw, "schema") ?? 1.0) >= 2.0 {
+            r.fails("treatment: this film was scaffolded with a treatment block and it is gone — restore it")
+        } else {
+            r.warns("treatment: cues.json has no `treatment` block (films made before Dec 2026) — new films must declare one")
+        }
+        return
+    }
+    let required = [k.clone() for k in REQUIRED]
+    if declares_realism(s.raw) { required.push("shine"); required.push("texture") }
+    for k in required {
+        let v = std.text.lower(text_at(tr, k).trim())
+        if v == "" || v == "todo" || v == "tbd" || v == "?" { r.fails("treatment.$k is empty — decide it for this product (treatment.md)") }
+    }
+
+    let palette = text_at(tr, "palette")
+    let style = if at(s.raw, "score.style") is .Some(x) { x.as_str() ?? "" } else { "tech-kinetic" }
+    if palette != "" && palette != style { r.fails("treatment.palette \"$palette\" but score.style is \"$style\"") }
+    let payoff = text_at(tr, "payoff")
+    if payoff != "" && !s.sheet.events.any({ e => e.id == payoff }) { r.fails("treatment.payoff \"$payoff\" is not an event id") }
+
+    let speaks = s.sheet.events.any({ e => is_set(e.audio, "voice") || text_at(e.audio, "bus") == "voice" })
+    let voice = text_at(tr, "voice")
+    let silent = one_of(["none", "no", "text"], first_word(std.text.lower(voice)))
+    if silent && speaks { r.fails("treatment.voice says none, but events have audio.voice") }
+    if voice != "" && !silent && !speaks { r.fails("treatment.voice declares a voice, but no event has audio.voice (write \"none\" for text-only)") }
+
+    let has_track = is_set(s.raw, "score.track")
+    let music = text_at(tr, "musicSource")
+    let source = opening(music, ":,(—-")
+    if music != "" && !one_of(["synth", "track", "generated"], source) { r.fails("treatment.musicSource must start with synth, track or generated (got \"$music\")") }
+    if (source == "track" || source == "generated") && !has_track { r.fails("treatment.musicSource names a track, but score.track is not set (`cue track` / `cue gen music`)") }
+    if source == "synth" && has_track { r.fails("treatment.musicSource says synth, but score.track is set") }
+    let shape = text_at(tr, "payoffShape")
+    if shape != "" && !one_of(["lift", "release", "hold"], shape) { r.fails("treatment.payoffShape must be lift, release or hold") }
+    if source == "generated" && text_at(tr, "musicBrief").trim() == "" {
+        r.fails("treatment.musicBrief is empty — generated music needs a brief from this product (genre, instruments, mood); the palette fallback becomes a house sound")
+    }
+    let structure = text_at(tr, "structure")
+    if structure != "" && !one_of(STRUCTURES, opening(structure, ":,(—")) {
+        r.fails("treatment.structure must start with one of ${std.text.join([x.clone() for x in STRUCTURES], ", ")} (got \"$structure\")")
+    }
+}
+
+/// Each act says how it treats time, and anything but real time names what tells the viewer.
+fn time_rules(mut r: Report, s: Script) {
+    let strict = declares_realism(s.raw)
+    let undeclared = false
+    for a in s.sheet.acts {
+        let .Some(mode) = a.time_mode else {
+            undeclared = true
+            if strict { r.fails("act \"${a.id}\" has no timeMode — set real, fast, slow, skip (motion.md, \"Tell the viewer how time runs\")") }
+            continue
+        }
+        if mode != .Real && (a.time_cue ?? "").trim() == "" {
+            let what = "act \"${a.id}\" runs ${mode.name()} with no timeCue — name what the viewer sees that says so (a \"3x\" label, a clock that jumps, a progress bar that runs)"
+            if strict { r.fails(what) } else { r.warns(what) }
+        }
+    }
+    if strict { return }
+    let missing = ["treatment.$k" for k in ["shine", "texture"] if !is_set(s.raw, "treatment.$k")]
+    if undeclared { missing.push("acts[].timeMode") }
+    if !missing.is_empty() { r.warns("undeclared: ${std.text.join(missing, ", ")} — new films must declare these (treatment.md, motion.md)") }
+}
+
+/// Every `.js` under the film's `baku` folder.
+priv fn bloom_rules(mut r: Report, dir: str) needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let files: Vec<str> = []
+    let folders: Vec<str> = ["baku"]
+    while !folders.is_empty() {
+        let folder = folders.pop() ?? ""
+        if !std.sys.Fs.exists("$dir/$folder")? { continue }
+        for f in std.sys.Fs.list("$dir/$folder")? {
+            let path = "$folder/${f.name}"
+            if path.contains("node_modules") { continue }
+            if f.kind == .Dir { folders.push(path) } else if path.ends_with(".js") { files.push(path) }
+        }
+    }
+    files.sort()
+    for f in files {
+        for b in bloom_over_limits(read_text("$dir/$f")?)? { r.warns("bloom $f:${b.line}: ${b.issues} — this much haze reads as plastic (baku-3d.md)") }
+    }
+}
+
+/// The score must turn with the story.
+fn music_rules(mut r: Report, s: Script) {
+    let sheet = s.sheet
+    if sheet.acts.len() > 1 && sheet.acts.all({ a => a.shaped }) {
+        r.warns("energy: no act sets `energy`, so every such film gets the same default arc (mid → build → peak → settle) — set it from this story")
+    }
+    let has_track = is_set(s.raw, "score.track")
+    if !has_track {
+        let turns: Vec<i64> = []
+        for x in sheet.score.sections { turns.push(x.from_frame) }
+        for x in sheet.score.chords { turns.push(x.from_frame) }
+        for x in sheet.score.dynamics { turns.push(x.from_frame); turns.push(x.to_frame) }
+        for e in sheet.events { if is_set(e.audio, "hit") { turns.push(e.frame) } }
+        let near = 2.0 * (60.0 / sheet.bpm) * sheet.fps.to_f64()
+        for i in 1..std.num.max(sheet.acts.len(), 1) {
+            let a = sheet.acts[i]
+            if !turns.any({ f => std.f64.abs((f - a.from_frame).to_f64()) <= near }) {
+                r.warns("music ignores the edit: act \"${a.id}\" starts at ${fixed(a.from_sec, 2)}s with no section, chord or dynamics change near it — let the score turn with the story (score.arrange does this)")
+            }
+        }
+        if !sheet.score.mute.is_empty() { r.warns("score.mute (${std.text.join(sheet.score.mute, ", ")}) is set but there is no score.track — the score is silent; remove score.mute") }
+    } else if sheet.score.chords.is_empty() && sheet.events.any({ e => is_set(e.audio, "tune") }) {
+        r.warns("audio.tune on a track film with no chords: tuned cues stay at their own pitch — add guide chords that match the track (they stay muted)")
+    }
+}
+
+/// Every line needs a current take, lines must not talk over each other, and a line should say what
+/// the picture can't.
+fn voice_rules(mut r: Report, sheet: cues.Sheet, dir: str) fails { Stop } {
+    let spoken = [i for i in 0..sheet.events.len() if sheet.events[i].voice.is_some()]
+    for k in 0..spoken.len() {
+        let e = sheet.events[spoken[k]]
+        let line = text_at(e.audio, "voice")
+        let .Some(v) = e.voice else { continue }
+        if v.take is .Some(take) {
+            let end = e.sec + take.dur_sec
+            if k + 1 < spoken.len() {
+                let next = sheet.events[spoken[k + 1]]
+                if end > next.sec + 1.0e-6 { r.warns("voice \"${e.id}\" runs ${fixed(end - next.sec, 2)}s into \"${next.id}\" — move \"${next.id}\" later or cut words") }
+            }
+            if end > sheet.duration_sec + 1.0e-6 {
+                r.warns("voice \"${e.id}\" is cut off by the film's end (${fixed(end - sheet.duration_sec, 2)}s over) — start it earlier or lengthen the film")
+            }
+            if take.words.is_empty() { r.warns("voice \"${e.id}\" has no word timings (no alignment came back) — captions for it will be empty") }
+        } else {
+            r.warns("voice \"${e.id}\": no take for the current text/voice — run `cue voice $dir`")
+        }
+        if announcer_opener(line)? is .Some(opener) {
+            r.warns("voice announcer \"${e.id}\" opens with \"$opener\": \"$line\" — let someone with a stake speak instead (sound.md, \"What a line says\")")
+        }
+    }
+    for x in voice_echoes(sheet)? {
+        r.warns("voice echo \"${x.id}\": \"${x.line}\" is already on screen (${std.text.join(x.shown_by, ", ")}) — say what the picture can't, or go text-only (sound.md, \"What a line says\")")
+    }
+}

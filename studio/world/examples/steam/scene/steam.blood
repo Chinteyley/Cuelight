@@ -1,0 +1,36 @@
+namespace world
+
+pub struct Steam { cue: cues.Cue, cup: cues.Event }
+
+pub fn steam_setup(move f: film.Film) -> Steam fails { cues.Error } { Steam { cup: f.cue.event("cup")?, cue: f.cue } }
+
+pub fn steaming(s: Steam, at: cues.Time, mut c: draw.Canvas) needs { World, draw.Stage } {
+    let eye = mug_camera()
+    // Nothing moves in it, so it is traced once
+    c.image(shot("mug", at, c.w, c.h, samples: 128) { _ => mug_shot() }, draw.rect(0.0, 0.0, c.w, c.h))
+    // In the clip the steam starts 0.24 to each side of the middle, 3.232 being its whole height.
+    // Lay that on the coffee.
+    let (mx, my, _) = eye.project((0.0, 0.078, 0.0), c.w, c.h)
+    let (ex, _, _) = eye.project((0.033, 0.078, 0.0), c.w, c.h)
+    let unit = (ex - mx) / 0.24
+    let tall = 3.232 * unit
+    let wide = tall * 16.0 / 9.0
+    let r = draw.rect(mx - wide * 0.5, my - tall * 0.896, wide, tall)
+    c.layer(draw.Layer { opacity: 0.5 }) { c =>
+        c.image(bloodshot("steam", s.cue.since(at, s.cup)), r)
+        // It thins out as it rises
+        c.blend(.Keep)
+        c.rect(draw.rect(0.0, 0.0, c.w, c.h), c.linear(0.0, r.y, 0.0, my, [draw.stop(0.0, draw.WHITE.fade(0.0)), draw.stop(0.7, draw.WHITE)]))
+    }
+}
+
+fn mug_camera() -> Camera { Camera { at: (0.10, 0.22, 0.62), to: (0.0, 0.10, 0.0), lens: 70.0, fstop: 4.0 } }
+
+fn mug_shot() -> Scene needs { World, draw.Stage } {
+    let s = Scene.new(mug_camera())
+    s.studio_lights((0.0, 0.05, 0.0), 0.35)
+    s.desk()
+    s.mug(Mug {}, at(0.0, 0.0, 0.0).yaw(-30.0))
+    s.add(lathe([(0.0, 0.0), (0.0366, 0.0), (0.0366, 0.0005), (0.0, 0.0005)], 0.0001), Material { color: draw.hex(0x1E0F08), rough: 0.05 }, at(0.0, 0.078, 0.0))
+    s
+}
