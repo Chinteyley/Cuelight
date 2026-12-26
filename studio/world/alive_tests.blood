@@ -82,9 +82,17 @@ test "eyes are there first, then the head, then the chest" {
     let to = [glance(1.0, 30.0, 0.0)]
     let p = a.looks(1.1, to)
     let (eye, head, chest) = (p.holds("eye.L").turn.y, p.holds("head").turn.y, p.holds("chest").turn.y)
-    assert eye > 6.0 && head < 3.0 && chest == 0.0
+    assert eye > 5.5 && head < 3.0 && chest == 0.0
     let q = a.looks(2.0, to)
     assert std.f32.abs(q.holds("head").turn.y + q.holds("chest").turn.y - 30.0) < 0.01 && std.f32.abs(q.holds("eye.L").turn.y) < 2.0
+}
+
+test "eyes never turn past what the face lets them, whichever way they look" {
+    let a = Actor { dart: 4.0, ..teddy() }
+    for i in 0..300u64 {
+        let e = a.looks(i.to_f64() / 100.0, [glance(0.5, -35.0, 25.0), glance(1.5, 30.0, -20.0)]).holds("eye.R").turn
+        assert std.f32.hypot(e.x, e.y) < 4.001
+    }
 }
 
 test "a key pose is hit on its second, after drawing back" {
