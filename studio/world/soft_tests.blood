@@ -264,6 +264,18 @@ test "cloth lies as close to a small box made five times as big as to a big one"
     assert std.f64.abs(tops[0] - tops[1]) < 0.002
 }
 
+test "a pull arrives by the last second, also between two steps of the record" {
+    provide { std.tasks.PoolTasks } {
+        let last = 5.0 / 24.0
+        let (sheet, job) = soft_drape([], last, Cloth { fine: 20 }) { t => .Some((0.0, 3.0 * t, 0.0)) }
+        let s = sheet.moving(job.solve())
+        let top = [soft_ends(s.at(0, t).mesh()).1.y for t in [0.0f64, 0.2, last - 1e-6, last]]
+        assert std.f64.abs(top[3] - top[0] - 0.625) < 0.003 && std.f64.abs(top[3] - top[2]) < 0.001
+        // And no jump where the last step begins
+        assert std.f64.abs(top[1] - top[0] - 0.6) < 0.003
+    }
+}
+
 test "nobody is asked about a moment after the last" {
     let last = 5.0 / 24.0
     let _ = soft_gel([ball(0.1).mesh()], HERE, last, Jelly { cubes: 4 }) { t => assert t <= last; [] }
