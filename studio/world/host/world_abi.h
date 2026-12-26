@@ -82,9 +82,14 @@ struct Slot { float keep, share; uint32_t other, _; };
 struct Vertex { float px, py, pz, nx, ny, nz, u, v; };
 
 // Which of four rounds sample `n` belongs to. Each round has one sample of every four, spread over the pixel, the
-// shutter and the light like all of them are, and its share of those that gather light (`gathers` in `trace.metal`).
+// shutter and the light like all of them are. Of those that gather light (`gathers` in `trace.metal`) only every other
+// follows it further and counts double, so a round is right by itself only if it has as many of either: in a multiple of
+// 64 samples each has.
 static inline uint32_t round_of(uint32_t n) { uint32_t four = n / 4; return (n - 1 - four % 2 + four - four / 4) % 4; }
 enum { ROUND_ALL = 15, ROUND_START = 16 }; // `Frame.place.w`: a bit for each round to trace now, and whether they are the first
+// The rounds that pixel `k` of a 2 x 2 has when the first has `rounds`: others, so what only some moments of the shutter
+// show isn't missed by all four, and what is left of that looks like grain.
+static inline uint32_t turned(uint32_t rounds, uint32_t k) { rounds &= ROUND_ALL; return (rounds << k | rounds >> (4 - k)) & ROUND_ALL; }
 
 enum { ITEM_CATCHER = 1, ITEM_THIN = 2, ITEM_PRINTED = 4 };
 enum { FRAME_OPAQUE = 1, FRAME_SKY = 2, FRAME_CATCHER = 4, FRAME_GLASS = 8, FRAME_HDR = 16 };

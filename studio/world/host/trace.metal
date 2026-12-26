@@ -831,7 +831,7 @@ static float fresnel(float c, float eta) { // eta: outside over inside, along th
 
 // --- one frame's worth of light ---------------------------------------------------------------
 
-struct Sums { float4 diff, spec, clean, albedo, gloss, normal, lit_albedo, lit_gloss; float2 catcher; float catch_cover, heft; float4 fog; };
+struct Sums { float4 diff, spec, clean, albedo, gloss, normal, lit_albedo, lit_gloss; float3 catcher; float catch_cover, heft; float4 fog; };
 
 // One of every few, alternately early and late among them, so what moves is lit over the whole shutter
 static bool gathers(constant Frame &f, uint n) {
@@ -993,7 +993,7 @@ template <bool LOOK> static bool path(constant World &w, uint2 px, uint n, threa
                 float c = luma(far_light(w, l, 0.4));
                 full += c;
                 got += c * luma(reach(w, p, l, 1e6));
-                z.catcher += float2(got, full);
+                z.catcher += float3(got, full, got * got);
                 z.catch_cover += air;
                 z.clean.a += 1 - air;
                 z.normal += float4(s.n, h.distance);
@@ -1187,7 +1187,7 @@ template <bool LOOK> static bool path(constant World &w, uint2 px, uint n, threa
         else thr *= (e.diff + e.spec) / e.pdf;
         last = e.pdf;
         bool wide = seek || s.rough > 0.25 || pick >= k.coat + k.spec;
-        if (depth == 0 && wide && halve) { if (!follow) break; thr *= 2; }
+        if (depth == 0 && wide && halve) { if (!follow) break; thr *= z.heft > 1 ? float(f.count.z) / float(f.count.z / 8 * 4 + min(f.count.z % 8, 4u)) : float(f.pace.y) / float((f.pace.y + 1) / 2); }
         if (wide) soft = true;
         cone = max(cone, wide ? 0.12 : s.rough * 0.25);
         o = dot(l, s.ng) > 0 ? p : lift(s.p, -s.ng);
@@ -1206,46 +1206,64 @@ static float looks(float4 albedo, float4 gloss, float4 clean, float4 normal) {
     return luma(albedo.rgb + gloss.rgb + clean.rgb) + 0.3 * clean.a + dot(normal.xyz, float3(0.2, 0.3, 0.25));
 }
 
-static void add_samples(uint2 px, constant World &w, texture2d_array<float, access::read_write> sums, texture2d<float, access::read_write> catcher, texture2d<float, access::read_write> fog) {
+static void add_samples(uint2 px, uint rounds, constant World &w, texture2d_array<float, access::read_write> sums, texture2d<float, access::read_write> catcher, texture2d<float, access::read_write> fog) {
     Sums z = {};
     float2 square = 0;
-    float seen = 0;
+    float seen = 0, cover = 0;
     uint full = 0; // which of these, 32 at most, take more than a look
     for (uint n = 0; n < w.f.seed.z; n++) {
-        if (!(w.f.place.w >> round_of(w.f.seed.y + n) & 1)) continue; // another time, or never
-        float before = looks(z.albedo, z.gloss, z.clean, z.normal);
+        if (!(rounds >> round_of(w.f.seed.y + n) & 1)) continue; // another time, or never
+        float before = looks(z.albedo, z.gloss, z.clean, z.normal), covered = z.clean.a;
         if (gathers(w.f, w.f.seed.y + n) || path<true>(w, px, w.f.seed.y + n, z)) full |= 1u << n;
-        else seen += sq(looks(z.albedo, z.gloss, z.clean, z.normal) - before);
+        else { seen += sq(looks(z.albedo, z.gloss, z.clean, z.normal) - before); cover += sq(z.clean.a - covered); }
     }
     for (; full; full &= full - 1) {
         float3 d0 = z.diff.rgb, s0 = z.spec.rgb;
-        float before = looks(z.albedo, z.gloss, z.clean, z.normal);
+        float before = looks(z.albedo, z.gloss, z.clean, z.normal), covered = z.clean.a;
         z.heft = 1;
         path<false>(w, px, w.f.seed.y + ctz(full), z);
         seen += sq(looks(z.albedo, z.gloss, z.clean, z.normal) - before);
+        cover += sq(z.clean.a - covered);
         if (!all(isfinite(z.diff.rgb + z.spec.rgb))) { z.diff.rgb = d0; z.spec.rgb = s0; }
         square += z.heft * float2(sq(luma(z.diff.rgb - d0)), sq(luma(z.spec.rgb - s0)));
     }
-    z.diff.a = square.x; z.spec.a = square.y; z.albedo.a = seen;
+    z.diff.a = square.x; z.spec.a = square.y; z.albedo.a = seen; z.lit_gloss.a = cover;
     bool start = w.f.place.w & ROUND_START;
     float4 all_[8] = {z.diff, z.spec, z.clean, z.albedo, z.gloss, z.normal, z.lit_albedo, z.lit_gloss};
-    for (uint k = 0; k < 8; k++) sums.write(start ? all_[k] : all_[k] + sums.read(px, k), px, k);
+    // Samples that only look leave half of them alone
+    for (uint k = 0; k < 8; k++) if (start || any(all_[k] != 0)) sums.write(start ? all_[k] : all_[k] + sums.read(px, k), px, k);
     if (FOG) fog.write(start ? z.fog : z.fog + fog.read(px), px);
     if (w.f.seed.w & FRAME_CATCHER) {
-        float4 c = float4(z.catcher, z.catch_cover, 0);
+        float4 c = float4(z.catcher.xy, z.catch_cover, z.catcher.z);
         catcher.write(start ? c : c + catcher.read(px), px);
+    }
+}
+
+// The same for some of the four pixels of a 2 x 2. Which rounds they have first differs between them (see `turned`). One
+// thread takes all four, one after the other, so those that are traced side by side do the same.
+static void add_to_four(uint2 at, uint which, constant World &w, texture2d_array<float, access::read_write> sums, texture2d<float, access::read_write> catcher, texture2d<float, access::read_write> fog) {
+    for (uint k = 0; k < 4; k++) {
+        uint2 px = at * 2 + uint2(k % 2, k / 2);
+        if (which >> k & 1 && px.x < sums.get_width() && px.y < sums.get_height()) add_samples(px, turned(w.f.place.w, k), w, sums, catcher, fog);
     }
 }
 
 kernel void trace(uint2 px [[thread_position_in_grid]], constant World &w [[buffer(0)]],
                   texture2d_array<float, access::read_write> sums [[texture(0)]], texture2d<float, access::read_write> catcher [[texture(1)]],
                   texture2d<float, access::read_write> fog [[texture(2)]]) {
-    add_samples(px, w, sums, catcher, fog);
+    add_samples(px, ROUND_ALL, w, sums, catcher, fog);
+}
+
+// One round for every pixel: a thread for each 2 x 2.
+kernel void trace_first(uint2 at [[thread_position_in_grid]], constant World &w [[buffer(0)]],
+                        texture2d_array<float, access::read_write> sums [[texture(0)]], texture2d<float, access::read_write> catcher [[texture(1)]],
+                        texture2d<float, access::read_write> fog [[texture(2)]]) {
+    add_to_four(at, 15, w, sums, catcher, fog);
 }
 
 // More samples for the pixels in a list only (`more.metal` writes it).
 kernel void trace_more(uint i [[thread_position_in_grid]], constant World &w [[buffer(0)]], const device uint *list [[buffer(1)]], constant uint &count [[buffer(2)]],
                        texture2d_array<float, access::read_write> sums [[texture(0)]], texture2d<float, access::read_write> catcher [[texture(1)]],
                        texture2d<float, access::read_write> fog [[texture(2)]]) {
-    if (i < count) add_samples(uint2(list[i] & 0xFFFF, list[i] >> 16), w, sums, catcher, fog);
+    if (i < count) add_to_four(uint2(list[i] & 0x3FFF, list[i] >> 14 & 0x3FFF), list[i] >> 28, w, sums, catcher, fog);
 }

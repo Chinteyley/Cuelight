@@ -117,7 +117,7 @@ The rest of the parts, for building your own:
 - For an object over a flat ground, set `s.behind = .Clear` and add `s.shadow_floor()`.
 - The function that calls it needs `draw.Stage, world.World`.
 - A 3D frame takes 0.3 to 1.4 s at 1080×1350, so a 3-second shot at 60 fps takes one to four minutes; fine detail all over the picture costs most. `--draft` is about ten times faster. Hold the shot still where you can: an unchanged world isn't traced again.
-- A shot takes up to 32 samples a pixel: every pixel gets a few, and outlines, type, glass and dim corners get the rest. Give one that holds still or sits in low light 128 to 256 (`world.shot("desk", at, c.w, c.h, samples: 128) { ... }`): grain shows most when nothing moves.
+- A shot takes 32 samples a pixel. Give one that holds still or sits in low light 128 to 256 (`world.shot("desk", at, c.w, c.h, samples: 128) { ... }`): grain shows most when nothing moves. In multiples of 64 the number is the most a pixel gets: each starts with a quarter, and outlines, type, glass and dim corners get the rest. Any other number is what every pixel gets, so 64 often costs little more than 50.
 - Motion blur follows the film's `--shutter`; `Shot.shutter` overrides it for one shot.
 - **A lens**: `optics: .Clean`, `.Vintage` or `.Anamorphic` on the shot (`world.shot("desk", at, c.w, c.h, optics: .Clean)`) adds the glow, soft corners and colour edges of real glass, from the light itself, so only what is truly bright glows. Anamorphic also draws a faint line through lamps and makes out-of-focus discs oval. `optics_by` weakens it. Off by default; it never touches 2D over the shot.
 - Light and roughness follow the same rules as in Blender: `baku-3d.md` §3.
