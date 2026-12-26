@@ -61,6 +61,9 @@ cue track <dir> song.mp3
 cue gen music <dir> --prompt "warm lofi, Rhodes"
 cue gen sfx "soft cardboard thud" --out <dir>/assets/sfx/thud.wav
 cue voice <dir>
+
+# Mascots: a real dance from a motion library or a video, fitted to any character (references/mascot.md)
+cue act dance.bvh --from 4 --to 8 -o <dir>/assets/dance.act
 ```
 
 `cue qa` also writes editorial reads that never gate: `qa-seams.png` (every join, before | after), `qa-strip-feed.png` (the strip after X's 480×600 re-encode), and `.build/qa-foley-solo.mp4` / `.build/qa-phone.mp4` listening previews. The editing rules they check live in `skills/cuelight/references/editing.md`.

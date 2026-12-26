@@ -184,7 +184,7 @@ fn Dive.hole(d: Dive, i: u64, k: f64, w: f64, h: f64) -> Vec<Vec<(f64, f64)>> {
 }
 
 /// Whether the hole takes up the whole frame: none of its edges comes into the picture, and a corner is inside it.
-fn fills(hole: Vec<Vec<(f64, f64)>>, w: f64, h: f64) -> bool {
+priv fn fills(hole: Vec<Vec<(f64, f64)>>, w: f64, h: f64) -> bool {
     for l in hole { for i in 0..l.len() { if enters(l[i], l[(i + 1) % l.len()], (-2.0, -2.0), (w + 2.0, h + 2.0)) { return false } } }
     Outline { loops: hole.clone() }.holds((-2.0, -2.0), 0.0)
 }
@@ -200,7 +200,7 @@ priv fn enters(a: (f64, f64), b: (f64, f64), lo: (f64, f64), hi: (f64, f64)) -> 
     from <= to
 }
 /// How much of it shows, across or up and down, whichever is less.
-fn spread(hole: Vec<Vec<(f64, f64)>>, w: f64, h: f64) -> f64 {
+priv fn spread(hole: Vec<Vec<(f64, f64)>>, w: f64, h: f64) -> f64 {
     let b = Outline { loops: hole.clone() }.bounds()
     std.f64.min(std.f64.min(b.2, w) - std.f64.max(b.0, 0.0), std.f64.min(b.3, h) - std.f64.max(b.1, 0.0))
 }

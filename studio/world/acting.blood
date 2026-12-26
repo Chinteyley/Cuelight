@@ -135,7 +135,7 @@ priv fn between(g: std.json.Value, sampler: std.json.Value, bin: [u8], t: f64) -
 }
 
 /// Moves the nodes a clip moves to where it has them after `t` seconds.
-fn act(mut all: Vec<Stance>, g: std.json.Value, bin: [u8], clip: u64, t: f64) {
+fn run_clip(mut all: Vec<Stance>, g: std.json.Value, bin: [u8], clip: u64, t: f64) {
     let .Some(clips) = g.get_view("animations") else { return }
     let .Some(a) = clips.at_view(clip) else { return }
     let .Some(channels) = a.get_view("channels") else { return }
