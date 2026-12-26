@@ -19,11 +19,18 @@ pub struct Master {
 /// Below this a mix holds only room tone, or nothing: raising it to the target would be loud hiss.
 priv const EMPTY_LUFS: f64 = -50.0
 
+/// How a master is made.
+pub struct Finish {
+    /// For recorded players: hardly any compression, and the tips of drum hits rounded off one by
+    /// one, so the limiter behind them has little to turn down and nothing pumps.
+    pub gentle: bool = false
+}
+
 /// Masters a [[Take]]'s mix to `target` LUFS. Works in the mix's own buffer. A film without sound
 /// keeps its level.
-pub fn master(move mix: Vec<f32>, target: f64) -> Master needs { std.tasks.Tasks } {
+pub fn master(move mix: Vec<f32>, target: f64, how: Finish = Finish {}) -> Master needs { std.tasks.Tasks } {
     let xs = move mix
-    glue(mut xs)
+    if how.gentle { glue(mut xs, 1.25, 35.0, 260.0) } else { glue(mut xs, 1.8, 12.0, 120.0) }
     let raw_lufs = loudness(xs)
     let tops = peaks(xs)
     let empty = !(raw_lufs > EMPTY_LUFS)
@@ -36,7 +43,13 @@ pub fn master(move mix: Vec<f32>, target: f64) -> Master needs { std.tasks.Tasks
         let before = raw_lufs
         let step = gain
         for _ in 0..PASSES {
-            limit(xs, tops, db(gain), mut out)
+            if how.gentle {
+                limit(xs, tops, Limit { gain: db(gain), ceiling: db(CEILING_DBTP + 1.5), ahead: 48, back_sec: 0.006 }, mut out)
+                let shaved = out.clone()
+                limit(shaved, peaks(shaved), Limit { ceiling: db(CEILING_DBTP - 0.05) }, mut out)
+            } else {
+                limit(xs, tops, Limit { gain: db(gain), ceiling: db(CEILING_DBTP - 0.05) }, mut out)
+            }
             lufs = loudness(out)
             let miss = target - lufs
             if std.f64.abs(miss) <= 0.1 { break }
@@ -67,8 +80,6 @@ priv fn loudest(tops: [f32]) -> f64 {
 
 /// Gain adjustments before the master settles for what it has.
 priv const PASSES: u64 = 6
-/// Samples the limiter sees coming: 4 ms.
-priv const AHEAD: u64 = 192
 /// Taps either side of the point between two samples.
 priv const REACH: u64 = 16
 
@@ -115,43 +126,55 @@ priv fn peaks(xs: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
     out
 }
 
+/// A limiter's settings. Turning down bends the wave a little, so aim just under the real ceiling.
+@derive(Copy)
+priv struct Limit {
+    gain: f64 = 1.0
+    ceiling: f64
+    /// Samples it sees coming.
+    ahead: u64 = 192
+    /// How long it takes to come back up.
+    back_sec: f64 = 0.08
+}
+
 /// `xs * gain` into `out`, turned down just enough around each of its `tops` to stay under the
-/// ceiling: down over 4 ms before the peak, back up over about 80 ms.
-priv fn limit(xs: [f32], tops: [f32], gain: f64, mut out: Vec<f32>) {
+/// ceiling: down over `ahead` before the peak, back up after it.
+priv fn limit(xs: [f32], tops: [f32], how: Limit, mut out: Vec<f32>) {
     let n = tops.len
-    // Turning down bends the wave a little, so aim just under
-    let ceiling = db(CEILING_DBTP - 0.05)
-    let back = 1.0 - std.f64.exp(-1.0 / (0.08 * SR))
-    // The lowest gain asked for in the next 4 ms, as a queue of ever higher asks
-    let asks: Vec<(u64, f64)> = Vec.filled(AHEAD + 1, (0, 1.0))
+    let gain = how.gain
+    let ceiling = how.ceiling
+    let ahead = how.ahead
+    let back = 1.0 - std.f64.exp(-1.0 / (how.back_sec * SR))
+    // The lowest gain asked for in that time, as a queue of ever higher asks
+    let asks: Vec<(u64, f64)> = Vec.filled(ahead + 1, (0, 1.0))
     let head: u64 = 0
     let tail: u64 = 0
     let held = 1.0
-    // Averaging the held gain over the same 4 ms turns each step into a ramp that arrives in time
-    let ramp: Vec<f64> = Vec.filled(AHEAD, 1.0)
-    let sum = AHEAD.to_f64()
-    for t in 0..(n + AHEAD - 1) {
+    // Averaging the held gain over the same time turns each step into a ramp that arrives in time
+    let ramp: Vec<f64> = Vec.filled(ahead, 1.0)
+    let sum = ahead.to_f64()
+    for t in 0..(n + ahead - 1) {
         let ask = if t < n { lo(1.0, ceiling / hi(ceiling, tops[t].to_f64() * gain)) } else { 1.0 }
-        while tail > head && asks[(tail - 1) % (AHEAD + 1)].1 >= ask { tail -= 1 }
-        asks[tail % (AHEAD + 1)] = (t, ask)
+        while tail > head && asks[(tail - 1) % (ahead + 1)].1 >= ask { tail -= 1 }
+        asks[tail % (ahead + 1)] = (t, ask)
         tail += 1
-        if asks[head % (AHEAD + 1)].0 + AHEAD <= t { head += 1 }
-        let floor = asks[head % (AHEAD + 1)].1
+        if asks[head % (ahead + 1)].0 + ahead <= t { head += 1 }
+        let floor = asks[head % (ahead + 1)].1
         held = lo(floor, held + (1.0 - held) * back)
-        sum += held - ramp[t % AHEAD]
-        ramp[t % AHEAD] = held
-        if t + 1 >= AHEAD {
-            let i = t + 1 - AHEAD
-            let g = gain * sum / AHEAD.to_f64()
+        sum += held - ramp[t % ahead]
+        ramp[t % ahead] = held
+        if t + 1 >= ahead {
+            let i = t + 1 - ahead
+            let g = gain * sum / ahead.to_f64()
             out[i * 2] = (xs[i * 2].to_f64() * g).to_f32()
             out[i * 2 + 1] = (xs[i * 2 + 1].to_f64() * g).to_f32()
         }
     }
 }
 
-/// A 24 Hz high-pass, then 1.8:1 over -10 dB with a soft knee (12 ms in, 120 ms out), then a 3 ms
-/// fade in so a loop never clicks. Matches ffmpeg's `highpass` and `acompressor`.
-priv fn glue(mut xs: Vec<f32>) {
+/// A 24 Hz high-pass, then `ratio`:1 over -10 dB with a soft knee, then a 3 ms fade in so a loop
+/// never clicks. Matches ffmpeg's `highpass` and `acompressor`.
+priv fn glue(mut xs: Vec<f32>, ratio: f64, in_ms: f64, out_ms: f64) {
     let l = audio.sfx.biquad_highpass(SR, 24.0, 0.707)
     let r = audio.sfx.biquad_highpass(SR, 24.0, 0.707)
     let thr = db(-10.0)
@@ -160,8 +183,8 @@ priv fn glue(mut xs: Vec<f32>) {
     let knee_hi = std.f64.ln(thr * std.f64.sqrt(knee))
     let floor = thr * thr / knee
     let ln_thr = std.f64.ln(thr)
-    let att = 1.0 / (12.0 * SR / 4000.0)
-    let rel = 1.0 / (120.0 * SR / 4000.0)
+    let att = 1.0 / (in_ms * SR / 4000.0)
+    let rel = 1.0 / (out_ms * SR / 4000.0)
     let env = 0.0
     for i in 0..(xs.len() / 2) {
         let a = l.step(xs[i * 2].to_f64())
@@ -172,8 +195,8 @@ priv fn glue(mut xs: Vec<f32>) {
         let g = if i < 144 { i.to_f64() / 144.0 } else { 1.0 }
         if env > floor {
             let x = 0.5 * std.f64.ln(env)
-            let y = (x - ln_thr) / 1.8 + ln_thr
-            if x < knee_hi { y = hermite(x, knee_lo, knee_hi, knee_lo, (knee_hi - ln_thr) / 1.8 + ln_thr, 1.0, 1.0 / 1.8) }
+            let y = (x - ln_thr) / ratio + ln_thr
+            if x < knee_hi { y = hermite(x, knee_lo, knee_hi, knee_lo, (knee_hi - ln_thr) / ratio + ln_thr, 1.0, 1.0 / ratio) }
             g *= expo(y - x)
         }
         xs[i * 2] = (a * g).to_f32()

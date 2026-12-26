@@ -1,0 +1,55 @@
+namespace studio.cli
+
+test "an install that was killed leaves nothing the next one could take for whole" {
+    provide { std.sys.Host } {
+        let dir = private_dir()?
+        defer { delete_tree(dir) }
+        let first = staging("$dir/raw")?
+        std.sys.write_text("$first/cards.archive", "half")?
+        let second = staging("$dir/raw")?
+        assert second != first && std.sys.Fs.exists(second)?
+        assert !std.sys.Fs.exists("$first/cards.archive")? && !std.sys.Fs.exists("$second/cards.archive")?
+    }
+}
+
+test "an archive can't write outside the folder it is opened in" {
+    provide { std.sys.Host } {
+        let dir = private_dir()?
+        defer { delete_tree(dir) }
+        std.sys.Fs.make_dir_all("$dir/in/link")?
+        std.sys.write_text("$dir/in/link/note", "evil")?
+        // One entry climbs out by name, one is written through a link an earlier entry made
+        assert run("/usr/bin/tar", ["-cf", "$dir/up.tar", "-C", "$dir/in", "-P", "-s", "|link/note|../climbed|", "link/note"])?
+        assert run("/usr/bin/tar", ["-cf", "$dir/through.tar", "-C", "$dir/in", "link/note"])?
+        delete_tree("$dir/in/link")
+        assert run("ln", ["-s", "..", "$dir/in/link"])?
+        assert run("/usr/bin/tar", ["-cf", "$dir/linked.tar", "-C", "$dir/in", "link", "@$dir/through.tar"])?
+        for name in ["up", "linked"] {
+            std.sys.Fs.make_dir_all("$dir/out")?
+            assert !unpack("$dir/$name.tar", "$dir/out").ok
+            assert !std.sys.Fs.exists("$dir/climbed")? && !std.sys.Fs.exists("$dir/note")?
+            delete_tree("$dir/out")
+        }
+    }
+}
+
+test "a killed install's ffmpeg can't write into the recordings of the next one" {
+    provide { std.sys.Host } {
+        let dir = private_dir()?
+        defer { delete_tree(dir) }
+        let bell = studio.audio.Group { instrument: "bell", source: "test", rate: 48000, digest: "", key: "k", from: 0, until: 1 }
+        let archive = studio.audio.Archive {
+            groups: [bell.clone()], paths: ["bell.wav"]
+            takes: [studio.audio.Recording { key: 60, layer: 0, cents: 0.0, gain_db: 0.0, lead: 0, start: 100, frames: 480, loop_from: 0, loop_to: 0 }]
+        }
+        ffmpeg("make a tone", ["-f", "lavfi", "-i", "sine=r=48000:d=0.1", "$dir/bell.wav"])?
+        let raw = staging("$dir/raw")?
+        let kept = "$dir/${archive.file(0)}"
+        // What the old run still has open, under the name both would have used
+        std.sys.Fs.make_dir_all("$dir/instruments/bell")?
+        std.sys.write_text("$kept.part", "still writing")?
+        cut(archive, bell, ["$dir/bell.wav"], raw, dir)?
+        assert read_text("$kept.part")? == "still writing"
+        assert std.sys.Fs.read(kept)?.len() > 480 * 3 && std.sys.Fs.list(raw)?.is_empty()
+    }
+}
