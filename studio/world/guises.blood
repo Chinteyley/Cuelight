@@ -1,0 +1,125 @@
+/// One thing, many bodies: it hops, turns once in the air, and lands on the beat as something else. The body
+/// stays; what grows out of it changes at the top of the hop, where the turn hides it.
+///
+/// ```blood
+/// let run = guises([s.cue.t(s.car), s.cue.t(s.boat)])                      // once: when it lands as 1, as 2
+/// s.group(run.body(t)) { s =>
+///     s.add(block(0.1, run.now(t, [0.10, 0.06, 0.07]), 0.07, 0.01), coral, at(0.0, 0.05, 0.0))
+///     for i in 0..4 { s.add(wheel(), rubber(), hub(i).size(run.grown(1, i, t))) }   // part i of guise 1
+/// }
+/// ```
+///
+/// Guise 0 is what it is before the first landing. Put a part's origin on the body's skin, or just under it:
+/// parts are never quite gone, only a thousandth of their size, and have to be out of sight then. Keep each
+/// guise for a few beats, and the camera nearly still.
+namespace world
+
+@derive(Copy)
+pub struct Guising {
+    /// How high it hops, in metres. A wait too short for that makes a lower hop.
+    pub high: f64 = 0.16
+    /// How strong gravity is: 1 is the real thing. Less keeps something small in the air for longer.
+    pub gravity: f64 = 1.0
+    /// Whole turns in the air. Below 1 the change can be seen.
+    pub turns: f64 = 1.0
+    /// How far it gives when it lands, from 0 for a stone to 1 for a jelly.
+    pub soft: f64 = 0.4
+}
+
+/// A thing that changes at every landing. See [[guises]].
+pub struct Guises { lands: Vec<f64>, air: Vec<f64>, g: f64, turns: f64, soft: f64 }
+
+const DUCK: f64 = 0.16
+
+/// `lands` are the seconds of the film it touches down as guise 1, 2, ..., in order.
+pub fn guises(move lands: Vec<f64>, how: Guising = Guising {}) -> Guises {
+    let g = 9.81 * how.gravity
+    let most = std.f64.sqrt(8.0 * how.high / g)
+    let air: Vec<f64> = []
+    for i in 0..lands.len() {
+        // It has to land, duck and leave again
+        let room = if i == 0 { most } else { std.f64.max((lands[i] - lands[i - 1]) - DUCK * 1.5, 0.12) }
+        air.push(std.f64.min(most, room))
+    }
+    Guises { lands: move lands, air: move air, g, turns: how.turns, soft: how.soft }
+}
+
+/// Which hop is on or comes next, and when it changes: at the top.
+priv fn Guises.top(r: Guises, i: u64) -> f64 { r.lands[i] - r.air[i] * 0.5 }
+
+/// What it is now: 0, 1, 2, ...
+pub fn Guises.which(r: Guises, t: f64) -> u64 {
+    let n: u64 = 0
+    while n < r.lands.len() { if t < r.top(n) { break }; n += 1 }
+    n
+}
+
+/// The latest landing and how long ago: for dust, a shake, a light.
+pub fn Guises.last(r: Guises, t: f64) -> Option<(u64, f64)> {
+    let n = r.lands.len()
+    while n > 0 { n -= 1; if t >= r.lands[n] { return .Some((n, t - r.lands[n])) } }
+    .None
+}
+
+/// How high it is off the ground.
+pub fn Guises.height(r: Guises, t: f64) -> f64 {
+    for i in 0..r.lands.len() { let s = r.lands[i] - t; if s > 0.0 && s < r.air[i] { return 0.5 * r.g * s * (r.air[i] - s) } }
+    0.0
+}
+
+/// How tall it is drawn, against 1 at rest: down to jump, long in flight, and it gives as it lands.
+fn Guises.length(r: Guises, t: f64) -> f64 {
+    let k = 1.0
+    for i in 0..r.lands.len() {
+        let (s, up) = (t - r.lands[i], t - r.lands[i] + r.air[i])
+        let hard = std.f64.min(r.air[i] * r.g * 0.5 / 1.8, 1.3) * r.soft
+        if up > -DUCK && up < 0.0 { k -= 0.42 * hard * kit.ease((up + DUCK) / (DUCK * 0.62)) * (1.0 - kit.ease((up + DUCK * 0.26) / (DUCK * 0.26))) }
+        // Longest when it is fastest
+        if up >= 0.0 && s < 0.0 { let v = 2.0 * up / r.air[i] - 1.0; k += 0.22 * hard * v * v * kit.ease(up / 0.03) }
+        if s >= 0.0 && s < 1.2 { k += hard * std.f64.exp(-9.0 * s) * (0.22 * std.f64.cos(27.0 * s) - 0.78 * std.f64.sin(27.0 * s)) }
+    }
+    std.f64.max(k, 0.35)
+}
+
+/// Where the whole thing is and which way it is turned, its foot at the group's origin.
+pub fn Guises.body(r: Guises, t: f64) -> Place {
+    let turn = 0.0
+    for i in 0..r.lands.len() {
+        let u = 1.0 - (r.lands[i] - t) / r.air[i]
+        if u > 0.0 && u < 1.0 { turn = 360.0 * r.turns * mix(u, kit.ease(u), 0.45) }
+    }
+    let k = r.length(t)
+    let wide = 1.0 / std.f64.sqrt(k)
+    at(0.0, r.height(t), 0.0).yaw(turn).stretch(wide, k, wide)
+}
+
+/// The size of part number `part` of guise `i`: a thousandth until its turn, then up like a spring, one part
+/// after another, and away again in a tenth of a second. Count the parts from the body outward.
+pub fn Guises.grown(r: Guises, i: u64, part: u64, t: f64) -> f64 {
+    let n = r.lands.len()
+    let k = 1.0
+    if i > 0 {
+        if i > n { return NEARLY_GONE }
+        k = sprung(t - r.top(i - 1) - 0.035 * part.to_f64())
+    }
+    if i < n { k *= 1.0 - kit.ease((t - r.top(i) + 0.05) / 0.10) }
+    std.f64.max(k, NEARLY_GONE)
+}
+/// Never 0: a thing without a size has no direction, and a frame that holds one isn't blurred.
+const NEARLY_GONE: f64 = 0.001
+
+/// One number for each guise, and from one to the next like the parts: how long the body is, how high it rides.
+pub fn Guises.now(r: Guises, t: f64, values: [f64]) -> f64 {
+    if values.is_empty() { return 0.0 }
+    let x = values[0]
+    for i in 1..std.num.min(values.len(), r.lands.len() + 1) { x += (values[i] - values[i - 1]) * sprung(t - r.top(i - 1)) }
+    x
+}
+
+/// 0 to 1 in about a tenth of a second, a sixth too far, and home in 0.4.
+priv fn sprung(t: f64) -> f64 {
+    if t <= 0.0 { return 0.0 }
+    let (z, w) = (0.5f64, 20.0f64)
+    let d = w * std.f64.sqrt(1.0 - z * z)
+    1.0 - std.f64.exp(-z * w * t) * (std.f64.cos(d * t) + z * w / d * std.f64.sin(d * t))
+}
