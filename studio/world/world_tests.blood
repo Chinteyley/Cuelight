@@ -448,6 +448,21 @@ test "fog lies over a shadow floor as thick as it does beside it" {
     }
 }
 
+test "a camera that rises out of the fog while the shutter is open sees less of it" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let seen = blurred(64) { k =>
+            let y = 0.4 * k
+            let s = Scene.new(Camera { at: (0.0, y, 1.0), to: (0.0, y, 0.0) }, Sky { level: 0.0 })
+            s.behind = .Flat { color: draw.WHITE }
+            s.fog = .Some(Fog { density: 10.0, reach: 1.0, thins: 100.0, top: 0.25 })
+            s
+        }?
+        // Clear for the last third of the time. Halfway it is still in the thick of it, where all is black.
+        let mid = seen[seen.len() / 2]
+        assert mid > 40.0 && mid < 130.0
+    }
+}
+
 /// A white card in the dark that fills the picture.
 priv fn dark_card() -> Scene {
     let s = Scene.new(Camera { at: (0.0, 0.0, 1.0), to: (0.0, 0.0, 0.0), lens: 36.0 }, Sky { level: 0.0 })
@@ -612,6 +627,12 @@ test "a shot is taken from the last render until its picture, its shader or a sh
         std.sys.write_text("$dir/own.metal", dimmed("0.5"))?
         flat.still(0, "$dir/p.png", { _, mut c => c.fill(draw.ink(draw.hex(0xFE0000))) })?
         assert over(dir, "b.mp4", 0.02, .Some(old))?.reused == 0
+        // What a shader takes from another file can change without it, so such a shot is always drawn again
+        // (in a comment here: Metal's compiler may not open a file that only this user can read)
+        std.sys.write_text("$dir/own.metal", "// #include \"dim.h\"\n${dimmed("0.5")}")?
+        let leaning = over(dir, "a.mp4", 0.02, .None)?
+        let leans = draw.Former { path: "$dir/a.mp4", sum: draw.sum_of("$dir/a.mp4"), prints: leaning.prints.clone() }
+        assert over(dir, "b.mp4", 0.02, .Some(leans))?.reused == 0
         for x in ["a.mp4", "b.mp4", "own.metal", "p.png"] { std.sys.Fs.remove("$dir/$x")? }
     }
 }

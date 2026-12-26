@@ -215,7 +215,7 @@ static Studio *shared;
     id<MTLRenderPipelineState> p = lib ? [self pipeline:lib vertex:@"draw_vs" fragment:[name stringByAppendingString:@"_fs"] samples:1] : nil;
     if (p) {
         [_programs addObject:p];
-        Print print = print_of(key.UTF8String, strlen(key.UTF8String));
+        Print print = shader_print(source, name);
         [_programPrints appendBytes:&print length:sizeof print];
     }
     _programByText[key] = @(p ? _programs.count : 0);

@@ -735,6 +735,9 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         for (uint32_t k = 1; k < keys && !moving; k++) moving = memcmp(lamps, lamps + k * nl, nl * sizeof *lamps) != 0;
         for (size_t i = 0; i + DIALS < nd && !moving; i += DIALS) moving = i / DIALS % keys + 1 < keys && memcmp(dials + i, dials + i + DIALS, DIALS * 4) != 0;
         for (uint32_t k = 1; k < keys && !moving; k++) moving = f->place.x && eyes[k].back.w != eyes[0].back.w;
+        // Fog that isn't the same everywhere is added up once for each moment, from where the camera is then.
+        bool uneven = f->fog.w > 0 && (f->mist.y != 0 || f->mist.w > 0);
+        for (uint32_t k = 1; k < keys && !moving; k++) moving = uneven && memcmp(eyes, eyes + k, sizeof *eyes) != 0;
         id<MTLBuffer> b_glows, b_picks;
         double given = 0;
         size_t glows = glowing(items, bodies, nb, moves, keys, 0, &b_glows, &b_picks, &given);
@@ -854,7 +857,6 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         bool foggy = extra & WITH_FOG;
         id<MTLTexture> fog = plane(@"fog", MTLPixelFormatRGBA32Float, foggy ? w : 1, foggy ? h : 1);
 
-        bool uneven = foggy && (f->mist.y != 0 || f->mist.w > 0);
         id<MTLTexture> ahead = uneven ? volume(@"ahead", MTLPixelFormatR16Float, (w + 7) / 8, (h + 7) / 8, 64) : nil;
         // Six cells to the smallest clump that matters, if there is room.
         NSUInteger fine = MIN(MAX((NSUInteger)ceilf(12 * f->around.z * f->cloud.w), 16), 160);

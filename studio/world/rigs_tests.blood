@@ -44,6 +44,16 @@ test "no light is hung behind the set's wall" {
     } }
 }
 
+test "a rig turned with the view keeps its lights in front of the wall, edges and all" {
+    let o = subject(0.32, 0.22, 0.24)
+    for rig in RIGS { for turn in [-120.0f64, -60.0, -30.0, 30.0, 60.0, 120.0] {
+        for l in rigged(o, rig, Rigging { turn }, 0.442).lamps {
+            if l.kind == 0 { assert l.at.z.to_f64() - std.f64.abs(l.ex.z.to_f64()) > -0.442 }
+            if l.kind == 2 { assert l.at.z.to_f64() > -0.442 }
+        }
+    } }
+}
+
 test "the meter reads the level a light was set to, and the camera is set by it" {
     let o = subject(0.2, 0.2, 0.2)
     let s = Scene.new(Camera { at: (0.0, 0.2, 0.8), to: (0.0, 0.1, 0.0) }, Sky { level: 0.0 })

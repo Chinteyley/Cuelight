@@ -22,3 +22,15 @@ static inline Print hash_end(Hash h) {
     return h.sure ? u.print : (Print){0, 0};
 }
 static inline Print print_of(const void *bytes, size_t n) { Hash h = hash_new(); hash_add(&h, bytes, n); return hash_end(h); }
+
+#ifdef __OBJC__
+#import <Foundation/Foundation.h>
+// A film's own shader. What it takes from another file, or from the clock, can't be told from its text; only
+// Apple's own headers can, as they come with the system.
+static inline Print shader_print(NSString *source, NSString *path) {
+    NSString *outside = @"#\\s*+(include|import|embed)\\b\\s*+(?!<(metal_\\w+|simd/simd\\.h)>)|__has_(include|embed)|__(DATE|TIME|TIMESTAMP)__";
+    if ([source rangeOfString:outside options:NSRegularExpressionSearch].location != NSNotFound) return (Print){0, 0};
+    NSData *both = [[NSString stringWithFormat:@"%@\n%@", path, source] dataUsingEncoding:NSUTF8StringEncoding];
+    return print_of(both.bytes, both.length);
+}
+#endif

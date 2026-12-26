@@ -114,7 +114,8 @@ priv fn Take.way(k: Take) -> math.Vec3 {
 /// Sideways, straight up, and back toward the camera without its slide and crane.
 priv fn Take.axes(k: Take) -> (math.Vec3, math.Vec3, math.Vec3) {
     let a = (k.angle.turn + k.turn) * std.f64.PI / 180.0
-    let e = k.angle.above * std.f64.PI / 180.0
+    // Straight down has no up: a degree short of it keeps the picture turned the way it was asked for
+    let e = std.f64.clamp(k.angle.above, -89.0, 89.0) * std.f64.PI / 180.0
     (v3(std.f64.cos(a), 0.0, -std.f64.sin(a)), math.Vec3.Y, v3(std.f64.sin(a) * std.f64.cos(e), std.f64.sin(e), std.f64.cos(a) * std.f64.cos(e)))
 }
 
@@ -237,10 +238,20 @@ pub fn Take.slide(k: Take, t: f64, over: f64, by: f64 = 0.3, how: Haul = Haul {}
 /// distance. It never starts below what the subject stands on.
 pub fn Take.crane(k: Take, t: f64, over: f64, by: f64 = 0.4, how: Haul = Haul {}) -> Take {
     let q = k
-    let e = k.angle.above * std.f64.PI / 180.0
-    let highest = std.f64.sin(e) + (k.on.h * 0.5 - 0.04 * k.on.size()) / k.reach
-    let rise = std.f64.min(by, std.f64.max(highest, 0.0))
-    q.all_along(Take { turn: 0.0, side: 0.0, rise: -rise, near: 0.0, drift: 0.0, ..k })
+    let still = Take { turn: 0.0, side: 0.0, rise: 0.0, near: 0.0, drift: 0.0, hand: 0.0, ..k }
+    // The lowest it may start; stepping back to hold the subject takes it lower too, so try and see
+    let floor = k.on.foot.point(0.0, 0.0, 0.0).1 + 0.04 * k.on.size()
+    let rise = by
+    let (safe, most) = (0.0f64, by)
+    for _i in 0..16u64 {
+        let from = Take { rise: -rise, ..still }
+        let start = from
+        from.all_along(start)
+        if from.camera().at.1 >= floor { safe = rise; if rise == by { break } } else { most = rise }
+        rise = (safe + most) * 0.5
+    }
+    rise = safe
+    q.all_along(Take { rise: -rise, ..still })
     q.rise += left(t, over, rise, how)
     q
 }
