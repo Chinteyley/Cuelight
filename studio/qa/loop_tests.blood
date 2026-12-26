@@ -10,8 +10,8 @@ priv fn turned(w: u64, h: u64, turn: f64) -> Vec<u8> {
     out
 }
 
-/// 60 frames, each at its own turn, and a mix this loud on each.
-priv fn verdict(turn: f64 -> f64, loud_: f64 -> f64) -> Loop { judged(turn, [loud_(i.to_f64()) for i in 0..60u64]) }
+/// 60 frames, each at its own turn, and a second of a mix this loud on each.
+priv fn verdict(turn: f64 -> f64, loud_: f64 -> f64) -> Loop { judged(turn, [loud_(i.to_f64() * 60.0 / GRAINS.to_f64()) for i in 0..GRAINS]) }
 priv fn judged(turn: f64 -> f64, rms: Vec<f64>, bpm: f64 = 240.0, offset_sec: f64 = 0.0) -> Loop {
     let l = Layout.new(320, 400)
     let e = Ends.new(60)
@@ -49,6 +49,22 @@ test "drawn on twos, a film comes round wherever in a pair it ends, and still ca
     assert verdict({ i => std.f64.floor(i / 2.0) / 40.0 }, { _i => 0.2 }).fails > 0
 }
 
+test "a film of fewer pictures than frames comes round, and so does one that swings and turns at the join" {
+    // Threes, and 24 pictures a second in a film of 60
+    for turn in [(3.0f64, 20.0f64), (2.5, 24.0)] {
+        let few = verdict({ i => std.f64.floor(i / turn.0) / turn.1 }, { _i => 0.2 })
+        assert few.fails == 0 && few.findings.len() == 0
+        // The same, a picture too long
+        assert verdict({ i => std.f64.floor(i / turn.0) / (turn.1 - 2.0) }, { _i => 0.2 }).fails > 0
+    }
+    for size in [0.25f64, 0.5, 1.0] {
+        for late in [0.0f64, 0.5] {
+            let swings = verdict({ i => size * std.f64.cos((i + late) / 60.0 * std.f64.TAU) }, { _i => 0.2 })
+            assert swings.fails == 0 && swings.findings.len() == 0
+        }
+    }
+}
+
 test "a mix that fades out can be heard starting again, one with beats all through can't" {
     let fades = verdict({ i => i / 60.0 }, { i => 0.2 * (1.0 - i / 60.0) })
     assert fades.fails == 1 && fades.findings[0].check == "loop.sound"
@@ -61,13 +77,20 @@ test "a mix that fades out can be heard starting again, one with beats all throu
 priv fn played(level: f64 -> f64, sec: f64 = 2.0) -> Vec<f64> {
     let y: Vec<f32> = []
     for i in 0..(sec * 48000.0).to_u64() { let t = i.to_f64() / 48000.0; y.push((level(t) * std.f64.sin(t * 440.0 * std.f64.TAU)).to_f32()) }
-    loudness(y, 48000, 60.0, (sec * 60.0).to_u64())
+    loudness(y, 48000, sec)
 }
 
 test "a hole in a steady sound is heard at the join, the same beat over and over isn't" {
     let hole = judged({ i => i / 60.0 }, played({ t => if t < 0.05 || t >= 1.95 { 0.0 } else { 0.3 } }), 120.0)
     assert hole.fails == 1 && hole.findings[0].check == "loop.sound"
     assert judged({ i => i / 60.0 }, played({ _t => 0.3 }), 120.0).fails == 0
+    // A short one, and one in a loop shorter than what it is judged by
+    for q in [(0.02f64, 2.0f64), (0.005, 2.0), (0.05, 0.5), (0.005, 0.5)] {
+        assert judged({ i => i / 60.0 }, played({ t => if t < q.0 || t >= q.1 - q.0 { 0.0 } else { 0.3 } }, q.1), 120.0).fails == 1
+        assert judged({ i => i / 60.0 }, played({ _t => 0.3 }, q.1), 120.0).fails == 0
+    }
+    // A loop of one beat that dies away before it comes again
+    assert judged({ i => i / 60.0 }, played({ t => 0.5 * std.f64.exp(-t * 12.0) }, 0.5), 120.0).fails == 0
     // Four short pulses, on the beat and across it
     for early in [0.0f64, 0.005, 0.1] {
         let pulses = played({ t => let u = (t + early) * 2.0; if u - std.f64.floor(u) < 0.02 { 0.5 } else { 0.0 } })

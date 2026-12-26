@@ -278,7 +278,7 @@ priv fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Std
     for l in seams.lines(name) { say(l) }
     let looped: Option<studio.qa.Loop> = .None
     if film.loops {
-        let rms: Option<Vec<f64>> = if heard.tracks.mix.len() > 0 { .Some(studio.qa.loudness(heard.tracks.mix, film.rate, v.fps, p.seen)) } else { .None }
+        let rms: Option<Vec<f64>> = if heard.tracks.mix.len() > 0 { .Some(studio.qa.loudness(heard.tracks.mix, film.rate, p.seen.to_f64() / v.fps)) } else { .None }
         let l = studio.qa.Loop.check(p.ends, layout, v.fps, film.bpm, film.offset_sec, p.stir, rms)
         say("\nLOOP: ${if l.fails == 0 { "nobody sees it start again" } else { "it can be seen to start again" }}")
         for x in l.lines { say("  $x") }
