@@ -388,3 +388,19 @@ test "places along a line are evenly spaced and include both ends, and a ring ha
     let q = dotted(o[0], 4)
     assert near(q[0].y, -100.0, 0.1) && near(q[2].y, 0.0, 0.1) && near(q[1].x, 0.0, 0.1) && near(q[3].x, 100.0, 0.1)
 }
+
+test "a frozen world never runs back or jumps, creeps while it hangs, and is on time again when it goes on" {
+    for how in [Freeze {}, Freeze { hold: 0.7, creep: 0.0, ramp: 0.3 }, Freeze { hold: 2.0, creep: 0.1, ramp: 0.0 }] {
+        let end = 1.0 + how.hold + 2.0 * how.ramp
+        assert std.f64.abs(frozen(0.4, 1.0, how) - 0.4 - time_lost(how)) < 1e-9
+        assert std.f64.abs(frozen(end, 1.0, how) - end) < 1e-9 && frozen(7.0, 1.0, how) == 7.0
+        let was = frozen(0.0, 1.0, how)
+        for i in 1..5000u64 {
+            let now = frozen(i.to_f64() * 0.001, 1.0, how)
+            assert now >= was - 1e-12 && now - was < 0.001001
+            was = now
+        }
+        let mid = 1.0 + how.ramp + how.hold * 0.5
+        assert std.f64.abs((frozen(mid + 0.01, 1.0, how) - frozen(mid - 0.01, 1.0, how)) / 0.02 - how.creep) < 1e-6
+    }
+}

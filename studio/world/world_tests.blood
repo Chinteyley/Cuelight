@@ -104,6 +104,9 @@ test "a camera move starts and ends on its two cameras, and goes back the way it
     let near_ = Laptop {}.close_up(HERE, 1080.0, 1350.0)
     assert gap(wide.toward(near_, 0.0), wide) < 1e-6 && gap(wide.toward(near_, 1.0), near_) < 1e-6
     assert gap(wide.toward(near_, 0.3), near_.toward(wide, 0.7)) < 1e-9
+    // Two that are level stay level on the way, from nearly straight above as well
+    let above = Camera { at: (0.0, 1.0, 0.1), to: (0.0, 0.0, 0.0) }
+    assert above.toward(Camera { at: (1.0, 0.0, 0.0), to: (0.0, 0.0, 0.0) }, 0.5).roll == 0.0
 }
 
 /// The lowest point of everything in a scene, and how many solids have holes.
