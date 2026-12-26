@@ -50,8 +50,7 @@ pub fn cost() -> (f64, f64) needs { Native } {
 
 pub layer World.Metal: World needs { Native } {
     fn held(name: str, frame: i64, w: u32, h: u32) -> Option<draw.Image> {
-        let part: u32 = if Native.rough(0) != 0 { 2 } else { 1 }
-        native_held(name, frame, w / part, h / part, w, h)
+        native_held(name, frame, w, h)
     }
     fn render(name: str, frame: i64, w: u32, h: u32, keys: [Scene], how: Shot) -> draw.Image {
         if Native.rough(0) == 0 { return native_render(name, frame, w, h, w, h, keys, how) }
@@ -75,11 +74,11 @@ pub layer World.Metal: World needs { Native } {
     fn model(path: str) -> Model { native_model(path) }
 }
 
-priv fn native_held(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h: u32) -> Option<draw.Image> needs { Native } {
+priv fn native_held(name: str, frame: i64, w: u32, h: u32) -> Option<draw.Image> needs { Native } {
     let picture: u32 = 0
     let stamp: u32 = 0
     if Native.held(name, frame, w, h, mut picture, mut stamp) == 0 { return .None }
-    .Some(draw.Image.native(picture, full_w.to_f64(), full_h.to_f64(), stamp))
+    .Some(draw.Image.native(picture, w.to_f64(), h.to_f64(), stamp))
 }
 
 /// The texture behind a picture, and the number that changes with its pixels.
@@ -155,6 +154,9 @@ const SEE_DEEP: u32 = 16
 priv fn lay(mut moves: Vec<f32>, q: math.Transform) {
     for a in [q.x_axis, q.y_axis, q.z_axis, q.translation] { moves.push(a.x); moves.push(a.y); moves.push(a.z) }
 }
+
+/// The surroundings' turn in radians, the short way round from where the shutter opened.
+priv fn heading(open: f64, now: f64) -> f64 { -(now - std.f64.floor((now - open) / 360.0 + 0.5) * 360.0) * std.f64.PI / 180.0 }
 
 priv const NONE: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
 priv const NOTHING: [f32; 36] = [
@@ -254,7 +256,7 @@ priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h
     let tall = full_h.to_f64()
     for k in keys {
         let e = k.camera.eye(wide, tall)
-        eyes.push(GpuEye { at: f3(e.p, e.tan), right: f3(e.x, e.aperture), up: f3(e.y, e.focus), back: f3(e.z, 0.0) })
+        eyes.push(GpuEye { at: f3(e.p, e.tan), right: f3(e.x, e.aperture), up: f3(e.y, e.focus), back: f3(e.z, heading(s.sky.turn, k.sky.turn)) })
     }
     let back = match s.behind {
         .Clear => math.Vec3.ZERO
@@ -282,8 +284,8 @@ priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h
         fog: f3(linear(fog.color, 1.0), fog.density)
         mist: [fog.top.to_f32(), fog.thins.to_f32(), std.f64.clamp(fog.forward, -0.95, 0.95).to_f32(), std.f64.clamp(fog.clouds, 0.0, 1.0).to_f32()]
         cloud: f3(fog.drift, 1.0 / std.f64.max(fog.size, 1e-4))
-        around: [(-s.sky.turn * std.f64.PI / 180.0).to_f32(), k.to_f32(), fog.reach.to_f32(), 0.0]
-        place: [if s.sky.around is .Some(a) { a.id } else { 0 }, 0, 0, 0]
+        around: [heading(s.sky.turn, s.sky.turn).to_f32(), k.to_f32(), fog.reach.to_f32(), 0.0]
+        place: [if s.sky.around is .Some(a) { a.id } else { 0 }, full_w, full_h, 0]
     }
     let picture: u32 = 0
     let stamp: u32 = 0

@@ -49,7 +49,7 @@ struct Eye {
     v4 at;    // position, tangent of half the vertical field
     v4 right; // axis, aperture radius
     v4 up;    // axis, focus distance
-    v4 back;  // axis, _
+    v4 back;  // axis, turn of the surroundings in radians
 };
 
 struct Frame {
@@ -65,7 +65,7 @@ struct Frame {
     v4 mist;    // height it is full up to, how much it thins per metre above, how much light keeps going forward, how cloudy
     v4 cloud;   // how far the clouds have drifted, one over their size
     v4 around;  // picture of the surroundings: turn in radians, multiplier; how far the fog reaches, _
-    u4 place;   // which picture that is, _, _, _
+    u4 place;   // which picture that is, the size asked for (a draft is drawn smaller), _
 };
 
 // A thing that gives off light without being a lamp, at one place it stands.

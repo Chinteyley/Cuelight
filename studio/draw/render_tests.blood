@@ -34,16 +34,17 @@ test "motion between two frames is the farthest any corner travels" {
     assert std.f64.abs((moved(0.0, std.f64.PI * 0.5) ?? 0.0) - 100.0) < 1e-3
 }
 
-priv fn wiped(w: f64) -> Canvas {
+priv fn wiped(w: f64, radius: f64 = 0.0) -> Canvas {
     let c = Canvas.new(400.0, 400.0)
     c.scale(2.0)
-    c.clip(rect(0.0, 0.0, w, 100.0))
+    c.clip(rect(0.0, 0.0, w, 100.0), radius)
     c.fill(ink(WHITE))
     c
 }
 
 test "a moving clip counts as motion" {
     assert near(motion_between(wiped(50.0), wiped(60.0)) ?? 0.0, 20.0)
+    assert near(motion_between(wiped(50.0), wiped(50.0, 8.0)) ?? 0.0, 16.0)
     provide { std.sys.Host, Live } {
         let _ = Host.open(100, 100, 1.0)
         defer Host.close()

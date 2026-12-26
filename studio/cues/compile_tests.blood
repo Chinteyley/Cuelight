@@ -26,9 +26,9 @@ test "events land on whole frames, snapped, then nudged, in frame order" {
 test "a swung style moves the off-beat late and leaves the beat alone" {
     let s = compile(film("""
         "score": { "style": "lofi-warm" },
-        "events": [{ "id": "on", "at": "1:2" }, { "id": "off", "at": "1:2.5" }]
+        "events": [{ "id": "on", "at": "1:2" }, { "id": "off", "at": "1:2.5" }, { "id": "snapped", "at": "1.24s", "snap": "half" }, { "id": "free", "at": "1.75s" }]
         """))?
-    assert s.events.map({ e => e.frame }) == [30, 45 + s.score.swing_frames]
+    assert s.events.map({ e => e.frame }) == [30, 45 + s.score.swing_frames, 75 + s.score.swing_frames, 105]
     assert s.score.swing_frames > 0
 }
 

@@ -277,14 +277,14 @@ export function compileCueSheet(input: CueSheetInput) {
   const durationSec = Number((totalFrames / fps).toFixed(6));
 
   // Swing: a musically written off-beat (x.5 beats) lands where the palette's swung hat lands, so
-  // cues, notes and drums keep one groove. Times written in frames or seconds are never moved.
+  // cues, notes and drums keep one groove. Times written in frames or seconds only move when they snap.
   const swing = paletteFor(raw.score?.style).swing;
   const swingFrames = Math.round((0.5 + swing * 0.5) * framesPerBeat) - Math.round(0.5 * framesPerBeat);
   const swing16Frames = Math.round((0.75 + swing * 0.25) * framesPerBeat) - Math.round(0.75 * framesPerBeat);
   const isMusical = (spec: TimeSpec) =>
     (typeof spec === 'string' && spec.includes(':')) || (typeof spec === 'object' && spec !== null && (spec.bar !== undefined || (spec.beat !== undefined && spec.frame === undefined && spec.sec === undefined)));
-  const swung = (spec: TimeSpec, r: ResolvedTime): ResolvedTime => {
-    if (!swingFrames || !isMusical(spec)) return r;
+  const swung = (spec: TimeSpec, r: ResolvedTime, snapped = false): ResolvedTime => {
+    if (!swingFrames || !(snapped || isMusical(spec))) return r;
     const frac = r.beat - Math.floor(r.beat);
     // The swung off-beat (x.5) and the last sixteenth (x.75) move exactly as the drums do
     const shift = Math.abs(frac - 0.5) < 1e-6 ? swingFrames : Math.abs(frac - 0.75) < 1e-6 ? swing16Frames : 0;
@@ -298,7 +298,7 @@ export function compileCueSheet(input: CueSheetInput) {
     if (seen.has(ev.id)) throw new Error(`Duplicate event id: "${ev.id}"`);
     seen.add(ev.id);
 
-    const grid = swung(ev.at, parseTimeSpec(ev.at, bpm, beatsPerBar, fps, sampleRate, offsetSec, ev.snap ?? 'none'));
+    const grid = swung(ev.at, parseTimeSpec(ev.at, bpm, beatsPerBar, fps, sampleRate, offsetSec, ev.snap ?? 'none'), (ev.snap ?? 'none') !== 'none');
     const nudge = ev.nudgeFrames ?? 0;
     if (!Number.isInteger(nudge)) throw new Error(`Event "${ev.id}" nudgeFrames must be a whole number of frames`);
     const start = nudge === 0 ? grid : parseTimeSpec({ frame: grid.frame + nudge }, bpm, beatsPerBar, fps, sampleRate, offsetSec);
