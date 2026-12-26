@@ -177,10 +177,11 @@ pub fn scan(mut c: draw.Canvas, r: draw.Rect, t: f64, over: f64, how: Slit = Sli
     let n = std.num.max(how.strips, 1)
     let passed = std.num.min(n, std.f64.ceil(gone * n.to_f64() - 1e-9).to_u32())
     for k in 0..passed {
-        // Each reaches on to the light and the next covers it, so no seam shows between them
+        // Each reaches on to the light and the next covers it. Its edge lies between two pixels: on a
+        // pixel cut in half, every layer of the page would let the one below it through
         let a = k.to_f64() / n.to_f64()
         c.save()
-        c.clip(strip_of(r, how.from, a, gone))
+        c.clip(whole_pixels(c, strip_of(r, how.from, a, gone)))
         paint(mut c, a * over)?
         c.restore()
     }
@@ -196,6 +197,17 @@ pub fn scan(mut c: draw.Canvas, r: draw.Rect, t: f64, over: f64, how: Slit = Sli
         }
     }
     c.restore()
+}
+
+/// `r` with its edges moved to the nearest pixels, under any shift or zoom.
+priv fn whole_pixels(c: draw.Canvas, r: draw.Rect) -> draw.Rect {
+    let dots = c.pixels().0.to_f64() / c.w
+    let (a, b) = (c.place(r.x, r.y), c.place(r.x + r.w, r.y + r.h))
+    let (kx, ky) = ((b.0 - a.0) * dots / std.f64.max(r.w, 1e-9), (b.1 - a.1) * dots / std.f64.max(r.h, 1e-9))
+    if std.f64.abs(kx) < 1e-6 || std.f64.abs(ky) < 1e-6 { return r }
+    let (dx, dy) = ((std.f64.round(a.0 * dots) - a.0 * dots) / kx, (std.f64.round(a.1 * dots) - a.1 * dots) / ky)
+    let (ex, ey) = ((std.f64.round(b.0 * dots) - b.0 * dots) / kx, (std.f64.round(b.1 * dots) - b.1 * dots) / ky)
+    rect(r.x + dx, r.y + dy, r.w - dx + ex, r.h - dy + ey)
 }
 
 /// The part of `r` between two shares of the way from `side`.
