@@ -25,6 +25,9 @@ static const char shader_abi[] = {
 static const char shader_look[] = {
 #embed "look.metal"
     , 0};
+static const char shader_film[] = {
+#embed "film.metal"
+    , 0};
 static const char shader_trace[] = {
 #embed "trace.metal"
     , 0};
@@ -34,7 +37,7 @@ static const char shader_denoise[] = {
 
 typedef struct { uint64_t vertices, triangles, slots; } MeshRef;
 typedef struct { MTLResourceID color, slope, extra, coat; } RecipeRef;
-typedef struct { MTLResourceID accel; uint64_t items, meshes, lamps, eyes, pics, recipes, frame, glows, picks; } WorldRef;
+typedef struct { MTLResourceID accel; uint64_t items, meshes, lamps, eyes, pics, recipes, frame, glows, picks, dials; } WorldRef;
 typedef struct { uint32_t step; float samples, strength; uint32_t which; float lit; } Pass;
 
 @interface Mesh3 : NSObject { @public id<MTLBuffer> v, t, slots; id<MTLAccelerationStructure> accel; double area; }
@@ -55,7 +58,7 @@ typedef struct { uint32_t step; float samples, strength; uint32_t which; float l
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
-static id<MTLLibrary> library;
+static NSMutableDictionary<NSString *, id<MTLLibrary>> *libraries; // one per set of films' shaders
 static NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *pipes;
 static NSMutableArray<Mesh3 *> *meshes;
 static NSMutableDictionary<NSNumber *, NSNumber *> *mesh_by_key;
@@ -75,16 +78,40 @@ static void fail(NSString *m) { studio_fail(m.UTF8String); }
 static NSString *text(const uint8_t *p, size_t n) { return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] ?: @""; }
 void studio_world_fail(const uint8_t *m, size_t n) { @autoreleasepool { fail(text(m, n)); } }
 
-static id<MTLLibrary> compile(void) {
-    NSString *abi = [@(shader_abi) stringByReplacingOccurrencesOfString:@"#pragma once" withString:@""];
-    NSString *source = [NSString stringWithFormat:@"%@\n#line 1 \"look.metal\"\n%s\n#line 1 \"trace.metal\"\n%s\n#line 1 \"denoise.metal\"\n%s\n",
-                                                  abi, shader_look, shader_trace, shader_denoise];
+// A film's own material shader. Its functions go in a namespace of their own, so two files may both
+// have a `surface`, and its line numbers stay its own.
+@interface Film3 : NSObject {
+@public NSString *path, *source; bool looks, bumps;
+} @end
+@implementation Film3 @end
+static NSMutableArray<Film3 *> *films;
+
+static id<MTLLibrary> library_of(NSString *source, NSString *what) {
     MTLCompileOptions *o = [MTLCompileOptions new];
     o.languageVersion = MTLLanguageVersion3_2;
     NSError *e = nil;
     id<MTLLibrary> lib = [device newLibraryWithSource:source options:o error:&e];
-    if (!lib) fail([NSString stringWithFormat:@"3D shader: %@", e.localizedDescription]);
+    if (!lib) fail([NSString stringWithFormat:@"%@%@", what, e.localizedDescription]);
     return lib;
+}
+
+// The films' part of the shaders: the prelude, then the files numbered in `ids`, then who calls which.
+static NSString *film_source(NSIndexSet *ids) {
+    NSString *abi = [@(shader_abi) stringByReplacingOccurrencesOfString:@"#pragma once" withString:@""];
+    NSMutableString *all = [NSMutableString stringWithFormat:@"%@\n#line 1 \"look.metal\"\n%s\n#line 1 \"film.metal\"\n%s\n", abi, shader_look, shader_film];
+    NSMutableString *looks = [NSMutableString new], *bumps = [NSMutableString new];
+    [ids enumerateIndexesUsingBlock:^(NSUInteger k, BOOL *stop) {
+        Film3 *f = films[k - 1];
+        [all appendFormat:@"namespace film_%lu {\n#line 1 \"%@\"\n%@\n}\n", (unsigned long)k, f->path, f->source];
+        if (f->looks) [looks appendFormat:@"    if (id == %lu) film_%lu::surface(s, p);\n", (unsigned long)k, (unsigned long)k];
+        if (f->bumps) [bumps appendFormat:@"    if (id == %lu) return film_%lu::bump(p);\n", (unsigned long)k, (unsigned long)k];
+    }];
+    [all appendFormat:@"#line 1 \"films\"\nstatic void film_surface(uint id, thread Look &s, Spot p) {\n%@}\nstatic float film_bump(uint id, Spot p) {\n%@    return 0;\n}\n", looks, bumps];
+    return all;
+}
+
+static id<MTLLibrary> compile(NSIndexSet *ids) {
+    return library_of([NSString stringWithFormat:@"%@\n#line 1 \"trace.metal\"\n%s\n#line 1 \"denoise.metal\"\n%s\n", film_source(ids), shader_trace, shader_denoise], @"3D shader: ");
 }
 
 // Pictures belong to one render; meshes, materials and pipelines outlive it.
@@ -100,6 +127,8 @@ static bool wake(void) {
     device = (__bridge id<MTLDevice>)studio_device();
     if (!device.supportsRaytracing) { fail(@"this Mac's GPU has no ray tracing"); return false; }
     pipes = [NSMutableDictionary new];
+    libraries = [NSMutableDictionary new];
+    films = [NSMutableArray new];
     meshes = [NSMutableArray new];
     mesh_by_key = [NSMutableDictionary new];
     recipes = [NSMutableArray arrayWithObject:[Baked new]];
@@ -108,13 +137,16 @@ static bool wake(void) {
     return true;
 }
 
-// `with` picks the parts of the tracer to leave in (WITH_*).
-static id<MTLComputePipelineState> pipeline_with(NSString *name, uint32_t with) {
-    NSString *key = with ? [NSString stringWithFormat:@"%@ %u", name, with] : name;
+// `with` picks the parts of the tracer to leave in (WITH_*), `ids` the films' shaders it needs.
+static id<MTLComputePipelineState> pipeline_with(NSString *name, uint32_t with, NSIndexSet *ids) {
+    NSMutableString *set = [NSMutableString new];
+    [ids enumerateIndexesUsingBlock:^(NSUInteger k, BOOL *stop) { [set appendFormat:@" %lu", (unsigned long)k]; }];
+    NSString *key = with ? [NSString stringWithFormat:@"%@ %u%@", name, with, set] : name;
     id<MTLComputePipelineState> p = pipes[key];
     if (p) return p;
-    if (!library) library = compile();
+    id<MTLLibrary> library = libraries[set] ?: compile(ids);
     if (!library) return nil;
+    libraries[set] = library;
     NSError *e = nil;
     MTLFunctionConstantValues *c = [MTLFunctionConstantValues new];
     [c setConstantValue:&with type:MTLDataTypeUInt atIndex:0];
@@ -124,7 +156,7 @@ static id<MTLComputePipelineState> pipeline_with(NSString *name, uint32_t with) 
     pipes[key] = p;
     return p;
 }
-static id<MTLComputePipelineState> pipeline(NSString *name) { return pipeline_with(name, 0); }
+static id<MTLComputePipelineState> pipeline(NSString *name) { return pipeline_with(name, 0, [NSIndexSet indexSet]); }
 
 static id<MTLTexture> plane(NSString *name, MTLPixelFormat format, NSUInteger w, NSUInteger h) {
     id<MTLTexture> t = scratch[name];
@@ -134,6 +166,29 @@ static id<MTLTexture> plane(NSString *name, MTLPixelFormat format, NSUInteger w,
     d.storageMode = MTLStorageModePrivate;
     if ([name isEqual:@"sums"]) { d.textureType = MTLTextureType2DArray; d.arrayLength = 8; }
     return scratch[name] = [device newTextureWithDescriptor:d];
+}
+
+// Reads and checks a film's shader once. Its number, or 0 after a failure.
+uint32_t studio_world_shader(const uint8_t *path, size_t n) {
+    @autoreleasepool {
+        if (!wake()) return 0;
+        NSString *p = text(path, n);
+        for (NSUInteger k = 0; k < films.count; k++) if ([films[k]->path isEqual:p]) return films[k]->source ? (uint32_t)k + 1 : 0;
+        Film3 *f = [Film3 new];
+        f->path = p;
+        [films addObject:f];
+        NSString *source = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
+        if (!source) { fail([NSString stringWithFormat:@"can't read the shader %@", p]); return 0; }
+        f->source = source;
+        bool (^has)(NSString *) = ^bool(NSString *pattern) { return [source rangeOfString:pattern options:NSRegularExpressionSearch].location != NSNotFound; };
+        f->looks = has(@"\\bvoid\\s+surface\\s*\\(");
+        f->bumps = has(@"\\bfloat\\s+bump\\s*\\(");
+        if (!f->looks && !f->bumps) { f->source = nil; fail([NSString stringWithFormat:@"%@ has neither \"void surface(thread Look &s, Spot p)\" nor \"float bump(Spot p)\"", p]); return 0; }
+        // By itself first: a mistake shows up here, with the file's own name and line.
+        NSString *call = @"kernel void try_it(device Look &s [[buffer(0)]], device Spot &p [[buffer(1)]]) { Look l = s; film_surface(1, l, p); l.rough += film_bump(1, p); s = l; }";
+        if (!library_of([film_source([NSIndexSet indexSetWithIndex:films.count]) stringByAppendingString:call], @"")) { f->source = nil; return 0; }
+        return (uint32_t)films.count;
+    }
 }
 
 // --- meshes ---------------------------------------------------------------------------------
@@ -461,9 +516,10 @@ static size_t glowing(const struct Item *items, size_t ni, const float *moves, u
     return n;
 }
 
+// `dials` holds what the films' shaders are given, `keys` rows of `DIALS` for each thing that has one.
 // `moves` holds `keys` rows-of-12 object-to-world matrices per item; `lamps` the whole list per key.
 void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const struct Item *items, size_t ni, const float *moves, size_t nm,
-                         const struct Lamp *lamps, size_t all, const struct Eye *eyes, size_t ne, const struct Frame *f,
+                         const float *dials, size_t nd, const struct Lamp *lamps, size_t all, const struct Eye *eyes, size_t ne, const struct Frame *f,
                          float strength, uint32_t *picture, uint32_t *stamp) {
     @autoreleasepool {
         *picture = *stamp = 0;
@@ -477,6 +533,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         // The same world as last time is the same picture.
         NSMutableData *drawn = [NSMutableData dataWithBytes:items length:ni * sizeof *items];
         [drawn appendBytes:moves length:nm * 4];
+        [drawn appendBytes:dials length:nd * 4];
         [drawn appendBytes:lamps length:all * sizeof *lamps];
         [drawn appendBytes:eyes length:ne * sizeof *eyes];
         [drawn appendBytes:f length:sizeof *f];
@@ -487,13 +544,16 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         for (size_t i = 0; i < ni && !moving; i++)
             for (uint32_t k = 1; k < keys && !moving; k++) moving = memcmp(moves + i * keys * 12, moves + (i * keys + k) * 12, 48) != 0;
         for (uint32_t k = 1; k < keys && !moving; k++) moving = memcmp(lamps, lamps + k * nl, nl * sizeof *lamps) != 0;
+        for (size_t i = 0; i + DIALS < nd && !moving; i += DIALS) moving = i / DIALS % keys + 1 < keys && memcmp(dials + i, dials + i + DIALS, DIALS * 4) != 0;
         id<MTLBuffer> b_glows, b_picks;
         double given = 0;
         size_t glows = glowing(items, ni, moves, keys, 0, &b_glows, &b_picks, &given);
         // Bounces are aimed at what glows only where it matters: beside strong lamps they are better spent elsewhere.
         uint32_t aim = glows ? (uint32_t)(50 * MIN(MAX(given / MAX(lit_by_lamps(lamps, nl, f), 1e-9) - 0.002, 0) / 0.008, 1)) : 0;
-        uint32_t with = (glows ? WITH_GLOW : 0) | (aim ? WITH_AIM : 0);
-        id<MTLComputePipelineState> trace = pipeline_with(@"trace", with);
+        NSMutableIndexSet *shading = [NSMutableIndexSet new];
+        for (size_t i = 0; i < ni; i++) if (items[i].matter.live.x) [shading addIndex:items[i].matter.live.x];
+        uint32_t with = (glows ? WITH_GLOW : 0) | (aim ? WITH_AIM : 0) | (shading.count ? WITH_SHADER : 0);
+        id<MTLComputePipelineState> trace = pipeline_with(@"trace", with, shading);
         if (!trace) return;
         [last waitUntilCompleted]; // the sums are shared between frames, and so is this Mac
 
@@ -565,7 +625,8 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
             id<MTLAccelerationStructure> top = tops[moving ? turn : 0];
             id<MTLBuffer> b_lamps = between(lamps, nl, keys, moving ? (turn + 0.5f) / turns : 0);
             if (glows && moving) glowing(items, ni, moves, keys, (turn + 0.5f) / turns, &b_glows, &b_picks, NULL);
-            id<MTLBuffer> now_glows = b_glows, now_picks = b_picks;
+            id<MTLBuffer> now_glows = b_glows, now_picks = b_picks, b_dials = [device newBufferWithLength:MAX(nd / keys, 1) * 4 options:MTLResourceStorageModeShared];
+            for (size_t i = 0; i < nd / keys; i++) ((float *)b_dials.contents)[i] = at_time(dials + i / DIALS * keys * DIALS + i % DIALS, DIALS, keys, moving ? (turn + 0.5f) / turns : 0);
             struct Frame g = *f;
             g.pace.z = (uint32_t)glows;
             g.pace.w = aim;
@@ -574,18 +635,18 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
             g.ground.w = moving ? (float)turn / turns : 0;
             g.back.w = moving ? 1.0f / turns : 1;
             id<MTLBuffer> b_frame = shared_bytes(&g, sizeof g);
-            WorldRef r = {top.gpuResourceID, b_items.gpuAddress, b_meshes.gpuAddress, b_lamps.gpuAddress, b_eyes.gpuAddress, b_pics.gpuAddress, b_recipes.gpuAddress, b_frame.gpuAddress, now_glows.gpuAddress, now_picks.gpuAddress};
+            WorldRef r = {top.gpuResourceID, b_items.gpuAddress, b_meshes.gpuAddress, b_lamps.gpuAddress, b_eyes.gpuAddress, b_pics.gpuAddress, b_recipes.gpuAddress, b_frame.gpuAddress, now_glows.gpuAddress, now_picks.gpuAddress, b_dials.gpuAddress};
             id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
             [e setComputePipelineState:trace];
             [e setBytes:&r length:sizeof r atIndex:0];
             [e setTexture:sums atIndex:0];
             [e setTexture:catcher atIndex:1];
             for (id<MTLResource> x in used) [e useResource:x usage:MTLResourceUsageRead];
-            for (id<MTLResource> x in @[ top, b_frame, b_lamps, now_glows, now_picks ]) [e useResource:x usage:MTLResourceUsageRead];
+            for (id<MTLResource> x in @[ top, b_frame, b_lamps, now_glows, now_picks, b_dials ]) [e useResource:x usage:MTLResourceUsageRead];
             [e dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
             [e endEncoding];
             [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
-                (void)used; (void)b_frame; (void)top; (void)b_lamps; (void)now_glows; (void)now_picks;
+                (void)used; (void)b_frame; (void)top; (void)b_lamps; (void)now_glows; (void)now_picks; (void)b_dials;
                 atomic_fetch_add(&gpu_seconds, done.GPUEndTime - done.GPUStartTime);
                 if (done.error) fail([NSString stringWithFormat:@"3D: %@", done.error.localizedDescription]);
             }];

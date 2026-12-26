@@ -3,7 +3,7 @@ namespace world
 
 /// Mirrors `struct Item` in `host/world_abi.h`: refs, then `struct Matter`.
 @repr(C) @derive(Copy)
-struct GpuItem { refs: [u32; 4], f: [f32; 36], maps: [u32; 4], more: [u32; 4] }
+struct GpuItem { refs: [u32; 4], f: [f32; 36], maps: [u32; 4], more: [u32; 4], live: [u32; 4] }
 @repr(C) @derive(Copy)
 struct GpuLamp { at: [f32; 4], ex: [f32; 4], ey: [f32; 4], color: [f32; 4], more: [u32; 4] }
 @repr(C) @derive(Copy)
@@ -17,8 +17,9 @@ extern service Native {
     fn recipe(key: u64) -> u32 = "studio_world_recipe"
     fn recipe_add(key: u64, n: u32, texels: [f32]) -> u32 = "studio_world_recipe_add"
     fn held(name: [u8], frame: i64, w: u32, h: u32, mut picture: u32, mut stamp: u32) -> u32 = "studio_world_held"
-    fn render(name: [u8], frame: i64, items: [GpuItem], moves: [f32], lamps: [GpuLamp], eyes: [GpuEye], f: GpuFrame, strength: f32, mut picture: u32, mut stamp: u32) = "studio_world_render"
+    fn render(name: [u8], frame: i64, items: [GpuItem], moves: [f32], dials: [f32], lamps: [GpuLamp], eyes: [GpuEye], f: GpuFrame, strength: f32, mut picture: u32, mut stamp: u32) = "studio_world_render"
     fn paint(name: [u8], w: u32, h: u32, cmds: [u32], insts: [draw.Inst], fills: [draw.Fill], clips: [draw.Clip], mut stamp: u32) -> u32 = "studio_world_paint"
+    fn shader(path: [u8]) -> u32 = "studio_world_shader"
     fn letters(spec: [u8], text: [u8], size: f32, tolerance: f32, mut points: u32, mut ends: u32) = "studio_world_letters"
     fn trace(verbs: [u8], points: [f32], even_odd: u32, tolerance: f32, mut points_out: u32, mut ends: u32) = "studio_world_trace"
     fn loops(mut points: [f32], mut ends: [u32]) = "studio_world_loops"
@@ -60,6 +61,7 @@ pub layer World.Metal: World needs { Native } {
         str.from_utf8(name) catch { _ => "" }
     }
     fn paint(name: str, c: draw.Canvas) -> draw.Image { native_paint(name, c) }
+    fn shader(path: str) -> u32 { Native.shader(path) }
     fn letters(text: str, face: draw.Type) -> Outline { native_letters(text, face) }
     fn trace(verbs: [u8], points: [f32], even_odd: bool, tolerance: f64) -> Outline { native_trace(verbs, points, even_odd, tolerance) }
     fn model(path: str) -> Model { native_model(path) }
@@ -108,6 +110,7 @@ priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h
     let s = keys[0]
     let items: Vec<GpuItem> = []
     let moves: Vec<f32> = []
+    let dials: Vec<f32> = []
     let flags: u32 = 0
     for i in 0..s.things.len() {
         let t = s.things[i]
@@ -156,7 +159,9 @@ priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h
             ]
             maps: [color.0, grain, picture_of(m.surface).0, picture_of(m.normals).0]
             more: [screen_.0, color.1, t.lamp, screen_.1]
+            live: [if m.shader is .Some(x) { x.id } else { 0 }, (dials.len() / keys.len()).to_u32(), 0, 0]
         })
+        if m.shader.is_some() { for k in keys { if k.things[i].matter.shader is .Some(x) { for q in x.dials { dials.push(q) } } } }
         for k in keys {
             let q = k.things[i].m
             for a in [q.x_axis, q.y_axis, q.z_axis, q.translation] { moves.push(a.x); moves.push(a.y); moves.push(a.z) }
@@ -167,7 +172,7 @@ priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h
         let speck = ball(0.001)
         let mesh = Native.mesh(speck.key)
         if mesh == 0 { let m = speck.mesh(); mesh = Native.mesh_add(speck.key, m.verts, m.tris) }
-        items.push(GpuItem { refs: [mesh, 0, 0, 0], f: NOTHING, maps: [0, 0, 0, 0], more: [0, 0, 0, 0] })
+        items.push(GpuItem { refs: [mesh, 0, 0, 0], f: NOTHING, maps: [0, 0, 0, 0], more: [0, 0, 0, 0], live: [0, 0, 0, 0] })
         for _ in keys { for x in [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] { moves.push(x) } }
     }
     let lamps: Vec<GpuLamp> = []
@@ -207,7 +212,7 @@ priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h
     }
     let picture: u32 = 0
     let stamp: u32 = 0
-    Native.render(name, frame, items, moves, lamps, eyes, f, how.denoise.to_f32(), mut picture, mut stamp)
+    Native.render(name, frame, items, moves, dials, lamps, eyes, f, how.denoise.to_f32(), mut picture, mut stamp)
     draw.Image.native(picture, wide, tall, stamp)
 }
 

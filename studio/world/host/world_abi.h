@@ -24,6 +24,7 @@ struct Matter {
     v4 uv;     // scale x, y, offset x, y
     u4 maps;   // colour picture, recipe (0: none), roughness+metal picture, normal picture
     u4 more;   // glow picture, flags, light index + 1, _
+    u4 live;   // the film's own shader, its first number, _, _
 };
 
 struct Item {
@@ -74,4 +75,5 @@ enum { LAMP_RECT = 0, LAMP_SUN = 1, LAMP_SPHERE = 2 };
 enum { SEE_CAMERA = 1, SEE_LIGHT = 2, SEE_SHADOW = 4, SEE_GLASS = 8 };
 enum { GLOW_BOTH = 1, GLOW_FLIP = 2, GLOW_MOST = 8 };
 // Parts of the tracer few shots need. Each set is compiled by itself, so the others don't pay for it.
-enum { WITH_GLOW = 1, WITH_AIM = 2 };
+enum { WITH_GLOW = 1, WITH_AIM = 2, WITH_SHADER = 4 };
+enum { DIALS = 33 }; // what a film's shader is given: seconds, then its 32 numbers
