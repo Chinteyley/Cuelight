@@ -14,6 +14,21 @@ test "a hop touches down exactly where and when it is told to, and a longer one 
     assert same(h.at(9.0).1, 0.0) && same(h.at(9.0).2, 2.0)
 }
 
+test "a ball that sinks in lands on the beat all the same, and never jerks" {
+    let marks: Vec<Landing> = [landing(1.0, (0.0, 0.0, 0.0)), landing(1.5, (1.0, 0.2, 0.0)), landing(2.5, (1.0, 0.0, 2.0))]
+    let h = hops(marks.clone(), give: 0.1)
+    for m in marks { let p = h.at(m.at); assert same(p.0, m.to.0) && same(p.1, m.to.1) && same(p.2, m.to.2) }
+    assert h.depth(0) > 0.03 && h.depth(1) > 0.03 && h.at(1.04).1 < -0.03 && h.at(1.101).1 > 0.0
+    // Its speed never jumps but by gravity: nothing kicks it
+    let e = 1e-4
+    for i in 0..3000 {
+        let t = 0.6 + i.to_f64() * 0.001
+        let (a, b, c) = (h.at(t - e), h.at(t), h.at(t + e))
+        assert std.f64.abs(a.1 - 2.0 * b.1 + c.1) / e < 0.05
+    }
+    assert same(h.at(9.0).1, 0.0, 1e-6)
+}
+
 test "a hop knows the last landing and how hard it was" {
     let h = run3()
     assert h.last(0.5) is .None

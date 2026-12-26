@@ -162,6 +162,17 @@ pub fn black_glass() -> Material {
     Material { color: draw.Color { r: 0.05, g: 0.05, b: 0.055, a: 1.0 }, rough: 0.5, shine: 0.0, coat: 1.0, coat_rough: 0.045, coat_ior: 1.52, wear: 0.05 }
 }
 pub fn glass() -> Material { Material { color: draw.WHITE, rough: 0.02, clear: 1.0, ior: 1.515, wear: 0.0, absorb: math.Vec3.new(3.0, 1.0, 2.4) } }
+/// Clear jelly, as gummy sweets are: `color` is what is left of white light `through` metres in, so a thin
+/// edge is pale and a thick middle is deep. Light it from behind; `bounces: 8` in [[Shot]] keeps it bright.
+pub fn gummy(color: draw.Color = draw.Color { r: 0.95, g: 0.18, b: 0.32, a: 1.0 }, through: f64 = 0.1) -> Material {
+    Material { color: draw.WHITE, rough: 0.06, clear: 1.0, ior: 1.36, wear: 0.0, absorb: v3(caught(color.r) / through, caught(color.g) / through, caught(color.b) / through) }
+}
+priv fn caught(x: f64) -> f64 { -std.f64.ln(std.f64.clamp(to_linear(x), 0.0005, 0.995)) }
+/// The shiny film of a foil balloon. It shows what is around it and little else, so give it something to
+/// show: big softboxes, a coloured room, an [[environment]].
+pub fn foil(color: draw.Color = draw.Color { r: 0.96, g: 0.78, b: 0.45, a: 1.0 }, rough: f64 = 0.16) -> Material {
+    Material { color, metal: 1.0, rough, coat: 0.4, coat_rough: 0.06, wear: 0.1 }
+}
 pub fn gold(rough: f64 = 0.28) -> Material { Material { color: draw.Color { r: 1.0, g: 0.86, b: 0.57, a: 1.0 }, metal: 1.0, rough, wear: 0.3 } }
 pub fn steel(rough: f64 = 0.3) -> Material { Material { color: draw.Color { r: 0.77, g: 0.78, b: 0.78, a: 1.0 }, metal: 1.0, rough, wear: 0.3 } }
 pub fn copper(rough: f64 = 0.3) -> Material { Material { color: draw.Color { r: 0.98, g: 0.82, b: 0.76, a: 1.0 }, metal: 1.0, rough, wear: 0.3 } }

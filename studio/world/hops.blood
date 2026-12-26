@@ -22,14 +22,20 @@ pub struct Hopping {
     /// How strong gravity is: 1 is the real thing. More makes the quick hops easier to see, less
     /// keeps the long ones low.
     pub gravity: f64 = 1.0
+    /// Seconds it stays in what it lands on. 0 is a hard floor; on [[jelly]], about 0.1 lets it sink in
+    /// and be thrown out again. The harder it lands, the deeper it goes: see [[Hops.depth]].
+    pub give: f64 = 0.0
+    /// Seconds it falls before the first landing. Until then it waits where it falls from: half a second
+    /// is 1.2 metres up.
+    pub fall: f64 = 0.5
 }
 
-pub struct Hops { marks: Vec<Landing>, g: f64 }
+pub struct Hops { marks: Vec<Landing>, g: f64, give: f64 = 0.0, fall: f64 = 0.5 }
 
 /// In the order they happen. Before the first it falls onto it, and after the last it stays there.
 pub fn hops(move marks: Vec<Landing>, how: Hopping = Hopping {}) -> Hops {
     marks.sort_by_key({ m => m.at })
-    Hops { marks: move marks, g: 9.81 * how.gravity }
+    Hops { marks: move marks, g: 9.81 * how.gravity, give: std.f64.max(how.give, 0.0), fall: how.fall }
 }
 
 /// How many landings came before `t`.
@@ -42,18 +48,57 @@ priv fn Hops.count(h: Hops, t: f64) -> u64 {
     lo
 }
 
+/// Seconds landing `i` holds it: never more than half the time to the next.
+priv fn Hops.held(h: Hops, i: u64) -> f64 { if i + 1 < h.marks.len() { std.f64.min(h.give, 0.5 * (h.marks[i + 1].at - h.marks[i].at)) } else { h.give } }
+
+/// How fast it leaves landing `i`, and how fast it reaches the next.
+priv fn Hops.leap(h: Hops, i: u64) -> ((f64, f64, f64), (f64, f64, f64)) {
+    let (a, b) = (h.marks[i], h.marks[i + 1])
+    let s = std.f64.max(b.at - a.at - h.held(i), 1e-6)
+    let (x, y, z) = ((b.to.0 - a.to.0) / s, (b.to.1 - a.to.1) / s, (b.to.2 - a.to.2) / s)
+    ((x, y + 0.5 * h.g * s, z), (x, y - 0.5 * h.g * s, z))
+}
+
 /// Where its foot is.
 pub fn Hops.at(h: Hops, t: f64) -> (f64, f64, f64) {
     let n = h.marks.len()
     if n == 0 { return (0.0, 0.0, 0.0) }
     let i = h.count(t)
-    if i == n { return h.marks[n - 1].to }
-    let b = h.marks[i]
-    if i == 0 { let s = b.at - t; return (b.to.0, b.to.1 + 0.5 * h.g * s * s, b.to.2) }
+    if i == 0 {
+        let b = h.marks[0]
+        let s = std.f64.min(b.at - t, h.fall)
+        return (b.to.0, b.to.1 + h.g * s * (h.fall - 0.5 * s), b.to.2)
+    }
     let a = h.marks[i - 1]
-    let (s, all) = (t - a.at, b.at - a.at)
+    let s = t - a.at
+    let hold = h.held(i - 1)
+    if s < hold || i == n { return h.sunk(i - 1, s) }
+    let b = h.marks[i]
+    let all = b.at - a.at - hold
+    s -= hold
     let k = s / all
     (a.to.0 + (b.to.0 - a.to.0) * k, a.to.1 + (b.to.1 - a.to.1) * k + 0.5 * h.g * s * (all - s), a.to.2 + (b.to.2 - a.to.2) * k)
+}
+
+/// `s` seconds into landing `i`: in at the speed it came with, out at the speed the next hop needs.
+priv fn Hops.sunk(h: Hops, i: u64, s: f64) -> (f64, f64, f64) {
+    let to = h.marks[i].to
+    let hold = h.held(i)
+    if hold <= 0.0 { return to }
+    let come: (f64, f64, f64) = if i == 0 { (0.0, -h.g * h.fall, 0.0) } else { h.leap(i - 1).1 }
+    // The last one stays: it goes in and is lifted back to the surface
+    if i + 1 == h.marks.len() { let k = s * std.f64.exp(-s / (hold * 0.4)); return (to.0, to.1 + come.1 * k, to.2) }
+    let go = h.leap(i).0
+    let u = s / hold
+    let (p, q) = (s * (1.0 - u) * (1.0 - u), -s * u * (1.0 - u))
+    (to.0 + come.0 * p + go.0 * q, to.1 + come.1 * p + go.1 * q, to.2 + come.2 * p + go.2 * q)
+}
+
+/// How deep landing `i` goes, in metres.
+pub fn Hops.depth(h: Hops, i: u64) -> f64 {
+    let deep = 0.0
+    for k in 1..16u64 { deep = std.f64.max(deep, h.marks[i].to.1 - h.sunk(i, h.held(i) * k.to_f64() / 16.0).1) }
+    deep
 }
 
 /// The latest landing: which one and how long ago.
@@ -67,8 +112,8 @@ pub fn Hops.since(h: Hops, i: u64, t: f64) -> f64 { t - h.marks[i].at }
 
 /// How fast it hits, in metres a second: the longer it was in the air, the harder.
 pub fn Hops.force(h: Hops, i: u64) -> f64 {
-    if i == 0 { return h.g * 0.25 }
-    h.g * 0.5 * (h.marks[i].at - h.marks[i - 1].at)
+    if i == 0 { return h.g * h.fall }
+    h.g * 0.5 * (h.marks[i].at - h.marks[i - 1].at - h.held(i - 1))
 }
 
 /// Puts a ball of radius `r` there, a little flat as it lands and a little long in flight.
