@@ -11,7 +11,8 @@ priv fn turned(w: u64, h: u64, turn: f64) -> Vec<u8> {
 }
 
 /// 60 frames, each at its own turn, and a mix this loud on each.
-priv fn verdict(turn: f64 -> f64, loud_: f64 -> f64) -> Loop {
+priv fn verdict(turn: f64 -> f64, loud_: f64 -> f64) -> Loop { judged(turn, [loud_(i.to_f64()) for i in 0..60u64]) }
+priv fn judged(turn: f64 -> f64, rms: Vec<f64>, bpm: f64 = 240.0, offset_sec: f64 = 0.0) -> Loop {
     let l = Layout.new(320, 400)
     let e = Ends.new(60)
     let was: Vec<u8> = []
@@ -21,7 +22,7 @@ priv fn verdict(turn: f64 -> f64, loud_: f64 -> f64) -> Loop {
         e.see(i, was, now, turned(CUT_W, l.cut_h, k))
         was = move now
     }
-    Loop.check(e, l, 60.0, 240.0, Vec.filled<f64>(60, 0.02), .Some([loud_(i.to_f64()) for i in 0..60u64]))
+    Loop.check(e, l, 60.0, bpm, offset_sec, Vec.filled<f64>(60, 0.02), .Some(rms.clone()))
 }
 
 test "a film that comes round is told from one that jumps, repeats a frame or turns back" {
@@ -34,6 +35,18 @@ test "a film that comes round is told from one that jumps, repeats a frame or tu
     // There and back: every picture follows from the last, but the end runs into the start head on
     let back = verdict({ i => 0.5 * std.f64.abs(1.0 - std.f64.abs((i + 0.5) / 30.0 - 1.0)) }, { _i => 0.2 })
     assert back.fails == 1 && back.findings[back.findings.len() - 1].check == "loop.motion"
+    // One frame too long: each end moves on, but the join between them steps back
+    let past = verdict({ i => i / 58.0 }, { _i => 0.2 })
+    assert past.fails == 1 && past.findings[0].check == "loop.motion"
+}
+
+test "drawn on twos, a film comes round wherever in a pair it ends, and still can't step back" {
+    for off in [0.0f64, 1.0] {
+        let twos = verdict({ i => std.f64.floor((i + off) / 2.0) / 30.0 }, { _i => 0.2 })
+        assert twos.fails == 0 && twos.findings.len() == 0
+    }
+    assert verdict({ i => std.f64.floor(i / 2.0) / 28.0 }, { _i => 0.2 }).fails == 1
+    assert verdict({ i => std.f64.floor(i / 2.0) / 40.0 }, { _i => 0.2 }).fails > 0
 }
 
 test "a mix that fades out can be heard starting again, one with beats all through can't" {
@@ -42,4 +55,31 @@ test "a mix that fades out can be heard starting again, one with beats all throu
     // A beat every 15 frames, each dying away
     let beats = verdict({ i => i / 60.0 }, { i => 0.3 * std.f64.exp(-(i - 15.0 * std.f64.floor(i / 15.0)) / 5.0) })
     assert beats.fails == 0
+}
+
+/// Two seconds of 48 kHz, as loud as `level` says at a time.
+priv fn played(level: f64 -> f64, sec: f64 = 2.0) -> Vec<f64> {
+    let y: Vec<f32> = []
+    for i in 0..(sec * 48000.0).to_u64() { let t = i.to_f64() / 48000.0; y.push((level(t) * std.f64.sin(t * 440.0 * std.f64.TAU)).to_f32()) }
+    loudness(y, 48000, 60.0, (sec * 60.0).to_u64())
+}
+
+test "a hole in a steady sound is heard at the join, the same beat over and over isn't" {
+    let hole = judged({ i => i / 60.0 }, played({ t => if t < 0.05 || t >= 1.95 { 0.0 } else { 0.3 } }), 120.0)
+    assert hole.fails == 1 && hole.findings[0].check == "loop.sound"
+    assert judged({ i => i / 60.0 }, played({ _t => 0.3 }), 120.0).fails == 0
+    // Four short pulses, on the beat and across it
+    for early in [0.0f64, 0.005, 0.1] {
+        let pulses = played({ t => let u = (t + early) * 2.0; if u - std.f64.floor(u) < 0.02 { 0.5 } else { 0.0 } })
+        assert judged({ i => i / 60.0 }, pulses, 120.0).fails == 0
+    }
+}
+
+/// A hit on the first frame, and on every beat, the first of them a quarter second in.
+priv fn struck(t: f64) -> f64 { let u = if t < 0.25 { t } else { (t - 0.25) - 0.5 * std.f64.floor((t - 0.25) * 2.0) }; 0.5 * std.f64.exp(-u * 12.0) }
+
+test "a film's own beats are where its offset puts them" {
+    let r = played({ t => struck(t) }, 2.25)
+    assert judged({ i => i / 60.0 }, r.clone(), 120.0, 0.25).fails == 0
+    assert judged({ i => i / 60.0 }, r, 120.0, 0.0).fails == 1
 }

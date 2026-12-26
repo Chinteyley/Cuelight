@@ -273,13 +273,13 @@ priv fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Std
     say("")
     let mix_sound: Option<studio.qa.SeamSound> = .None
     if heard.tracks.mix.len() > 0 { mix_sound = .Some(studio.qa.SeamSound.of(heard.tracks.mix, film.rate, v.fps, p.seen)) }
-    let rms: Option<Vec<f64>> = if mix_sound is .Some(m) { .Some(m.rms.clone()) } else { .None }
     let cue_sound = studio.qa.SeamSound.of_cues(heard.tracks.foley, heard.tracks.voice, film.rate, v.fps, p.seen)
     let seams = studio.qa.Seams.check(film, studio.qa.SeamContext { layout, fps: v.fps, frames: p.seen, mix: mix_sound, cues: cue_sound }, p.cuts, p.joints, p.stir)
     for l in seams.lines(name) { say(l) }
     let looped: Option<studio.qa.Loop> = .None
     if film.loops {
-        let l = studio.qa.Loop.check(p.ends, layout, v.fps, film.bpm, p.stir, rms)
+        let rms: Option<Vec<f64>> = if heard.tracks.mix.len() > 0 { .Some(studio.qa.loudness(heard.tracks.mix, film.rate, v.fps, p.seen)) } else { .None }
+        let l = studio.qa.Loop.check(p.ends, layout, v.fps, film.bpm, film.offset_sec, p.stir, rms)
         say("\nLOOP: ${if l.fails == 0 { "nobody sees it start again" } else { "it can be seen to start again" }}")
         for x in l.lines { say("  $x") }
         looped = .Some(move l)
