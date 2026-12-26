@@ -1,0 +1,22 @@
+namespace studio.qa.report
+
+test "a film's look is remembered for the same file and for a copy of it" {
+    provide { std.sys.Host } {
+        let (pid, nonce) = std.sys.Fs.temp_seed("qa")
+        let dir = "${std.sys.temp_dir()}/qa-$pid-$nonce"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.write_text("$dir/out.mp4", "a film")?
+        let look = studio.qa.Look { ground: studio.qa.Ground { level: "dark", hue: .Some(3) }, layout: [0.5], accents: [7] }
+        remember("$dir/cache", "$dir/out.mp4", digest("$dir/out.mp4")?, look)
+        let known = std.json.encode(std.Option.Some(look))
+        std.sys.write_text("$dir/copy.mp4", "a film")?
+        // Neither is a video, so a look can only have come from the cache
+        for name in ["out.mp4", "copy.mp4"] {
+            let got = look_of("$dir/cache", "$dir/$name")?
+            assert std.json.encode(got) == known
+        }
+        std.sys.write_text("$dir/copy.mp4", "another")?
+        assert (try look_of("$dir/cache", "$dir/copy.mp4")) is .Err(_)
+    }
+}
