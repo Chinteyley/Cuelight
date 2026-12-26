@@ -12,7 +12,12 @@ namespace kit
 
 /// One word of set copy: its left edge, baseline, width and line. Words come in the order they are
 /// read, which in Arabic or Hebrew runs from right to left.
-pub struct SetWord { pub text: str, pub x: f64, pub y: f64, pub w: f64, pub line: u64 }
+pub struct SetWord {
+    pub text: str, pub x: f64, pub y: f64, pub w: f64, pub line: u64
+    /// Its letters as the whole line shaped them, when some of that line reads from right to left;
+    /// otherwise empty, and the word is set on its own. Draw a word with [[put]] and never mind.
+    priv set: draw.Block
+}
 
 /// Copy set into a box.
 pub struct Lines {
@@ -23,6 +28,9 @@ pub struct Lines {
     pub line_height: f64
     /// Baseline below the top of a line.
     pub ascent: f64
+    pub align: draw.Align
+    /// Whether the copy reads from right to left.
+    pub rtl: bool
 }
 
 @derive(Copy)
@@ -116,6 +124,8 @@ pub fn lay(text: str, r: draw.Rect, face: draw.Type, how: Setting = Setting {}) 
     let m = draw.Stage.layout("Hx", f, 0.0, .Left).m
     let ascent = m.ascent.to_f64() + (lh - m.ascent.to_f64() - m.descent.to_f64()) * 0.5
     let out: Vec<SetWord> = []
+    let turns = has_rtl(text)
+    let rtl = false
     let left = r.x + r.w
     let right = r.x
     for line in 0..starts.len() {
@@ -125,19 +135,54 @@ pub fn lay(text: str, r: draw.Rect, face: draw.Type, how: Setting = Setting {}) 
         let x0 = x
         left = std.f64.min(left, x)
         right = std.f64.max(right, x + wide)
-        let turned = turned_line(words[starts[line]..end], f)
+        let y = top + ascent + lh * line.to_f64()
+        if turns {
+            // Every line of a paragraph runs the way its first line does.
+            if line == 0 || breaks[starts[line]] { rtl = reads_left(words[starts[line]..end], f) }
+            for w in turned_line(words[starts[line]..end], f, rtl, line) { out.push(SetWord { x: x0 + w.x, y, ..w }) }
+            continue
+        }
         for i in starts[line]..end {
-            let at = if turned.len() > 0 { x0 + turned[i - starts[line]] } else { x }
-            out.push(SetWord { text: words[i].clone(), x: at, y: top + ascent + lh * line.to_f64(), w: w2[i], line })
+            out.push(SetWord { text: words[i].clone(), x, y, w: w2[i], line, set: draw.Block { glyphs: [], m: draw.Metrics {} } })
             x += w2[i] + sp
         }
     }
-    Lines { words: move out, face: move f, bounds: rect(left, top, std.f64.max(right - left, 0.0), high), line_height: lh, ascent }
+    Lines { words: move out, face: move f, bounds: rect(left, top, std.f64.max(right - left, 0.0), high), line_height: lh, ascent, align: how.align, rtl }
 }
 
-/// Where each word of a line lies from its left end when some of it reads from right to left; empty
-/// for a line that reads left to right. Only the whole line, shaped at once, knows the order.
-priv fn turned_line(words: [str], face: draw.Type) -> Vec<f64> needs { draw.Stage } {
+/// Copy on one line at its own size, starting at 0 with its baseline at 0: for [[letters]] under a
+/// transform of your own.
+pub fn line(text: str, face: draw.Type) -> Lines needs { draw.Stage } {
+    let l = lay(text.replace("\n", " "), rect(0.0, 0.0, 1e7, 0.0), face)
+    for w in mut l.words { w.y = 0.0 }
+    l.bounds = rect(0.0, -l.ascent, l.bounds.w, l.line_height)
+    l
+}
+
+priv fn from_right(ch: u32) -> bool {
+    (ch >= 0x590 && ch < 0x900) || (ch >= 0xFB1D && ch < 0xFE00) || (ch >= 0xFE70 && ch < 0xFEFF) || (ch >= 0x10800 && ch < 0x11000) || (ch >= 0x1E800 && ch < 0x1F000)
+}
+priv fn has_rtl(text: str) -> bool {
+    for ch in text.chars() { if from_right(ch) { return true } }
+    false
+}
+/// Whether a paragraph runs from right to left: what the face says, or else its first letter.
+priv fn reads_left(words: [str], face: draw.Type) -> bool {
+    if face.how.direction != .Auto { return face.how.direction == .RightToLeft }
+    for w in words { for ch in w.chars() {
+        if from_right(ch) { return true }
+        if (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= 0xC0 && !(ch >= 0x2000 && ch < 0x2C00) && !(ch >= 0x3000 && ch < 0x3005)) { return false }
+    } }
+    false
+}
+
+/// A line with something in it that reads from right to left. Only the whole line, shaped at once,
+/// knows the order of its words and the side of a word its `!` or bracket falls on, so each word
+/// keeps the letters it got there.
+priv fn turned_line(words: [str], face: draw.Type, rtl: bool, line: u64) -> Vec<SetWord> needs { draw.Stage } {
+    let how = face.how.clone()
+    how.direction = if rtl { .RightToLeft } else { .LeftToRight }
+    let face = draw.Type { family: face.family.clone(), size: face.size, how: move how }
     let text = ""
     let ends: Vec<u64> = []
     for w in words {
@@ -146,13 +191,36 @@ priv fn turned_line(words: [str], face: draw.Type) -> Vec<f64> needs { draw.Stag
         text.push(" ")
     }
     let letters: Vec<(u64, f64)> = []
+    let whole = draw.Stage.layout(text, face, 0.0, .Left)
     // Marks sit on their letter and may hang out of the word.
-    for g in draw.Stage.layout(text, face, 0.0, .Left).glyphs { if g.advance > 0.0 { letters.push((g.cluster.to_u64(), g.x.to_f64())) } }
-    turned_words(ends, letters)
+    for g in whole.glyphs { if g.advance > 0.0 { letters.push((g.cluster.to_u64(), g.x.to_f64())) } }
+    let edges = turned_words(ends, letters)
+    let first = std.f64.INFINITY
+    for (_, x) in letters { first = std.f64.min(first, x) }
+    let out: Vec<SetWord> = []
+    for i in 0..words.len() {
+        let start = if i > 0 { ends[i - 1] + 1 } else { 0 }
+        let set: Vec<draw.Glyph> = []
+        let w = 0.0
+        for g in whole.glyphs {
+            let at = g.cluster.to_u64()
+            if at < start || at >= ends[i] { continue }
+            let x = g.x.to_f64() - first - edges[i]
+            w = std.f64.max(w, x + g.advance.to_f64())
+            let mine = g
+            mine.x = x.to_f32()
+            mine.y = g.y - whole.m.first_baseline
+            mine.cluster = g.cluster - start.to_u32()
+            mine.letter = g.letter - start.to_u32()
+            set.push(mine)
+        }
+        out.push(SetWord { text: words[i].clone(), x: edges[i], y: 0.0, w, line, set: draw.Block { glyphs: move set, m: draw.Metrics {} } })
+    }
+    out
 }
 
-/// The left edge of each word, given the byte each one ends at and the byte and place of every
-/// letter; empty when no word lies left of the one before it.
+/// The left edge of each word from the line's own, given the byte each one ends at and the byte and
+/// place of every letter.
 priv fn turned_words(ends: [u64], letters: [(u64, f64)]) -> Vec<f64> {
     let out = Vec.filled<f64>(ends.len(), std.f64.INFINITY)
     for (byte, x) in letters {
@@ -162,13 +230,8 @@ priv fn turned_words(ends: [u64], letters: [(u64, f64)]) -> Vec<f64> {
             if byte == ends[i] { break }
         }
     }
-    let turned = false
     let first = std.f64.INFINITY
-    for i in 0..out.len() {
-        if i > 0 && out[i] < out[i - 1] { turned = true }
-        first = std.f64.min(first, out[i])
-    }
-    if !turned { return [] }
+    for x in out { first = std.f64.min(first, x) }
     out.map { x => x - first }
 }
 
@@ -190,7 +253,20 @@ priv fn break_all(widths: [f64], breaks: [bool], space: f64, width: f64) -> Vec<
 
 /// Draws the copy, held.
 pub fn show(mut c: draw.Canvas, l: Lines, p: draw.Paint) needs { draw.Stage } {
-    for w in l.words { let _ = c.text(w.text, w.x, w.y, l.face, p) }
+    for w in l.words { put(mut c, l, w, p) }
+}
+
+/// Draws one word of set copy in its place, with its marks on the side its line puts them.
+pub fn put(mut c: draw.Canvas, l: Lines, w: SetWord, p: draw.Paint) needs { draw.Stage } {
+    if w.set.glyphs.len() > 0 { c.block(w.set, w.x, w.y, p) } else { let _ = c.text(w.text, w.x, w.y, l.face, p) }
+}
+
+/// A word's letters, each placed from the word's own left edge and baseline.
+fn letters_of(l: Lines, w: SetWord) -> Vec<draw.Glyph> needs { draw.Stage } {
+    if w.set.glyphs.len() > 0 { return w.set.glyphs.clone() }
+    let b = draw.Stage.layout(w.text, l.face, 0.0, .Left)
+    for g in mut b.glyphs { g.y -= b.m.first_baseline }
+    b.glyphs
 }
 
 @derive(Copy, Eq)
@@ -204,6 +280,19 @@ pub enum Entrance {
     Cut,
     /// Lands from slightly larger, for one word on a hit.
     Slam,
+    /// The spacing closes up as the line comes to rest: calm, for a name or a quiet claim.
+    Settle,
+    /// Each letter fills out from a hairline to its weight, in place. Needs a variable face, such as
+    /// `"system"`; in another it only fades in.
+    Swell,
+    /// Comes into focus, as when a lens finds it.
+    Focus,
+    /// Uncovered from its first letter to its last behind a soft edge, a line at a time.
+    Wipe,
+    /// Letters flick through others and stop, slower and slower, on the right one.
+    Decode,
+    /// A pen draws each outline, then the letter fills.
+    Trace,
 }
 
 pub struct Reveal {
@@ -213,8 +302,12 @@ pub struct Reveal {
     pub gap: f64 = 0.055
     /// When each word starts, on the clock of `t`. See [[voice_times]].
     pub times: Vec<f64> = []
-    /// Seconds since the copy was told to leave; negative while it stays.
+    /// Seconds since the copy was told to leave; negative while it stays. Each style leaves the way
+    /// it came.
     pub out: f64 = -1.0
+    /// Who goes first.
+    pub order: Order = .Start
+    pub seed: u32 = 1
 }
 
 /// When each spoken word starts, counted from its line's cue: `times: voice_times(cue, line)`.
@@ -225,15 +318,26 @@ pub fn voice_times(cue: cues.Cue, line: cues.Event) -> Vec<f64> {
     out
 }
 
-/// Brings copy in unit by unit, `t` seconds since its cue.
+/// Brings copy in unit by unit, `t` seconds since its cue. `Settle` and `Wipe` always take whole
+/// lines, `Swell`, `Decode` and `Trace` single letters. For a move of your own see [[letters]].
 pub fn reveal(mut c: draw.Canvas, l: Lines, p: draw.Paint, t: f64, how: Reveal = Reveal {}) needs { draw.Stage } {
+    if !(how.style is .Rise | .Cut | .Slam) { return dress(mut c, l, p, t, how) }
+    let last = if l.words.len() > 0 { l.words[l.words.len() - 1].line + 1 } else { 0 }
+    let turn = ranks(if how.by is .Line { last } else { l.words.len() }, how.order, how.seed)
+    let sets: Vec<Vec<Bunch>> = if how.by is .Letter { l.words.map { w => bunches(l, w) } } else { [] }
+    let count: u64 = 0
+    for b in sets { count += b.len() }
+    let letter_turn = ranks(count, how.order, how.seed)
     let n: u64 = 0
     for i in 0..l.words.len() {
         let w = l.words[i]
+        let mine = turn[if how.by is .Line { w.line } else { i }]
         let start = if i < how.times.len() { how.times[i] } else {
-            match how.by { .Line => w.line.to_f64() * how.gap * 1.8, .Word => i.to_f64() * how.gap, .Letter => 0.0 }
+            match how.by { .Line => mine * how.gap * 1.8, .Word => mine * how.gap, .Letter => 0.0 }
         }
-        let gone = clamp01((how.out - (if how.by is .Line { w.line } else { i }).to_f64() * 0.018) / 0.24)
+        let first = n
+        if how.by is .Letter { n += sets[i].len() }
+        let gone = clamp01((how.out - mine * 0.018) / 0.24)
         if gone >= 1.0 { continue }
         let away = motion.ease_at(motion.Ease.exit(), gone.to_f32()).to_f64()
         c.save()
@@ -241,12 +345,13 @@ pub fn reveal(mut c: draw.Canvas, l: Lines, p: draw.Paint, t: f64, how: Reveal =
         if how.style is .Rise || gone > 0.0 { c.clip(rect(w.x - l.face.size * 0.12, w.y - l.ascent, w.w + l.face.size * 0.24, l.line_height * 1.06)) }
         if gone > 0.0 { c.shift(0.0, -l.line_height * 1.08 * away) }
         if how.by is .Letter {
-            for g in draw.Stage.layout(w.text, l.face, 0.0, .Left).glyphs {
-                enter(mut c, l, t - n.to_f64() * how.gap * 0.5, how.style, w.x + g.x.to_f64() + g.advance.to_f64() * 0.5, w.y) { c => c.glyph(g, w.x + g.x.to_f64(), w.y, p) }
-                n += 1
+            for k in 0..sets[i].len() {
+                let b = sets[i][k]
+                let turn = if i < how.times.len() { k.to_f64() } else { letter_turn[first + k] }
+                enter(mut c, l, t - start - turn * how.gap * 0.5, how.style, (b.x0 + b.x1) * 0.5, w.y) { c => for (g, x, y) in b.glyphs { c.glyph(g, x, y, p) } }
             }
         } else {
-            enter(mut c, l, t - start, how.style, w.x + w.w * 0.5, w.y) { c => let _ = c.text(w.text, w.x, w.y, l.face, p) }
+            enter(mut c, l, t - start, how.style, w.x + w.w * 0.5, w.y) { c => put(mut c, l, w, p) }
         }
         c.restore()
     }
@@ -262,6 +367,8 @@ priv fn enter(mut c: draw.Canvas, l: Lines, t: f64, style: Entrance, cx: f64, y:
             c.zoom(lerp(1.22, 1.0, spring(t, 260.0, weight: .Light, bounce: 0.12)), cx, y - l.face.size * 0.35)
             c.fade(t / 0.05)
         }
+        // Every other style is drawn by `dress`.
+        _ => {}
     }
     draw(mut c)
     c.restore()
@@ -606,6 +713,6 @@ pub fn captions(mut c: draw.Canvas, cue: cues.Cue, at: cues.Time, line: cues.Eve
         let spoken = words[from + i]
         let on = ease((now - spoken.sec + 0.04) / 0.09)
         let said = if how.now.a > 0.0 && now < spoken.end_sec + 0.05 { how.now } else { how.color }
-        let _ = c.text(w.text, w.x, w.y, l.face, ink(how.color.fade(0.5).mix(said, on)))
+        put(mut c, l, w, ink(how.color.fade(0.5).mix(said, on)))
     }
 }

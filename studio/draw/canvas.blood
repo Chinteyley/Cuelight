@@ -78,6 +78,8 @@ pub struct Paint { priv color: Color, priv fill: u32 = 0 }
 
 pub fn ink(c: Color) -> Paint { Paint { color: c } }
 pub fn Paint.fade(p: Paint, by: f64) -> Paint { Paint { color: p.color.fade(by), ..p } }
+/// The plain colour behind [[ink]]; `.None` for a gradient or a picture.
+pub fn Paint.plain(p: Paint) -> Option<Color> { if p.fill == 0 { .Some(p.color) } else { .None } }
 
 @derive(Copy)
 pub struct Stop { pub at: f64, pub color: Color }
@@ -382,16 +384,25 @@ pub fn Canvas.block(mut c: Canvas, b: Block, x: f64, y: f64, p: Paint) {
     for g in b.glyphs { c.glyph(g, x + g.x.to_f64(), y + g.y.to_f64(), p) }
 }
 
-/// Draws one glyph with its baseline point at `x`, `y`: move, scale or fade letters one by one.
-pub fn Canvas.glyph(mut c: Canvas, g: Glyph, x: f64, y: f64, p: Paint) {
+@derive(Copy)
+pub struct Soft {
+    /// Gaussian blur in canvas units. Each letter or path can have its own at almost no cost, where
+    /// a [[Canvas.layer]] blurs a whole picture.
+    pub blur: f64 = 0.0
+}
+
+/// Draws one glyph with its baseline point at `x`, `y`: move, scale, blur or fade letters one by one.
+pub fn Canvas.glyph(mut c: Canvas, g: Glyph, x: f64, y: f64, p: Paint, how: Soft = Soft {}) {
     if g.bw <= 0.0 { return }
     let s = g.size.to_f64()
     if g.texture != 0 {
+        // An emoji is a picture, so its blur does take a layer.
+        if how.blur > 0.0 { return c.layer(blur: how.blur) { mut c => c.glyph(g, x, y, p) } }
         let r = rect(x + g.bx.to_f64() * s, y + g.by.to_f64() * s, g.bw.to_f64() * s, g.bh.to_f64() * s)
         c.rect(r, c.picture(Image { texture: g.texture, w: r.w, h: r.h }, r).fade(p.color.a))
         return
     }
-    c.put(KIND_SHAPE, 0, v4(0.0, 0.0, 0.0, 0.0), v4(x, y, s, 0.0), p, 0.0, 0.0, g.shape)
+    c.put(KIND_SHAPE, 0, v4(0.0, 0.0, 0.0, 0.0), v4(x, y, s, 0.0), p, how.blur, 0.0, g.shape)
 }
 
 /// Lines and curves in canvas units.
@@ -449,9 +460,9 @@ priv fn Canvas.trace(c: Canvas, p: Path, width: f64, cap: u32, join: u32, dash: 
     Stage.outline(Outline { verbs: move verbs, points: move xy, width, cap, join, dash: move gaps, phase, even_odd: p.even_odd, tolerance: 0.1 / zoom })
 }
 
-priv fn Canvas.draw_trace(mut c: Canvas, t: (u32, Rect), paint: Paint) {
+priv fn Canvas.draw_trace(mut c: Canvas, t: (u32, Rect), paint: Paint, blur: f64) {
     if t.1.w <= 0.0 || t.1.h <= 0.0 { return }
-    c.put(KIND_SHAPE, 0, v4(t.1.x, t.1.y, t.1.w, t.1.h), v4(0.0, 0.0, 1.0, 0.0), paint, 0.0, 0.0, t.0)
+    c.put(KIND_SHAPE, 0, v4(t.1.x, t.1.y, t.1.w, t.1.h), v4(0.0, 0.0, 1.0, 0.0), paint, blur, 0.0, t.0)
 }
 
 priv fn push2(mut v: Vec<f32>, x: f64, y: f64) {
@@ -465,7 +476,8 @@ priv fn Canvas.reach(c: Canvas) -> f64 {
     std.f64.max(std.f64.hypot(m.a, m.d), std.f64.hypot(m.b, m.e)) / std.f64.max(std.f64.abs(m.i), 1e-6)
 }
 
-pub fn Canvas.path(mut c: Canvas, p: Path, paint: Paint) needs { Stage } { c.draw_trace(c.trace(p, 0.0, 0, 0, [], 0.0), paint) }
+/// Fills a path: `c.path(p, ink(red))`, or out of focus with `blur: 8.0`.
+pub fn Canvas.path(mut c: Canvas, p: Path, paint: Paint, how: Soft = Soft {}) needs { Stage } { c.draw_trace(c.trace(p, 0.0, 0, 0, [], 0.0), paint, how.blur) }
 
 pub struct Stroke {
     pub cap: Cap = .Round
@@ -474,13 +486,26 @@ pub struct Stroke {
     pub dash: Vec<f64> = []
     /// Move this to run the dashes along the path.
     pub phase: f64 = 0.0
+    /// The part of the path to draw, 0 to 1 along its length, so a pen moves at an even speed
+    /// however the points lie. `to: k` draws a line on, `from: k` takes it away.
+    pub from: f64 = 0.0
+    pub to: f64 = 1.0
+    /// Slides that part along, in lengths of the path. On a closed path it runs round and round.
+    pub shift: f64 = 0.0
+    /// Draw every line of the path at the same time; otherwise one follows the other.
+    pub each: bool = false
 }
 
-/// Strokes a path: `c.stroke(p, 6.0, ink(red), cap: .Butt)`.
+/// Strokes a path: `c.stroke(p, 6.0, ink(red), cap: .Butt)`, or the part a pen has reached:
+/// `c.stroke(p, 6.0, ink(red), to: ease(t / 0.8))`.
 pub fn Canvas.stroke(mut c: Canvas, p: Path, width: f64, paint: Paint, how: Stroke = Stroke {}) needs { Stage } {
     let k: u32 = match how.cap { .Butt => 0, .Round => 1, .Square => 2 }
     let j: u32 = match how.join { .Miter => 0, .Round => 1, .Bevel => 2 }
-    c.draw_trace(c.trace(p, width, k, j, how.dash, how.phase), paint)
+    if how.from > 0.0 || how.to < 1.0 {
+        if how.to <= how.from { return }
+        return c.draw_trace(c.trace(p.route().cut(how.from, how.to, shift: how.shift, each: how.each), width, k, j, how.dash, how.phase), paint, 0.0)
+    }
+    c.draw_trace(c.trace(p, width, k, j, how.dash, how.phase), paint, 0.0)
 }
 
 // --- layers -----------------------------------------------------------------------------------
