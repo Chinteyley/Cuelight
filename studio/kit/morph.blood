@@ -1,0 +1,660 @@
+/// One shape becoming another: an icon into a logo, a letter into a letter, a word into a word.
+/// Corners go to corners, holes open and close, and a shape with more parts splits apart to make them.
+///
+/// ```blood
+/// let play = draw.Path.svg("M8 5 V19 L19 12 Z").fit(box)
+/// let word = draw.text_path("Loaf", 540.0, 760.0, face, .Center)
+/// c.path(morph(play, word).at(leave(t, 400.0)), ink(INK))
+/// ```
+///
+/// At 0 and 1 it is exactly the path it was given, and a `k` a little past 1, from a spring, swings
+/// through. Matching takes a few milliseconds for a word: shapes that never change can be matched
+/// once in the film's setup, where paths from [[draw.Path.svg]] work and set type doesn't.
+namespace kit
+
+/// Two shapes whose points have been paired up. See [[morph]].
+pub struct Morph { from: draw.Path, to: draw.Path, pairs: Vec<Pair> }
+
+/// Two outlines, point for point. `turn` is how far the second is turned from the first about the
+/// middles `a` and `b`, so a part that turns does turn and doesn't shrink on the way. Its shape
+/// changes between `from` and `until`, while its place goes along with the rest.
+priv struct Pair {
+    points: Vec<(f64, f64, f64, f64)>
+    closed: bool
+    turn: f64
+    ax: f64, ay: f64, bx: f64, by: f64
+    from: f64, until: f64
+}
+
+/// One outline as corners, and how much of its length lies before each.
+@derive(Copy)
+priv struct Bead { x: f64, y: f64, s: f64 }
+priv struct Ring { beads: Vec<Bead>, closed: bool, area: f64, box: draw.Rect, length: f64 }
+
+/// A piece of ink: its outline and the holes in it.
+priv struct Blob { ring: Ring, holes: Vec<Ring> }
+
+/// Pairs up two shapes. Both should be about where they will be drawn, and filled shapes whose
+/// parts overlap should be one outline. Lines that don't close morph too: draw those with
+/// [[draw.Canvas.stroke]].
+pub fn morph(from: draw.Path, to: draw.Path) -> Morph {
+    let left = blobs(rings(from), from.even_odd)
+    let right = blobs(rings(to), to.even_odd)
+    let pairs: Vec<Pair> = []
+    for (p, q) in partners(left, right) {
+        let outer = pair_rings(p.ring, q.ring)
+        let frame = (outer.turn, outer.ax, outer.ay, outer.bx, outer.by)
+        pairs.push(move outer)
+        // Holes keep to their own shape: the nearest ones pair up. One left over has closed before
+        // the shape around it has changed much, or opens when it nearly has.
+        let taken = Vec.filled<bool>(q.holes.len(), false)
+        for h in p.holes {
+            let best = nearest(h, p.ring, q, taken)
+            if best < q.holes.len() {
+                taken[best] = true
+                pairs.push(pair_rings(h, q.holes[best]).framed(frame, 0.0, 1.0))
+            } else { pairs.push(pair_rings(h, shrunk(h, inside_of(q, spot_in(h, p.ring, q.ring)))).framed(frame, 0.0, 0.5)) }
+        }
+        for i in 0..q.holes.len() {
+            if taken[i] { continue }
+            let h = q.holes[i]
+            pairs.push(pair_rings(shrunk(h, inside_of(p, spot_in(h, q.ring, p.ring))), h).framed(frame, 0.5, 1.0))
+        }
+    }
+    Morph { from: from.clone(), to: to.clone(), pairs: move pairs }
+}
+
+/// The shape `k` of the way from the first (0) to the second (1).
+pub fn Morph.at(m: Morph, k: f64) -> draw.Path {
+    if k == 0.0 || m.pairs.len() == 0 && k < 0.5 { return m.from.clone() }
+    if k == 1.0 || m.pairs.len() == 0 { return m.to.clone() }
+    let out = draw.Path.new()
+    for p in m.pairs {
+        let (cx, cy) = (lerp(p.ax, p.bx, k), lerp(p.ay, p.by, k))
+        let (co, si) = (std.f64.cos(p.turn), std.f64.sin(p.turn))
+        let (cn, sn) = (std.f64.cos(p.turn * k), std.f64.sin(p.turn * k))
+        let own = if p.from == 0.0 && p.until == 1.0 { k } else { ramp(k, p.from, p.until) }
+        let first = true
+        for (ax, ay, bx, by) in p.points {
+            // The second shape turned back to face the way the first does.
+            let (u, v) = (bx - p.bx, by - p.by)
+            let x = lerp(ax - p.ax, u * co + v * si, own)
+            let y = lerp(ay - p.ay, v * co - u * si, own)
+            let (px, py) = (cx + x * cn - y * sn, cy + x * sn + y * cn)
+            if first { out.jump(px, py) } else { out.to(px, py) }
+            first = false
+        }
+        if p.closed { out.close() }
+    }
+    out
+}
+
+// --- outlines ---------------------------------------------------------------------------------
+
+/// Every outline of a path as corners close enough together to look curved.
+priv fn rings(p: draw.Path) -> Vec<Ring> {
+    let b = p.bounds()
+    let fine = std.f64.max(std.f64.hypot(b.w, b.h) * 0.0003, 1e-6)
+    let out: Vec<Ring> = []
+    for line in p.polylines(fine) {
+        if line.points.len() < 2 { continue }
+        let r = ring_of(line.points, line.closed)
+        if r.length > fine { out.push(move r) }
+    }
+    out
+}
+
+priv fn ring_of(points: [(f64, f64)], closed: bool) -> Ring {
+    let (x0, y0, x1, y1) = (points[0].0, points[0].1, points[0].0, points[0].1)
+    let beads: Vec<Bead> = []
+    let s = 0.0f64
+    let area = 0.0f64
+    for i in 0..points.len() {
+        let (x, y) = points[i]
+        let q = points[if i > 0 { i - 1 } else { points.len() - 1 }]
+        if i > 0 { s += std.f64.hypot(x - q.0, y - q.1) }
+        area += (q.0 * y - x * q.1) * 0.5
+        x0 = std.f64.min(x0, x); y0 = std.f64.min(y0, y); x1 = std.f64.max(x1, x); y1 = std.f64.max(y1, y)
+        beads.push(Bead { x, y, s })
+    }
+    let end = points[points.len() - 1]
+    let length = if closed { s + std.f64.hypot(points[0].0 - end.0, points[0].1 - end.1) } else { s }
+    for q in mut beads { q.s = if length > 0.0 { q.s / length } else { 0.0 } }
+    Ring { beads: move beads, closed, area, box: rect(x0, y0, x1 - x0, y1 - y0), length }
+}
+
+priv fn Ring.reversed(r: Ring) -> Ring {
+    let n = r.beads.len()
+    let points: Vec<(f64, f64)> = [(r.beads[n - 1 - i].x, r.beads[n - 1 - i].y) for i in 0..n]
+    ring_of(points, r.closed)
+}
+
+/// The point a share of the way along; a closed ring goes round.
+priv fn Ring.at(r: Ring, share: f64) -> (f64, f64) {
+    let s = if r.closed { share - std.f64.floor(share) } else { clamp01(share) }
+    let (lo, hi) = (0u64, r.beads.len())
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if r.beads[mid].s <= s { lo = mid } else { hi = mid }
+    }
+    let a = r.beads[lo]
+    if lo + 1 == r.beads.len() && !r.closed { return (a.x, a.y) }
+    let b = r.beads[(lo + 1) % r.beads.len()]
+    let end = if lo + 1 < r.beads.len() { b.s } else { 1.0 }
+    let t = if end > a.s { (s - a.s) / (end - a.s) } else { 0.0 }
+    (lerp(a.x, b.x, t), lerp(a.y, b.y, t))
+}
+
+priv fn Ring.holds(r: Ring, x: f64, y: f64) -> bool {
+    let odd = false
+    for i in 0..r.beads.len() {
+        let (a, b) = (r.beads[i], r.beads[(i + 1) % r.beads.len()])
+        if (a.y <= y) != (b.y <= y) && x < a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x) { odd = !odd }
+    }
+    odd
+}
+
+/// Sorts outlines into pieces and their holes, and runs every piece one way and every hole the
+/// other, which is how a filled path tells them apart.
+priv fn blobs(all: Vec<Ring>, even_odd: bool) -> Vec<Blob> {
+    let none = all.len()
+    let owner: Vec<u64> = []
+    for i in 0..all.len() {
+        // The smallest closed ring around this one, and how many there are.
+        let depth: u64 = 0
+        let best = none
+        let p = all[i].beads[0]
+        for k in 0..all.len() {
+            if k == i || !all[k].closed || !all[i].closed || std.f64.abs(all[k].area) <= std.f64.abs(all[i].area) { continue }
+            if !all[k].holds(p.x, p.y) { continue }
+            depth += 1
+            if best == none || std.f64.abs(all[k].area) < std.f64.abs(all[best].area) { best = k }
+        }
+        let same_way = best != none && (all[best].area > 0.0) == (all[i].area > 0.0)
+        // Drawn the same way round as its parent, it is ink on ink unless the path says otherwise.
+        owner.push(if depth % 2 == 1 && (even_odd || !same_way) { best } else { none })
+    }
+    [Blob {
+        ring: all[i].turned(true)
+        holes: [all[k].turned(false) for k in 0..all.len() if owner[k] == i]
+    } for i in 0..all.len() if owner[i] == none]
+}
+
+/// The ring running the way a piece does, or the way a hole does.
+priv fn Ring.turned(r: Ring, piece: bool) -> Ring { if r.closed && (r.area > 0.0) != piece { r.reversed() } else { r.clone() } }
+
+/// Which piece becomes which. In a word, letters pair up along the line and never cross; other
+/// drawings pair up by nearness and size. Where the numbers differ a piece is cut up to make
+/// several, or several grow together into one.
+priv fn partners(a: [Blob], b: [Blob]) -> Vec<(Blob, Blob)> {
+    let out: Vec<(Blob, Blob)> = []
+    if a.len() == 0 || b.len() == 0 { return out }
+    let left: Vec<u64> = [i for i in 0..a.len()]
+    let right: Vec<u64> = [i for i in 0..b.len()]
+    let (p, q) = (blob_box(a, left), blob_box(b, right))
+    if a.len() > 1 && b.len() > 1 && p.w > p.h * 1.6 && q.w > q.h * 1.6 {
+        let rows = columns(a)
+        let cols = columns(b)
+        let u = [place_in(blob_box(a, r), p) for r in rows]
+        let v = [place_in(blob_box(b, r), q) for r in cols]
+        let links = stars(along_row(u, v), rows.len(), cols.len())
+        let k: u64 = 0
+        while k < links.len() {
+            // One letter with everything it turns into, or everything that turns into one.
+            let (i, j) = links[k]
+            let from = rows[i].clone()
+            let to = cols[j].clone()
+            k += 1
+            while k < links.len() && (links[k].0 == i || links[k].1 == j) {
+                if links[k].0 == i { for x in cols[links[k].1] { to.push(x) } } else { for x in rows[links[k].0] { from.push(x) } }
+                k += 1
+            }
+            couple(a, from, b, to, mut out)
+        }
+    } else { couple(a, left, b, right, mut out) }
+    out
+}
+
+/// The box around some of the pieces.
+priv fn blob_box(all: [Blob], which: [u64]) -> draw.Rect {
+    let (x0, y0, x1, y1) = (std.f64.INFINITY, std.f64.INFINITY, -std.f64.INFINITY, -std.f64.INFINITY)
+    for i in which {
+        let r = all[i].ring.box
+        x0 = std.f64.min(x0, r.x); y0 = std.f64.min(y0, r.y); x1 = std.f64.max(x1, r.right()); y1 = std.f64.max(y1, r.y + r.h)
+    }
+    rect(x0, y0, x1 - x0, y1 - y0)
+}
+
+/// The letters of a word from left to right: pieces that stand over each other, like the dot of
+/// an i, belong to one.
+priv fn columns(all: [Blob]) -> Vec<Vec<u64>> {
+    let order: Vec<u64> = [i for i in 0..all.len()]
+    order.sort_by { (x: u64, y: u64) -> std.Ordering => by_size(all[x].ring.box.x, all[y].ring.box.x, x, y) }
+    let out: Vec<Vec<u64>> = []
+    let right = 0.0f64
+    for i in order {
+        let r = all[i].ring.box
+        if out.len() > 0 && right - r.x > r.w * 0.5 { out[out.len() - 1].push(i); right = std.f64.max(right, r.right()) } else { out.push([i]); right = r.right() }
+    }
+    out
+}
+priv fn by_size(a: f64, b: f64, i: u64, j: u64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { i.cmp(j) } }
+
+/// The cheapest walk through both rows that skips nobody.
+priv fn along_row(p: [(f64, f64, f64)], q: [(f64, f64, f64)]) -> Vec<(u64, u64)> {
+    let (n, m) = (p.len(), q.len())
+    let out: Vec<(u64, u64)> = []
+    let best = Vec.filled<f64>(n * m, 0.0)
+    for i in 0..n { for j in 0..m {
+        let before = if i == 0 && j == 0 { 0.0 } else { std.f64.INFINITY }
+        if i > 0 { before = std.f64.min(before, best[(i - 1) * m + j]) }
+        if j > 0 { before = std.f64.min(before, best[i * m + j - 1]) }
+        if i > 0 && j > 0 { before = std.f64.min(before, best[(i - 1) * m + j - 1]) }
+        best[i * m + j] = before + gap_between(p[i], q[j])
+    } }
+    let (i, j) = (n - 1, m - 1)
+    while true {
+        out.push((i, j))
+        if i == 0 && j == 0 { break }
+        let up = if i > 0 { best[(i - 1) * m + j] } else { std.f64.INFINITY }
+        let back = if j > 0 { best[i * m + j - 1] } else { std.f64.INFINITY }
+        let both = if i > 0 && j > 0 { best[(i - 1) * m + j - 1] } else { std.f64.INFINITY }
+        if both <= up && both <= back { i -= 1; j -= 1 } else if up <= back { i -= 1 } else { j -= 1 }
+    }
+    out.reverse()
+    out
+}
+
+/// Keeps only links that leave one end of every link with a single partner.
+priv fn stars(links: Vec<(u64, u64)>, n: u64, m: u64) -> Vec<(u64, u64)> {
+    let (a, b) = (Vec.filled<u64>(n, 0), Vec.filled<u64>(m, 0))
+    for (i, j) in links { a[i] += 1; b[j] += 1 }
+    let out: Vec<(u64, u64)> = []
+    for (i, j) in links {
+        if a[i] > 1 && b[j] > 1 { a[i] -= 1; b[j] -= 1 } else { out.push((i, j)) }
+    }
+    out
+}
+
+/// Pairs up pieces by nearness and size, then cuts up those with several partners.
+priv fn couple(a: [Blob], left: [u64], b: [Blob], right: [u64], mut out: Vec<(Blob, Blob)>) {
+    let (n, m) = (left.len(), right.len())
+    let (box_a, box_b) = (blob_box(a, left), blob_box(b, right))
+    let p = [place_in(a[i].ring.box, box_a) for i in left]
+    let q = [place_in(b[i].ring.box, box_b) for i in right]
+    let from_a = Vec.filled<Vec<u64>>(n, [])
+    let from_b = Vec.filled<Vec<u64>>(m, [])
+    for round in 0..std.num.max(n, m) {
+        let (x, y, least) = (n, m, std.f64.INFINITY)
+        let spare = round >= std.num.min(n, m)
+        for i in 0..n { for j in 0..m {
+            if (from_a[i].len() > 0 && (!spare || n >= m)) || (from_b[j].len() > 0 && (!spare || m >= n)) { continue }
+            let d = gap_between(p[i], q[j])
+            if d < least { x = i; y = j; least = d }
+        } }
+        if x == n { break }
+        from_a[x].push(right[y])
+        from_b[y].push(left[x])
+    }
+    for i in 0..n {
+        let to = from_a[i]
+        if to.len() > 1 { for (part, j) in shared(a[left[i]], b, to) { out.push((part.clone(), b[j].clone())) } }
+        else if to.len() == 1 {
+            let j = to[0]
+            // Several into one are cut up on the other side, below.
+            let k: u64 = 0
+            while right[k] != j { k += 1 }
+            if from_b[k].len() == 1 { out.push((a[left[i]].clone(), b[j].clone())) }
+        }
+    }
+    for k in 0..m { if from_b[k].len() > 1 { for (part, i) in shared(b[right[k]], a, from_b[k]) { out.push((a[i].clone(), part.clone())) } } }
+}
+
+/// A piece cut into one part for each of `targets`, lying the way they do.
+priv fn shared(whole: Blob, all: [Blob], targets: [u64]) -> Vec<(Blob, u64)> {
+    let out: Vec<(Blob, u64)> = []
+    if targets.len() == 1 { out.push((whole.clone(), targets[0])); return out }
+    let box = blob_box(all, targets)
+    let (x0, y0, x1, y1) = (std.f64.INFINITY, std.f64.INFINITY, -std.f64.INFINITY, -std.f64.INFINITY)
+    for i in targets {
+        let r = all[i].ring.box
+        x0 = std.f64.min(x0, r.cx()); y0 = std.f64.min(y0, r.cy()); x1 = std.f64.max(x1, r.cx()); y1 = std.f64.max(y1, r.cy())
+    }
+    let across = x1 - x0 >= y1 - y0
+    let order: Vec<u64> = [i for i in targets]
+    order.sort_by { (x: u64, y: u64) -> std.Ordering => if across { by_size(all[x].ring.box.cx(), all[y].ring.box.cx(), x, y) } else { by_size(all[x].ring.box.cy(), all[y].ring.box.cy(), x, y) } }
+    // Through the widest gap.
+    let (at, place, widest) = (1u64, 0.5f64, -std.f64.INFINITY)
+    for k in 1..order.len() {
+        let (r, q) = (all[order[k - 1]].ring.box, all[order[k]].ring.box)
+        let (end, start) = if across { (r.right() - box.x, q.x - box.x) } else { (r.y + r.h - box.y, q.y - box.y) }
+        if start - end > widest + 1e-9 { widest = start - end; at = k; place = (start + end) * 0.5 / std.f64.max(if across { box.w } else { box.h }, 1e-9) }
+    }
+    let r = whole.ring.box
+    let line = if across { r.x + r.w * place } else { r.y + r.h * place }
+    let (one, two) = (whole.half(across, line, true), whole.half(across, line, false))
+    let ok = whole.ring.closed && std.f64.min(one.ring.area, two.ring.area) > whole.ring.area * 0.01
+    for x in shared(if ok { one } else { whole }, all, order[0..at]) { out.push((x.0.clone(), x.1)) }
+    for x in shared(if ok { two } else { whole }, all, order[at..order.len()]) { out.push((x.0.clone(), x.1)) }
+    out
+}
+
+/// What lies on one side of a line straight up or straight across.
+priv fn Blob.half(b: Blob, across: bool, line: f64, before: bool) -> Blob {
+    let holes: Vec<Ring> = []
+    for h in b.holes {
+        let part = h.half(across, line, before)
+        if std.f64.abs(part.area) > std.f64.abs(h.area) * 0.001 { holes.push(move part) }
+    }
+    Blob { ring: b.ring.half(across, line, before), holes: move holes }
+}
+priv fn Ring.half(r: Ring, across: bool, line: f64, before: bool) -> Ring {
+    let points: Vec<(f64, f64)> = []
+    let way = if before { 1.0 } else { -1.0 }
+    for i in 0..r.beads.len() {
+        let (a, b) = (r.beads[i], r.beads[(i + 1) % r.beads.len()])
+        let (u, v) = (way * (line - (if across { a.x } else { a.y })), way * (line - (if across { b.x } else { b.y })))
+        if u >= 0.0 { points.push((a.x, a.y)) }
+        if u * v < 0.0 { let t = u / (u - v); points.push((lerp(a.x, b.x, t), lerp(a.y, b.y, t))) }
+    }
+    if points.len() < 3 { return Ring { beads: [], area: 0.0, ..r.clone() } }
+    ring_of(points, true)
+}
+
+/// Where a ring lies in its drawing, 0 to 1 each way, and its share of it.
+priv fn place_in(r: draw.Rect, box: draw.Rect) -> (f64, f64, f64) {
+    let (w, h) = (std.f64.max(box.w, 1e-9), std.f64.max(box.h, 1e-9))
+    ((r.cx() - box.x) / w, (r.cy() - box.y) / h, std.f64.sqrt(r.w * r.h / (w * h)))
+}
+priv fn gap_between(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 {
+    let (x, y, s) = (a.0 - b.0, a.1 - b.1, a.2 - b.2)
+    x * x + y * y + 0.3 * s * s
+}
+
+// --- holes ------------------------------------------------------------------------------------
+
+/// The same place in `to` as the middle of `hole` has in `from`.
+priv fn spot_in(hole: Ring, from: Ring, to: Ring) -> (f64, f64) {
+    let s = place_in(hole.box, from.box)
+    (to.box.x + to.box.w * s.0, to.box.y + to.box.h * s.1)
+}
+priv fn nearest(hole: Ring, around: Ring, other: Blob, taken: [bool]) -> u64 {
+    let (best, least) = (other.holes.len(), std.f64.INFINITY)
+    for k in 0..other.holes.len() {
+        let d = gap_between(place_in(hole.box, around.box), place_in(other.holes[k].box, other.ring.box))
+        if !taken[k] && d < least { best = k; least = d }
+    }
+    best
+}
+/// A ring shrunk to nothing.
+priv fn shrunk(like: Ring, at: (f64, f64)) -> Ring {
+    let beads = like.beads.map { b => Bead { x: at.0, y: at.1, s: b.s } }
+    Ring { beads: move beads, closed: like.closed, area: 0.0, box: rect(at.0, at.1, 0.0, 0.0), length: 0.0 }
+}
+/// A place in a shape's ink, well away from its edges and near `at`: where a hole opens or closes.
+priv fn inside_of(b: Blob, at: (f64, f64)) -> (f64, f64) {
+    let r = b.ring
+    let (best, most) = (at, -std.f64.INFINITY)
+    for i in 0..15 { for j in 0..15 {
+        let (x, y) = (r.box.x + r.box.w * (i.to_f64() + 0.5) / 15.0, r.box.y + r.box.h * (j.to_f64() + 0.5) / 15.0)
+        if !r.holds(x, y) { continue }
+        let room = std.f64.INFINITY
+        for q in r.beads { room = std.f64.min(room, std.f64.hypot(q.x - x, q.y - y)) }
+        let out = false
+        for h in b.holes {
+            if h.holds(x, y) { out = true }
+            for q in h.beads { room = std.f64.min(room, std.f64.hypot(q.x - x, q.y - y)) }
+        }
+        let score = room - 0.35 * std.f64.hypot(x - at.0, y - at.1)
+        if !out && score > most { best = (x, y); most = score }
+    } }
+    best
+}
+
+// --- points -----------------------------------------------------------------------------------
+
+/// Marks along a ring to match by, where it turns and how sharply.
+priv const MARKS: u64 = 96
+@derive(Copy)
+priv struct Mark { s: f64, x: f64, y: f64, dx: f64, dy: f64, bend: f64 }
+
+/// Even marks, each moved onto the corner next to it if there is one. Places are measured from the
+/// middle of the ring in its own size.
+priv fn marks_on(r: Ring) -> Vec<Mark> {
+    let n = MARKS.to_f64()
+    let at: Vec<f64> = [i.to_f64() / (if r.closed { n } else { n - 1.0 }) for i in 0..MARKS]
+    let sharp = Vec.filled<f64>(MARKS, 0.0)
+    for i in 0..r.beads.len() {
+        if !r.closed && (i == 0 || i + 1 == r.beads.len()) { continue }
+        let (p, b, q) = (r.beads[(i + r.beads.len() - 1) % r.beads.len()], r.beads[i], r.beads[(i + 1) % r.beads.len()])
+        let (ux, uy, vx, vy) = (b.x - p.x, b.y - p.y, q.x - b.x, q.y - b.y)
+        let bend = std.f64.atan2(ux * vy - uy * vx, ux * vx + uy * vy)
+        if std.f64.abs(bend) < 0.35 { continue }
+        let k = std.f64.round(b.s * (if r.closed { n } else { n - 1.0 })).to_u64() % MARKS
+        if std.f64.abs(bend) > std.f64.abs(sharp[k]) { sharp[k] = bend; at[k] = if k == 0 && b.s > 0.5 { b.s - 1.0 } else { b.s } }
+    }
+    let size = std.f64.max(std.f64.hypot(r.box.w, r.box.h), 1e-9)
+    [{
+        let p = r.at(at[i])
+        let step = 0.4 / n
+        let (u, v) = (r.at(at[i] - step), r.at(at[i] + step))
+        let long = std.f64.max(std.f64.hypot(v.0 - u.0, v.1 - u.1), 1e-12)
+        Mark { s: at[i], x: (p.0 - r.box.cx()) / size, y: (p.1 - r.box.cy()) / size, dx: (v.0 - u.0) / long, dy: (v.1 - u.1) / long, bend: sharp[i] }
+    } for i in 0..MARKS]
+}
+
+/// How badly two marks go together: apart, facing different ways, a corner against a curve.
+priv fn unlike(a: Mark, b: Mark) -> f64 {
+    let (x, y, c) = (a.x - b.x, a.y - b.y, a.bend - b.bend)
+    x * x + y * y + 0.06 * (1.0 - a.dx * b.dx - a.dy * b.dy) + 0.02 * c * c
+}
+
+/// Pairs the points of two outlines: tries the most promising places to start, matches corners to
+/// corners from each, and keeps the pairing whose halfway shape looks best.
+priv fn pair_rings(a: Ring, b: Ring) -> Pair {
+    let closed = a.closed && b.closed
+    let p = marks_on(a)
+    let flipped = b.reversed()
+    let best = Pair { points: [], closed, turn: 0.0, ax: 0.0, ay: 0.0, bx: 0.0, by: 0.0, from: 0.0, until: 1.0 }
+    let least = std.f64.INFINITY
+    // Closed rings all run the same way; a line without ends to go by may be walked from either.
+    // A quarter turn is worth a look when the shapes don't go together as they stand.
+    for go in 0..(if closed { 3u64 } else { 2u64 }) {
+        if closed && go > 0 && least < 0.03 { break }
+        let to = if go == 1 && !closed { flipped } else { b }
+        let q = marks_on(to)
+        if closed && go > 0 {
+            let way = if go == 1 { 1.0 } else { -1.0 }
+            for m in mut q { let (x, y, dx, dy) = (m.x, m.y, m.dx, m.dy); m.x = -way * y; m.y = way * x; m.dx = -way * dy; m.dy = way * dx }
+        }
+        // An open line against a closed one: the closed one is cut where it fits.
+        let free = a.closed || b.closed
+        let costs: Vec<f64> = [{
+            let sum = 0.0f64
+            for i in 0..MARKS { sum += if a.closed && !b.closed { unlike(p[(i + s) % MARKS], q[i]) } else { unlike(p[i], q[(i + s) % MARKS]) } }
+            sum
+        } for s in 0..(if free { MARKS } else { 1 })]
+        let tries: Vec<u64> = [s for s in 0..costs.len() if costs.len() == 1 || costs[s] <= costs[(s + 1) % costs.len()] && costs[s] < costs[(s + costs.len() - 1) % costs.len()]]
+        if tries.len() == 0 { tries.push(0) }
+        tries.sort_by { (x: u64, y: u64) -> std.Ordering => by_size(costs[x], costs[y], x, y) }
+        for k in 0..std.num.min(tries.len(), 7) {
+            if k > 2 && least < 0.05 { break }
+            let (sa, sb) = if a.closed && !b.closed { (tries[k], 0u64) } else { (0u64, tries[k]) }
+            let ties = anchors(p, q, sa, sb, walk(p, q, sa, sb), closed)
+            // As matched, then without the worst match while that makes it better, then with none.
+            while true {
+                let made = joined(a, to, p, q, sa, sb, ties, closed)
+                let score = made.ugly(a, to)
+                let better = score < least
+                if better { least = score; best = move made }
+                if ties.len() <= 2 || score < 0.02 { break }
+                let _ = drop_worst(mut ties, p, q, sa, sb)
+            }
+        }
+    }
+    best
+}
+
+/// Lets go of the match that lies farthest from where its neighbours say it should.
+priv fn drop_worst(mut ties: Vec<(u64, u64)>, p: [Mark], q: [Mark], sa: u64, sb: u64) {
+    let (worst, most) = (1u64, -1.0f64)
+    for k in 1..ties.len() - 1 {
+        let (u, v) = (p[(ties[k].0 + sa) % MARKS], q[(ties[k].1 + sb) % MARKS])
+        let d = unlike(u, v)
+        if d > most { most = d; worst = k }
+    }
+    let _ = ties.remove(worst) catch { _ => (0u64, 0u64) }
+}
+
+/// How bad the way between two outlines looks: how far points travel, ink that shrinks away or
+/// swells halfway, edges that cross.
+priv fn Pair.ugly(p: Pair, a: Ring, b: Ring) -> f64 {
+    let size = std.f64.max(std.f64.max(std.f64.hypot(a.box.w, a.box.h), std.f64.hypot(b.box.w, b.box.h)), 1e-9)
+    let (co, si) = (std.f64.cos(p.turn), std.f64.sin(p.turn))
+    let far = 0.0f64
+    let long = 0.0f64
+    let area = 0.0f64
+    let n = p.points.len()
+    let half: Vec<(f64, f64)> = [{ let (u, v) = (q.2 - p.bx, q.3 - p.by); ((q.0 - p.ax + u * co + v * si) * 0.5, (q.1 - p.ay + v * co - u * si) * 0.5) } for q in p.points]
+    for i in 0..n {
+        let k = (i + 1) % n
+        if k == 0 && !p.closed { break }
+        let (u, v, h, g) = (p.points[i], p.points[k], half[i], half[k])
+        let w = std.f64.hypot(v.0 - u.0, v.1 - u.1) + std.f64.hypot(v.2 - u.2, v.3 - u.3)
+        let (dx, dy) = (2.0 * (u.0 - p.ax - h.0), 2.0 * (u.1 - p.ay - h.1))
+        far += w * (dx * dx + dy * dy)
+        long += w
+        area += (h.0 * g.1 - g.0 * h.1) * 0.5
+    }
+    let ink = std.f64.max((std.f64.abs(a.area) + std.f64.abs(b.area)) * 0.5, size * size * 0.02)
+    let off = if p.closed { std.f64.abs(std.f64.abs(area) - (std.f64.abs(a.area) + std.f64.abs(b.area)) * 0.5) / ink } else { 0.0 }
+    far / std.f64.max(long, 1e-9) / (size * size) + 0.06 * off + 0.012 * p.turn * p.turn + 0.05 * std.f64.min(crossings(half, p.closed).to_f64(), 6.0)
+}
+
+/// The cheapest way to go along both rings together, from mark to mark, never back and never
+/// more than three times as fast on one as on the other.
+priv fn walk(p: [Mark], q: [Mark], sa: u64, sb: u64) -> Vec<(u64, u64)> {
+    let n = MARKS + 1
+    let best = Vec.filled<f64>(n * n, std.f64.INFINITY)
+    let from = Vec.filled<u8>(n * n, 0)
+    best[0] = 0.0
+    for i in 1..n {
+        // Off by a quarter of the ring at the most.
+        let lo = std.num.max(1, if i > MARKS / 4 { i - MARKS / 4 } else { 1 })
+        for j in lo..std.num.min(n, i + MARKS / 4 + 1) {
+            let here = unlike(p[(i + sa) % MARKS], q[(j + sb) % MARKS])
+            let (least, way) = (best[(i - 1) * n + j - 1] + here, 1u8)
+            // Going on while the other waits costs a little, so matches stay even where nothing calls for more.
+            if i > 1 && best[(i - 2) * n + j - 1] + 1.5 * here + 0.004 < least { least = best[(i - 2) * n + j - 1] + 1.5 * here + 0.004; way = 2 }
+            if j > 1 && best[(i - 1) * n + j - 2] + 1.5 * here + 0.004 < least { least = best[(i - 1) * n + j - 2] + 1.5 * here + 0.004; way = 3 }
+            if i > 2 && best[(i - 3) * n + j - 1] + 2.0 * here + 0.008 < least { least = best[(i - 3) * n + j - 1] + 2.0 * here + 0.008; way = 4 }
+            if j > 2 && best[(i - 1) * n + j - 3] + 2.0 * here + 0.008 < least { least = best[(i - 1) * n + j - 3] + 2.0 * here + 0.008; way = 5 }
+            best[i * n + j] = least
+            from[i * n + j] = way
+        }
+    }
+    let steps: Vec<(u64, u64)> = []
+    let (i, j) = (MARKS, MARKS)
+    while i > 0 && j > 0 {
+        steps.push((i, j))
+        let (di, dj) = match from[i * n + j] { 2 => (2u64, 1u64), 3 => (1u64, 2u64), 4 => (3u64, 1u64), 5 => (1u64, 3u64), _ => (1u64, 1u64) }
+        i -= std.num.min(i, di)
+        j -= std.num.min(j, dj)
+    }
+    steps.push((0, 0))
+    steps.reverse()
+    steps
+}
+
+/// The steps where a corner meets a corner that bends the same way, once round. What lies between
+/// two of them goes evenly along both rings, so a smooth side stays smooth all the way.
+priv fn anchors(p: [Mark], q: [Mark], sa: u64, sb: u64, steps: [(u64, u64)], closed: bool) -> Vec<(u64, u64)> {
+    let met: Vec<(u64, u64)> = [(i, j) for (i, j) in steps if i < MARKS && j < MARKS && p[(i + sa) % MARKS].bend * q[(j + sb) % MARKS].bend > 0.0]
+    if closed && met.len() > 0 {
+        let first = met[0]
+        met.push((first.0 + MARKS, first.1 + MARKS))
+        return met
+    }
+    let out: Vec<(u64, u64)> = [(0u64, 0u64)]
+    for m in met { if m.0 > 0 && m.1 > 0 { out.push(m) } }
+    out.push((MARKS, MARKS))
+    out
+}
+
+/// Every corner of both rings with its partner on the other, in order.
+priv fn joined(a: Ring, b: Ring, p: [Mark], q: [Mark], sa: u64, sb: u64, steps: [(u64, u64)], closed: bool) -> Pair {
+    let open = !a.closed && !b.closed
+    // Each step as a stretch of both rings; past the seam the shares go on beyond 1.
+    let knots: Vec<(f64, f64)> = [(share_of(p, i, sa, open), share_of(q, j, sb, open)) for (i, j) in steps]
+    let on: Vec<(f64, f64)> = []
+    let ia = corners(a, knots[0].0)
+    let ib = corners(b, knots[0].1)
+    let (x, y) = (0u64, 0u64)
+    for k in 1..knots.len() {
+        let (u, v) = (knots[k - 1], knots[k])
+        on.push(u)
+        // Corners inside this stretch, from both sides, in the order they come.
+        while true {
+            let ta = if x < ia.len() && ia[x] < v.0 && v.0 > u.0 { (ia[x] - u.0) / (v.0 - u.0) } else { 2.0 }
+            let tb = if y < ib.len() && ib[y] < v.1 && v.1 > u.1 { (ib[y] - u.1) / (v.1 - u.1) } else { 2.0 }
+            if ta > 1.0 && tb > 1.0 { break }
+            let t = std.f64.min(ta, tb)
+            if ta <= tb { x += 1 }
+            if tb <= ta { y += 1 }
+            if t > 1e-9 { on.push((lerp(u.0, v.0, t), lerp(u.1, v.1, t))) }
+        }
+    }
+    if !closed { on.push(knots[knots.len() - 1]) }
+    let points: Vec<(f64, f64, f64, f64)> = [{ let (s, t) = (a.at(u), b.at(v)); (s.0, s.1, t.0, t.1) } for (u, v) in on]
+    // The turn that brings the second closest to the first.
+    let (ax, ay, bx, by, n) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, std.f64.max(points.len().to_f64(), 1.0))
+    for (px, py, qx, qy) in points { ax += px / n; ay += py / n; bx += qx / n; by += qy / n }
+    let (dot, cross) = (0.0f64, 0.0f64)
+    for (px, py, qx, qy) in points {
+        dot += (px - ax) * (qx - bx) + (py - ay) * (qy - by)
+        cross += (px - ax) * (qy - by) - (py - ay) * (qx - bx)
+    }
+    let turn = if std.f64.hypot(dot, cross) > 1e-12 { std.f64.atan2(cross, dot) } else { 0.0 }
+    Pair { points: move points, closed, turn: if std.f64.abs(turn) < 1.9 { turn } else { 0.0 }, ax, ay, bx, by, from: 0.0, until: 1.0 }
+}
+
+priv fn share_of(m: [Mark], i: u64, from: u64, open: bool) -> f64 {
+    // An open line ends on its last mark; a ring comes back to its first.
+    if open { return m[std.num.min(i, MARKS - 1)].s }
+    m[(i + from) % MARKS].s + ((i + from) / MARKS).to_f64()
+}
+
+/// The shares of a ring's corners from `start` on, once round.
+priv fn corners(r: Ring, start: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let n = r.beads.len()
+    if !r.closed { for b in r.beads { if b.s > start { out.push(b.s) } }; return out }
+    let turn = std.f64.floor(start)
+    for lap in 0..2 { for b in r.beads {
+        let s = b.s + turn + lap.to_f64()
+        if s > start + 1e-12 && out.len() < n { out.push(s) }
+    } }
+    out
+}
+
+/// How often a line crosses itself, on a coarse copy.
+priv fn crossings(all: [(f64, f64)], closed: bool) -> u64 {
+    let count: u64 = 0
+    let step = std.num.max(1, (all.len() + 119) / 120)
+    let q: Vec<(f64, f64)> = [all[i] for i in 0..all.len() if i % step == 0]
+    let n = q.len()
+    for i in 0..n {
+        if i + 1 == n && !closed { break }
+        let (a, b) = (q[i], q[(i + 1) % n])
+        for k in i + 2..n {
+            if (k + 1 == n && !closed) || (k + 1) % n == i { continue }
+            let (c, d) = (q[k], q[(k + 1) % n])
+            if turn_of(a, b, c) * turn_of(a, b, d) < 0.0 && turn_of(c, d, a) * turn_of(c, d, b) < 0.0 { count += 1 }
+        }
+    }
+    count
+}
+priv fn turn_of(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 { (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) }
+
+/// A hole goes along with the shape it is in: the same turn about the same middle.
+priv fn Pair.framed(move p: Pair, f: (f64, f64, f64, f64, f64), from: f64, until: f64) -> Pair { Pair { turn: f.0, ax: f.1, ay: f.2, bx: f.3, by: f.4, from, until, ..p } }

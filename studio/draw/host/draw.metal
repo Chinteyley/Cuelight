@@ -39,7 +39,7 @@ vertex VOut draw_vs(uint vid [[vertex_id]], uint iid [[instance_id]], constant I
     float2 q = o.xy / o.z;
     float sx = length(dx.xy / dx.z - q), sy = length(dy.xy / dy.z - q);
     float grow = 1.5 / max(min(sx, sy), 1e-4);
-    grow = min(grow, max(r.z, r.w) + 1e4) + (kind == KIND_SHADOW ? i.m1.w * 3 : 0);
+    grow = min(grow, max(r.z, r.w) + 1e4) + (kind == KIND_SHADOW || kind == KIND_SHAPE ? i.m1.w * 3 : 0);
     float2 uv = float2(vid & 1, vid >> 1);
     float2 p = r.xy - grow + uv * (r.zw + 2 * grow);
     float3 h = project(i, p);
@@ -128,6 +128,36 @@ static float2 erf2(float2 x) {
     x = 1 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
     x *= x;
     return s - s / (x * x);
+}
+
+// Gaussian blur of an outline: every edge adds the blurred area to its right, exact for upright
+// edges; a leaning one is taken in pieces shorter than the blur.
+static float soft_outline(const device Shape &s, const device uint2 *bands, const device Seg *segs, float2 p, float2 sigma) {
+    if (any(p + 3 * sigma <= s.bounds.xy) || any(p - 3 * sigma >= s.bounds.zw)) return 0;
+    int n = int(s.meta.y);
+    float bh = (s.bounds.w - s.bounds.y) / float(n);
+    int b0 = clamp(int(floor((p.y - 3 * sigma.y - s.bounds.y) / bh)), 0, n - 1), b1 = clamp(int(floor((p.y + 3 * sigma.y - s.bounds.y) / bh)), 0, n - 1);
+    float2 k = 0.70710678 / sigma;
+    float area = 0;
+    for (int b = b0; b <= b1; b++) {
+        float lo = b == 0 ? -INFINITY : s.bounds.y + float(b) * bh, hi = b == n - 1 ? INFINITY : s.bounds.y + float(b + 1) * bh;
+        uint2 run = bands[s.meta.x + uint(b)];
+        for (uint j = run.x; j < run.x + run.y; j++) {
+            Seg e = segs[j];
+            float ya = clamp(e.a.y, lo, hi), yb = clamp(e.b.y, lo, hi);
+            if (ya == yb) continue;
+            float slope = (e.b.x - e.a.x) / (e.b.y - e.a.y);
+            int cuts = clamp(int(ceil(2 * min(abs(yb - ya) / sigma.y, abs((yb - ya) * slope) / sigma.x))), 1, 16);
+            float step = (yb - ya) / float(cuts);
+            for (int c = 0; c < cuts; c++) {
+                float y0 = ya + step * float(c), y1 = y0 + step;
+                float x = e.a.x + ((y0 + y1) * 0.5 - e.a.y) * slope;
+                float2 w = erf2((float2(y0, y1) - p.y) * k.y);
+                area += (w.y - w.x) * (1 + erf2(float2(p.x - x) * k.x).x);
+            }
+        }
+    }
+    return min(abs(area) * 0.25, 1.0);
 }
 
 // Gaussian blur of a rounded rectangle: exact across x, integrated down y.
@@ -252,7 +282,8 @@ static Coverage cover(VOut v, constant Inst &i, const device Shape *shapes, cons
     float2 foot = footprint(v.p);
     if (kind == KIND_SHAPE) {
         float s = i.radii.z;
-        c.cov = outline(shapes[i.refs.z], bands, segs, (v.p - i.radii.xy) / s, foot / abs(s));
+        c.cov = i.m1.w > 0 ? soft_outline(shapes[i.refs.z], bands, segs, (v.p - i.radii.xy) / s, max(i.m1.w, foot * 0.29) / abs(s))
+                           : outline(shapes[i.refs.z], bands, segs, (v.p - i.radii.xy) / s, foot / abs(s));
     } else if (kind == KIND_SHADOW) {
         float sigma = max(i.m1.w, max(foot.x, foot.y) * 0.4);
         c.cov = blurred(v.p, i.rect, i.radii, sigma);

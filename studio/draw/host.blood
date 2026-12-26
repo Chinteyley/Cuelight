@@ -12,6 +12,8 @@ extern service Host {
     fn font_file(path: [u8]) -> u32 = "studio_font_file"
     fn font(spec: [u8]) -> u32 = "studio_font"
     fn layout(font: u32, size: f32, tracking: f32, leading: f32, width: f32, side: u32, text: [u8], mut out: [Glyph], mut m: Metrics) -> u32 = "studio_layout"
+    fn glyph(font: u32, glyph: u32, axes: [u8], mut out: Glyph) = "studio_glyph"
+    fn glyph_path(font: u32, glyph: u32, mut verbs: [u8], mut points: [f32], mut numbers: u32) -> u32 = "studio_glyph_path"
     fn path(verbs: [u8], points: [f32], width: f32, cap: u32, join: u32, dash: [f32], phase: f32, tolerance: f32, even_odd: u32, mut bounds: [f32]) -> u32 = "studio_path"
     fn image(path: [u8], mut w: u32, mut h: u32) -> u32 = "studio_image"
     fn footage(path: [u8], seconds: f64, mut w: u32, mut h: u32, mut stamp: u32) -> u32 = "studio_footage"

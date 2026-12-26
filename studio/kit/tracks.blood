@@ -1,0 +1,151 @@
+/// Keyframes: a list of values with the time each is reached and how it gets there. Works for
+/// numbers, points, colours, rectangles and camera views.
+///
+/// ```blood
+/// let open = cue.t(s.open)                                    // keys count from the start of the film
+/// let box = play(at.sec(cue.fps), [
+///     key(open, small)
+///     key(open + 0.6, wide, .Spring { bounce: 0.1 })          // there at open + 0.6
+///     key(open + 2.0, wide, .Hold)                            // stays until open + 2.0
+///     key(open + 2.7, corner, .Curve { x1: 0.7, y1: 0.0, x2: 0.2, y2: 1.0 })
+/// ])
+/// // One sweep through all three
+/// let (x, y) = play(t, [key(0.0, point(90.0, 400.0)), key(0.8, point(500.0, 200.0), .Flow), key(1.5, point(900.0, 700.0), .Flow)])
+/// // The numbers a click takes over from, at the speed they have
+/// let y = chase_from(t, [goal(2.1, 400.0)]) { t => play(t, keys) }
+/// ```
+///
+/// For a single move on a cue `leave` and `land` are shorter, and they work out the time.
+namespace kit
+
+/// How a value gets to a key from the one before.
+@derive(Copy, Eq)
+pub enum Way {
+    /// Rest to rest, with no jerk at either end.
+    Smooth,
+    Linear,
+    /// Stays on the key before, then jumps.
+    Hold,
+    /// Passes through its keys without stopping, and never swings past one that turns it around.
+    /// It starts at the speed the value has.
+    Flow,
+    /// A spring that sets off at the key before, at the speed the value has, and is there by its own
+    /// key. With bounce it is still settling then. 0 to 0.15 for interface, 0.35 for one accent.
+    Spring { bounce: f64 },
+    /// CSS `cubic-bezier(x1, y1, x2, y2)`.
+    Curve { x1: f64, y1: f64, x2: f64, y2: f64 },
+}
+
+@derive(Copy)
+pub struct Key<T> { pub at: f64, pub to: T, pub by: Way }
+
+/// `to` is reached at `at` seconds; the first key is where the value starts.
+pub fn key<T>(at: f64, move to: T, by: Way = .Smooth) -> Key<T> { Key { at, to, by } }
+
+/// A point to key.
+pub fn point(x: f64, y: f64) -> (f64, f64) { (x, y) }
+
+/// What can be keyed: anything that is up to four numbers.
+pub trait Keyed {
+    fn numbers(v: Self) -> [f64; 4]
+    fn of(n: [f64; 4]) -> Self
+}
+impl Keyed for f64 {
+    fn numbers(v: Self) -> [f64; 4] { [v, 0.0, 0.0, 0.0] }
+    fn of(n: [f64; 4]) -> Self { n[0] }
+}
+impl Keyed for (f64, f64) {
+    fn numbers(v: Self) -> [f64; 4] { [v.0, v.1, 0.0, 0.0] }
+    fn of(n: [f64; 4]) -> Self { (n[0], n[1]) }
+}
+impl Keyed for draw.Rect {
+    fn numbers(v: Self) -> [f64; 4] { [v.x, v.y, v.w, v.h] }
+    fn of(n: [f64; 4]) -> Self { rect(n[0], n[1], n[2], n[3]) }
+}
+/// Blends as [[draw.Color.mix]] does, so blue to yellow doesn't pass through mud.
+impl Keyed for draw.Color {
+    fn numbers(v: Self) -> [f64; 4] { let c = draw.oklab(v); [c.0, c.1, c.2, v.a] }
+    fn of(n: [f64; 4]) -> Self { draw.from_oklab(n[0], n[1], n[2], clamp01(n[3])) }
+}
+/// Zooms by equal ratios, so it feels even. Hand it to [[look]] like the answer of [[camera]].
+impl Keyed for View {
+    fn numbers(v: Self) -> [f64; 4] { [v.x, v.y, std.f64.ln(v.zoom), 0.0] }
+    fn of(n: [f64; 4]) -> Self { View { x: n[0], y: n[1], zoom: std.f64.exp(n[2]) } }
+}
+
+/// The value at `t` seconds: the first key's before it, the last key's after it. Keys are in time order.
+pub fn play<T: Keyed>(t: f64, keys: [Key<T>]) -> T {
+    let x = T.numbers(keys[0].to)
+    let v: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 1..keys.len() {
+        let from = keys[i - 1].at
+        let k = keys[i]
+        if t <= from { break }
+        let to = T.numbers(k.to)
+        let time = k.at - from
+        let last = i + 1 == keys.len()
+        // A spring goes on settling through a hold.
+        let until = if last { t } else if keys[i + 1].by == .Hold { keys[i + 1].at } else { k.at }
+        if time <= 0.0 { x = to; v = [0.0, 0.0, 0.0, 0.0]; continue }
+        for n in 0..4 {
+            let next = if last { Coming.Rest } else { coming(keys[i + 1].by, k.at, to[n], keys[i + 1].at, T.numbers(keys[i + 1].to)[n]) }
+            let p = lane(x[n], v[n], to[n], std.f64.min(t, until) - from, time, k.by, next)
+            x[n] = p.0
+            v[n] = p.1
+        }
+    }
+    T.of(x)
+}
+
+/// What the next key wants of the speed at this one.
+@derive(Copy)
+priv enum Coming { Rest, Slope { slope: f64, time: f64 }, Exactly { slope: f64 } }
+
+priv fn coming(by: Way, at: f64, x: f64, next_at: f64, next: f64) -> Coming {
+    let time = next_at - at
+    if time <= 0.0 { return .Rest }
+    let slope = (next - x) / time
+    match by { .Flow | .Spring { .. } => .Slope { slope, time }, .Linear => .Exactly { slope }, _ => .Rest }
+}
+
+/// One number on its way: where it is `t` seconds after it left `x` at speed `v`, and how fast.
+priv fn lane(x: f64, v: f64, to: f64, t: f64, time: f64, by: Way, next: Coming) -> (f64, f64) {
+    let far = to - x
+    let u = clamp01(t / time)
+    match by {
+        .Hold => if u < 1.0 { (x, 0.0) } else { (to, 0.0) }
+        .Linear => (x + far * u, far / time)
+        .Smooth => if u >= 1.0 { (to, 0.0) } else { (x + far * ease(u), far / time * 30.0 * u * u * (1.0 - u) * (1.0 - u)) }
+        .Curve { x1, y1, x2, y2 } => {
+            let e = motion.ease_eval(motion.Ease.Bezier { x1: x1.to_f32(), y1: y1.to_f32(), x2: x2.to_f32(), y2: y2.to_f32() }, u.to_f32())
+            if u >= 1.0 { (to, far / time * e.1.to_f64()) } else { (x + far * e.0.to_f64(), far / time * e.1.to_f64()) }
+        }
+        .Spring { bounce } => {
+            // Sprung on 0..1 so the arithmetic keeps its precision at any scale.
+            let size = std.f64.max(std.f64.max(std.f64.abs(far), std.f64.abs(v) * time), 1e-9)
+            let p = motion.sample(motion.Spring { duration: time.to_f32(), bounce: bounce.to_f32() }, 0.0, (v / size).to_f32(), (far / size).to_f32(), t.to_f32())
+            (x + p.x.to_f64() * size, p.v.to_f64() * size)
+        }
+        .Flow => {
+            let mean = far / time
+            let out = match next {
+                .Rest => 0.0
+                .Exactly { slope } => slope
+                // The harmonic mean of the slopes on both sides, which is 0 where the value turns.
+                .Slope { slope, time: after } => if mean * slope <= 0.0 { 0.0 } else { 3.0 * (time + after) / ((2.0 * after + time) / mean + (after + 2.0 * time) / slope) }
+            }
+            if u >= 1.0 { return (to, out) }
+            let (a, b) = (v * time, out * time)
+            let (c2, c3) = (3.0 * far - 2.0 * a - b, a + b - 2.0 * far)
+            (x + u * (a + u * (c2 + u * c3)), (a + u * (2.0 * c2 + 3.0 * u * c3)) / time)
+        }
+    }
+}
+
+/// [[chase]] for a value that is already moving: it follows `path` until the first goal, which takes
+/// over from wherever it is at the speed it has.
+pub fn chase_from(t: f64, goals: [Goal], how: Springy = Springy {}, path: (f64) -> f64) -> f64 {
+    if goals.len() == 0 || t <= goals[0].at { return path(t) }
+    let from = goals[0].at
+    pursue(t, path(from), (path(from) - path(from - 0.001)) / 0.001, goals, how)
+}
