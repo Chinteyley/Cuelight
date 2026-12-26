@@ -37,9 +37,15 @@ const PASSED: str = "lint PASSED (cues valid, every frame of the scene checks)"
 
 /// Everything but the scene itself: prints the findings and counts the failures.
 fn broken_rules(dir: str, native: bool) -> u64 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let r = rules_of(dir, compile_script(dir)?, native)?
+    for line in r.lines { std.sys.Stdio.eprintln(line) }
+    r.failures
+}
+
+/// What those rules say of the film in `dir` when `s` is its sheet.
+fn rules_of(dir: str, s: Script, native: bool = true) -> Report needs { std.sys.Fs, std.sys.Env } fails { Stop, std.sys.IoError } {
     let r = Report { lines: [], failures: 0 }
     if !native { scene_rules(mut r, dir)? }
-    let s = compile_script(dir)?
     reading_rules(mut r, s.sheet)
     treatment_rules(mut r, s)
     time_rules(mut r, s)
@@ -47,8 +53,7 @@ fn broken_rules(dir: str, native: bool) -> u64 needs { std.sys.Fs, std.sys.Env, 
     bloom_rules(mut r, dir)?
     music_rules(mut r, s)
     voice_rules(mut r, s.sheet, dir)?
-    for line in r.lines { std.sys.Stdio.eprintln(line) }
-    r.failures
+    r
 }
 
 /// Findings, in the order they were made.
