@@ -77,7 +77,7 @@ pub layer World.Metal: World needs { Native } {
     fn around(path: str) -> u32 { Native.around(path) }
     fn letters(text: str, face: draw.Type) -> Outline { native_letters(text, face) }
     fn trace(verbs: [u8], points: [f32], even_odd: bool, tolerance: f64) -> Outline { native_trace(verbs, points, even_odd, tolerance) }
-    fn model(path: str) -> Model { native_model(path) }
+    fn model(path: str, t: f64, play: Option<Play>) -> Model { native_model(path, t, play) }
 }
 
 priv fn native_held(name: str, frame: i64, w: u32, h: u32) -> Option<draw.Image> needs { Native } {
@@ -139,7 +139,7 @@ priv fn where_now(s: Shape) -> (u32, Vec<Vertex>) needs { Native } {
     (id, read_back(id).verts)
 }
 
-priv fn read_back(id: u32) -> Mesh needs { Native } {
+fn read_back(id: u32) -> Mesh needs { Native } {
     let m = Mesh.new()
     if id == 0 { return m }
     let nv: u32 = 0

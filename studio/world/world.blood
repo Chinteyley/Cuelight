@@ -76,7 +76,8 @@ pub service World {
     fn around(path: str) -> u32;
     fn letters(text: str, face: draw.Type) -> Outline;
     fn trace(verbs: [u8], points: [f32], even_odd: bool, tolerance: f64) -> Outline;
-    fn model(path: str) -> Model;
+    /// At rest, or `t` seconds into a clip.
+    fn model(path: str, t: f64, play: Option<Play>) -> Model;
 }
 
 /// One 3D shot at time `t`. `name` tells shots apart; within a frame, every call with the same name
