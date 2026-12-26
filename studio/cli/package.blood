@@ -1,0 +1,13 @@
+/// The `launch` command. The only package that runs other programs.
+Package {
+    name: "studio.cli"
+    entry: "studio.cli.main"
+    caps: [.Fs, .Env, .Process, .Stdio, .Clock, .Scheduler]
+    test_caps: [.Fs, .Env, .Process, .Stdio, .Clock, .Scheduler]
+    deps: [
+        Dep { name: "cues" },
+        Dep { name: "regex", source: .Blood },
+        Dep { name: "studio.audio", caps: [.Fs, .Env, .Stdio, .Scheduler] },
+        Dep { name: "studio.qa", caps: [.Fs, .Env, .Process, .Stdio, .Clock] },
+    ]
+}

@@ -15,7 +15,7 @@ Collect concrete facts from the product and audience before picking colors or la
 
 ### 1. The Hook (0–3 s)
 Pick one crisp opening mechanism that stops a thumb immediately:
-- **Visual spectacle / macro reveal:** a bold sculptural object, light sweep, or mechanical motion alive on frame 0.
+- **Visual spectacle / macro reveal:** a bold sculptural object or mechanical motion alive on frame 0.
 - **Relatable tension or comedy:** a sharp everyday annoyance or friction that the product resolves.
 - **Bold live proof:** a real metric, broken state, or live action on screen demanding a payoff.
 - **Curiosity / perceptual twist:** a visual puzzle, pattern, or provocative claim resolved seconds later.
@@ -33,7 +33,7 @@ Give the film **one product-motivated centerpiece** viewers remember and share �
 - **Custom shader / optical surface:** anodized metal, glass refraction, halftone print development, or volumetric light.
 - **Interactive / rewatch hook:** a perceptual trick, micro-detail, or seamless loop that rewards rewatching.
 - **Signature sound:** a real product switch, acoustic chime, or rhythmic motif woven into the mix.
-- **Hand-made soul (Anthropic/OpenAI/Apple-style):** warm paper, dip-pen ink, living grain, pointillist dust morphing between shapes, signified kinetic type, and tactile foley — via the Soul Cinema Toolkit (`references/soul.md`) for manifesto and emotional brand films.
+- **Hand-made soul (Anthropic/OpenAI/Apple-style):** warm paper or dip-pen ink, pointillist dust morphing between shapes, signified kinetic type, and tactile foley — via the Soul Cinema Toolkit (`references/soul.md`) for manifesto and emotional brand films.
 
 ## Sibling check (every film, before you choose)
 
@@ -52,12 +52,23 @@ Declare every choice in `cues.json` → `treatment` (`launch new` writes the emp
 | `hook` | The opening move in the first 0–3 s (not "headline slam") |
 | `payoff`, `payoffShape` | The **event id** of the peak, and how the score meets it: `lift` (rises or breathes into it, the default), `release` (drops 3 dB+ out of the build onto it, for relief and calm), or `hold` (the score holds, and the picture does the work). QA checks the score stems for that shape and the picture for an arrival |
 | `ground`, `type`, `layout` | The world: ground (hex), typeface, and the composition grammar (not "headline over card" by default) |
+| `shine` | The one shiny surface in the film and why it shines, or `none` ("Shine and texture" below) |
+| `texture` | The one texture and the real material it belongs to, or `none` |
 | `palette`, `key` | `score.style` and the key/mode (`sound.md`) |
 | `musicSource` | Starts with `synth`, `track` (licensed, `launch track`) or `generated` (`launch gen music`) |
 | `musicBrief` | Optional: genre, instruments, mood, references for generated music (otherwise the palette's brief) |
 | `voice` | `none` (text-only), or the voice and why |
 | `signatureSound`, `signatureVisual` | The one sound and the one image people remember, both from the product |
 | `ending` | How it lands and loops |
+
+### Shine and texture
+
+Viewers read all-over gloss as plastic and all-over grit as a filter. Both are choices you make once per film, in the treatment.
+
+- **Shine:** at most one hero surface may be shiny (`"shine": "the M Coin, because it is polished gold"`). Everything else is matte or satin. How to light and shade it is in `baku-3d.md` §3.
+- **Texture:** at most one source, tied to a real material in the story (`"texture": "the paper of her old journal"`). If the story has no such material, write `none`.
+- **Wear goes where hands and edges touch:** corners, keycaps, a door handle, a page's thumb edge. Never spread evenly over the frame.
+- **No full-frame grain, dust or scratches on UI.** Product screens stay exactly as captured.
 
 ### Structure archetypes
 
@@ -82,7 +93,7 @@ The structure says *when* things happen; the staging grammar says what the frame
 | --- | --- | --- |
 | `raw-proof` | Full-bleed real UI or footage, edge to edge, no card | A small corner chyron in mono; no hero headline at all |
 | `split` | The frame divided: before/after, two users, input/output | Labels only, no sentences, no periods |
-| `voice-led` | The picture follows the speaker: cuts on phrases, macro on what's named | Captions are the copy (`Kinetic.captions`); on-screen type is rare |
+| `voice-led` | The picture follows the speaker: cuts on phrases, macro on what's named | Captions are the copy (`captions`); on-screen type is rare |
 | `poster` | Pure typography as the image: scale, crop, motion of letters | The words ARE the shot, set big; no prop, no UI card |
 | `object` | One product object or gesture in macro, lit like a product shot | One short line per act, never over the object |
 | `diagram` | Lines, nodes and arrows drawn on beat, the system made visible | Annotations attached to the drawing, not floating titles |
@@ -93,7 +104,7 @@ Mirror it in prose when you brief someone:
 
 ```markdown
 ## Treatment
-- **Mode & Engine:** <Brand / Launch | Product Proof> (<HyperFrames canvas | HyperFrames + Three.js | single-file Canvas>) · <W×H> · 60 fps · <~Ns>
+- **Mode & Engine:** <Brand / Launch | Product Proof> (<2D | 2D and 3D | captured footage>) · <W×H> · 60 fps · <~Ns>
 - **Hook:** <what stops the scroll in 0–3 s>
 - **Brand World:** <ground, exact hex palette, type voice, mood>
 - **Signature Craft:** <the product-motivated visual/sonic centerpiece>

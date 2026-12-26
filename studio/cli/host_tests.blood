@@ -1,0 +1,36 @@
+namespace studio.cli
+
+priv fn words(list: str) -> Words { Words { list: [w.clone() for w in list.split(" ") if w != ""] } }
+
+priv fn stopped(why: Stop) -> str { "${why.code}: ${why.why}" }
+
+test "flags come out in any order and leave the plain words" {
+    let w = words("--gain 0.5 film --layer song.mp3")
+    assert w.number("--gain", "")? == .Some(0.5)
+    assert w.has("--layer") && !w.has("--free")
+    assert w.word() == .Some("film")
+    assert w.word() == .Some("song.mp3")
+    w.done("")?
+}
+
+test "a missing value, a wrong number and an unknown flag each fail with the usage" {
+    let missing = try { let w = words("--out --force"); let _ = w.value("--out", "U")?; "" } catch { s => stopped(s) }
+    assert missing == "2: --out needs a value\nUsage: U"
+    let wrong = try { let w = words("--gain loud"); let _ = w.number("--gain", "U")?; "" } catch { s => stopped(s) }
+    assert wrong == "2: --gain needs a number, not \"loud\"\nUsage: U"
+    let unknown = try { words("--fast").done("U")?; "" } catch { s => stopped(s) }
+    assert unknown == "2: I don't know what \"--fast\" means here\nUsage: U"
+}
+
+test "setting a field keeps the others and their order" {
+    let v = json("{\"a\": 1, \"b\": {\"c\": \"x\"}, \"d\": null}", "test")?
+    assert text_at(v, "b.c") == "x"
+    assert at(v, "d").is_none() && at(v, "b.missing").is_none()
+    assert json_text(without(put(move v, "a", str_value("new")), "d")) == "{\n  \"a\": \"new\",\n  \"b\": {\n    \"c\": \"x\"\n  }\n}\n"
+}
+
+test "help for one command shows only its own lines" {
+    let ship = help_for("ship")
+    assert ship.contains("--force") && !ship.contains("doctor")
+    assert help_for("nothing").contains("doctor")
+}

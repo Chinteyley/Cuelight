@@ -1,0 +1,253 @@
+/// What `launch lint` knows about talk and light: copy that isn't up long enough, a voice that
+/// repeats the screen or announces itself, and bloom past its limits. `references/sound.md` and
+/// `baku-3d.md` say why.
+namespace studio.cli
+
+/// A declared line of copy (`visual.text`) and how long it is up: until `holdBeats`, else until the
+/// next line.
+struct Copy { id: str, line: str, is_caption: bool, from: f64, hold: f64 }
+
+fn copy_holds(sheet: cues.Sheet) -> Vec<Copy> {
+    let out: Vec<Copy> = []
+    for e in sheet.events {
+        let line = text_at(e.visual, "text").trim()
+        if line == "" { continue }
+        if !out.is_empty() {
+            let last = out.len() - 1
+            if out[last].hold < 0.0 { out[last].hold = e.sec - out[last].from }
+        }
+        // `durBeats` is usually the entrance, not the hold
+        let hold = if number_at(e.visual, "holdBeats") is .Some(beats) { std.num.max(beats, 0.0) * 60.0 / sheet.bpm } else { -1.0 }
+        out.push(Copy { id: e.id.clone(), line, is_caption: text_at(e.visual, "kind") == "caption", from: e.sec, hold })
+    }
+    if !out.is_empty() {
+        let last = out.len() - 1
+        if out[last].hold < 0.0 { out[last].hold = sheet.duration_sec - out[last].from }
+    }
+    out
+}
+
+priv const SMALL: [str; 20] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+priv const TENS: [str; 8] = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+/// Words that say nothing about whether a line is already on screen.
+priv const GLUE: [str; 6] = ["a", "an", "the", "and", "is", "are"]
+
+/// The number a word stands for below twenty, or digits as they are.
+priv fn small_number(w: str) -> Option<f64> {
+    for i in 0..SMALL.len { if SMALL[i] == w { return .Some(i.to_f64()) } }
+    for i in 0..w.len() { if !digit(w, i) { return .None } }
+    if w == "" { .None } else { .Some(std.num.parse_f64(w) ?? 0.0) }
+}
+
+priv fn tens(w: str) -> Option<f64> {
+    for i in 0..TENS.len { if TENS[i] == w { return .Some((i + 2).to_f64() * 10.0) } }
+    .None
+}
+
+priv fn scale(w: str) -> Option<f64> {
+    match w { "thousand" => .Some(1.0e3), "million" => .Some(1.0e6), "billion" => .Some(1.0e9), _ => .None }
+}
+
+/// The number being read, and what its last word was.
+@derive(Copy)
+priv struct Number { total: f64 = 0.0, part: f64 = 0.0, last: Last = .Nothing }
+@derive(Copy, Eq)
+priv enum Last { Nothing, Small, Tens, Scale }
+
+priv fn Number.end(mut n: Number, mut out: Vec<str>) {
+    if n.last != .Nothing { out.push(plain(n.total + n.part)) }
+    n = Number {}
+}
+
+/// "one hundred and twenty" becomes "120", so a spoken number matches the figure on screen.
+priv fn join_numbers(words: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = Number {}
+    for i in 0..words.len {
+        let w = words[i]
+        if (w == "hundred" || scale(w).is_some()) && n.last == .Nothing && i > 0 && words[i - 1] == "a" {
+            // "a hundred"
+            n = Number { part: 1.0, last: .Small }
+        }
+        if small_number(w) is .Some(x) {
+            if !(n.last == .Scale || (n.last == .Tens && x > 0.0 && x < 10.0)) { n.end(mut out) }
+            n.part += x
+            n.last = .Small
+        } else if tens(w) is .Some(x) {
+            if n.last != .Scale { n.end(mut out) }
+            n.part += x
+            n.last = .Tens
+        } else if w == "hundred" && n.last != .Nothing && n.part > 0.0 && n.part < 100.0 {
+            n.part = n.part * 100.0
+            n.last = .Scale
+        } else if scale(w).is_some() && n.last != .Nothing {
+            n = Number { total: n.total + n.part * (scale(w) ?? 1.0), last: .Scale }
+        } else if w == "and" && n.last == .Scale && i + 1 < words.len && (one_of(SMALL, words[i + 1]) || tens(words[i + 1]).is_some()) {
+            // "one hundred and twenty" is still one number
+            continue
+        } else {
+            n.end(mut out)
+            out.push(w.clone())
+        }
+    }
+    n.end(mut out)
+    out
+}
+
+/// `[whispers]` and the like, which a voice acts on but doesn't say.
+priv fn without_tags(line: str) -> str fails { Stop } { swap(pattern("\\[[^\\]]*\\]")?, line) { _ => " " } }
+
+/// The words of a line as they can be compared: no tags, case, punctuation, possessives or glue
+/// words, and numbers as digits.
+fn comparable_words(line: str) -> Vec<str> fails { Stop } {
+    let s = std.text.lower(without_tags(line)?).replace("’", "'").replace("‘", "'")
+    s = swap(pattern("'s\\b")?, s) { _ => "" }.replace("'", "")
+    s = without_thousands(s)
+    let money = s.clone()
+    s = swap(pattern("\\$\\s?([0-9]+(?:\\.[0-9]+)?)")?, money) { c => "${c.text(money, 1) ?? ""} dollars" }.replace("%", " percent")
+    let words: Vec<str> = []
+    for c in pattern("[0-9]+(?:\\.[0-9]+)?|[\\p{L}\\p{M}]+", true)?.captures_all(s) { words.push(c.text(s, 0) ?? "") }
+    [w.clone() for w in join_numbers(words) if !one_of(GLUE, w)]
+}
+
+priv fn digit(s: str, i: u64) -> bool { i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '9' }
+
+/// "1,200" as "1200".
+priv fn without_thousands(s: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 1..std.num.max(s.len(), 1) {
+        if s.byte(i) == ',' && digit(s, i - 1) && digit(s, i + 1) && digit(s, i + 2) && digit(s, i + 3) {
+            out.push(s[from..i])
+            from = i + 1
+        }
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+struct Echo { id: str, line: str, shown_by: Vec<str> }
+
+/// Voice lines with at least 80% of their words already on screen while they are spoken. A line's
+/// own caption doesn't count, and neither does a one-word line (a name, an answer).
+fn voice_echoes(sheet: cues.Sheet) -> Vec<Echo> fails { Stop } {
+    let copies: Vec<Copy> = []
+    for c in move copy_holds(sheet) { if !c.is_caption { copies.push(move c) } }
+    let words = [comparable_words(c.line)? for c in copies]
+    let out: Vec<Echo> = []
+    for e in sheet.events {
+        let line = text_at(e.audio, "voice")
+        let spoken = comparable_words(line)?
+        if spoken.len() < 2 { continue }
+        // Without a take yet, about 2.5 words a second
+        let end = e.sec + (spoken_sec(e) ?? words_in(line).to_f64() / 2.5)
+        let up: Vec<u64> = []
+        for i in 0..copies.len() {
+            let c = copies[i]
+            if c.id != e.id && c.from < end && (c.from + c.hold > e.sec || c.from >= e.sec) { up.push(i) }
+        }
+        let shown_by: Vec<str> = []
+        let hits: u64 = 0
+        for i in 0..spoken.len() {
+            // "M Super" said over "MSuper": neighbours also match joined up
+            let ways: Vec<str> = [spoken[i].clone()]
+            if i > 0 { ways.push("${spoken[i - 1]}${spoken[i]}") }
+            if i + 1 < spoken.len() { ways.push("${spoken[i]}${spoken[i + 1]}") }
+            let found = false
+            for way in ways {
+                for u in up {
+                    if !shows(words[u], way) { continue }
+                    found = true
+                    if !shown_by.contains(copies[u].id) { shown_by.push(copies[u].id.clone()) }
+                }
+            }
+            if found { hits += 1 }
+        }
+        if hits.to_f64() / spoken.len().to_f64() >= 0.8 { out.push(Echo { id: e.id.clone(), line, shown_by }) }
+    }
+    out
+}
+
+/// Whether a line of copy shows `word`, on its own or as two words that read as one.
+priv fn shows(copy: [str], word: str) -> bool {
+    for i in 0..copy.len { if copy[i] == word || (i > 0 && "${copy[i - 1]}${copy[i]}" == word) { return true } }
+    false
+}
+
+/// How long a voice line's take is, when it has one.
+priv fn spoken_sec(e: cues.Sheet.Event) -> Option<f64> {
+    if e.voice is .Some(v) { if v.take is .Some(t) { return .Some(t.dur_sec) } }
+    .None
+}
+
+/// Words between spaces.
+fn words_in(line: str) -> u64 {
+    let n: u64 = 0
+    let gap = true
+    for i in 0..line.len() {
+        let space = std.json.is_ws(line.byte(i))
+        if gap && !space { n += 1 }
+        gap = space
+    }
+    n
+}
+
+/// "Introducing ...", "Meet Hum": the film announcing itself, by the words it opens with. "Meet me
+/// outside" is just someone talking.
+fn announcer_opener(line: str) -> Option<str> fails { Stop } {
+    let said = without_tags(line)?.trim()
+    let lower = std.text.ascii_lower_str(said)
+    for opener in ["introducing", "meet", "say hello to", "welcome to", "in this video"] {
+        if !lower.starts_with(opener) || (lower.len() > opener.len() && is_word_byte(lower.byte(opener.len()))) { continue }
+        if opener == "meet" {
+            let rest = lower[4..lower.len()].clone()
+            if one_of(["me", "us", "you", "him", "her", "them", "at", "in", "up"], first_word(rest.trim())) && rest.trim() != rest { continue }
+        }
+        return .Some(said[0..opener.len()].clone())
+    }
+    .None
+}
+
+/// The letters and digits a text starts with.
+fn first_word(s: str) -> str {
+    let n: u64 = 0
+    while n < s.len() && is_word_byte(s.byte(n)) { n += 1 }
+    s[0..n].clone()
+}
+
+struct Haze { line: u64, issues: str }
+
+/// Bloom numbers past the limits in one Baku script: stage-kit's settings, or the sockets of a raw
+/// Glare node.
+fn bloom_over_limits(source: str) -> Vec<Haze> fails { Stop } {
+    let glares: Vec<str> = []
+    for c in pattern("(\\w+)\\s*=\\s*[\\w.]+\\.new\\(\\s*['\"]CompositorNodeGlare['\"]")?.captures_all(source) { glares.push(c.text(source, 1) ?? "") }
+    let settings: Vec<regex.Matcher> = [pattern("\\bbloom(Threshold|Size|Strength)\\s*[:=]\\s*([0-9]*\\.?[0-9]+)")?]
+    if !glares.is_empty() {
+        settings.push(pattern("\\b(?:${std.text.join(glares, "|")})\\.inputs(?:\\.get\\(|\\[)\\s*['\"](Threshold|Size|Strength)['\"]\\s*[\\])]\\.default_value\\s*=\\s*([0-9]*\\.?[0-9]+)")?)
+    }
+    let comment = pattern("^\\s*(//|\\*|/\\*)")?
+    let trailing = pattern("\\s//")?
+    let out: Vec<Haze> = []
+    let lines = source.split("\n")
+    for i in 0..lines.len() {
+        if regex.is_match(comment, lines[i]) { continue }
+        let code = if regex.find(trailing, lines[i]) is .Some(at) { lines[i][0..at.lo].clone() } else { lines[i].clone() }
+        let issues: Vec<str> = []
+        for m in settings {
+            for c in m.captures_all(code) {
+                let key = std.text.lower(c.text(code, 1) ?? "")
+                let written = c.text(code, 2) ?? ""
+                let x = std.num.parse_f64(if written.starts_with(".") { "0$written" } else { written.clone() }) ?? 0.0
+                let (over, want) = match key {
+                    "threshold" => (x < 2.2, "2.2 or more"),
+                    "size" => (x > 0.4, "0.4 or less"),
+                    _ => (x > 0.5, "0.5 or less"),
+                }
+                if over { issues.push("$key $written (keep $want)") }
+            }
+        }
+        if !issues.is_empty() { out.push(Haze { line: i + 1, issues: std.text.join(issues, ", ") }) }
+    }
+    out
+}

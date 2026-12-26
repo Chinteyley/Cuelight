@@ -1,0 +1,114 @@
+/// Going from one scene to the next because something in the picture makes it happen. Each takes
+/// the two scenes as closures and calls only the ones that are visible.
+///
+/// ```blood
+/// push(mut c, stage, t, .Left, before, after)                      // shoved by something crossing the frame
+/// wipe(mut c, stage, truck.x, .Left, before, after); truck(mut c)  // the truck's edge uncovers the next scene
+/// iris(mut c, stage, button.cx(), button.cy(), t, before, after)   // opens from the click
+/// match_cut(mut c, stage, t, coin, wheel, before, after)           // one round thing becomes another
+/// ```
+namespace kit
+
+/// A whole scene moves the next one in. `from` is where the new one comes from.
+pub fn push(mut c: draw.Canvas, stage: draw.Rect, t: f64, from: Side, before: (mut draw.Canvas) -> () fails E, after: (mut draw.Canvas) -> () fails E) fails E {
+    let sideways = from == .Left || from == .Right
+    let far = if sideways { stage.w } else { stage.h }
+    let p = leave(t, far, weight: .Medium)
+    let sign = if from == .Right || from == .Below { 1.0f64 } else { -1.0f64 }
+    if p < 1.0 {
+        c.save()
+        if sideways { c.shift(-sign * far * p, 0.0) } else { c.shift(0.0, -sign * far * p) }
+        c.clip(stage)
+        before(mut c)?
+        c.restore()
+    }
+    if p > 0.0 {
+        c.save()
+        if sideways { c.shift(sign * far * (1.0 - p), 0.0) } else { c.shift(0.0, sign * far * (1.0 - p)) }
+        c.clip(stage)
+        after(mut c)?
+        c.restore()
+    }
+}
+
+/// The next scene lies behind an edge at `edge` (an x for a side, a y for above or below) and
+/// `from` says on which side of it. Draw the thing that carries the edge on top, a little wider
+/// than the cut, or there is no cause.
+pub fn wipe(mut c: draw.Canvas, stage: draw.Rect, edge: f64, from: Side, before: (mut draw.Canvas) -> () fails E, after: (mut draw.Canvas) -> () fails E) fails E {
+    let x = std.f64.max(stage.x, std.f64.min(stage.right(), edge))
+    let y = std.f64.max(stage.y, std.f64.min(stage.bottom(), edge))
+    let low = rect(stage.x, stage.y, x - stage.x, stage.h)
+    let high = rect(x, stage.y, stage.right() - x, stage.h)
+    let up = rect(stage.x, stage.y, stage.w, y - stage.y)
+    let down = rect(stage.x, y, stage.w, stage.bottom() - y)
+    let (new, old) = match from { .Left => (low, high), .Right => (high, low), .Above => (up, down), .Below => (down, up) }
+    if old.w > 0.0 && old.h > 0.0 {
+        c.save()
+        c.clip(old)
+        before(mut c)?
+        c.restore()
+    }
+    if new.w > 0.0 && new.h > 0.0 {
+        c.save()
+        c.clip(new)
+        after(mut c)?
+        c.restore()
+    }
+}
+
+/// The next scene opens as a circle from a point: a click, a lamp, a lens.
+pub fn iris(mut c: draw.Canvas, stage: draw.Rect, x: f64, y: f64, t: f64, before: (mut draw.Canvas) -> () fails E, after: (mut draw.Canvas) -> () fails E) fails E {
+    let far = std.f64.hypot(std.f64.max(x - stage.x, stage.right() - x), std.f64.max(y - stage.y, stage.bottom() - y))
+    let p = leave(t, far, weight: .Medium)
+    if p < 1.0 { before(mut c)? }
+    if p > 0.0 {
+        let r = far * p
+        let hole = around(x, y, 2.0 * r, 2.0 * r)
+        if p < 1.0 { c.shadow(hole, r, blur: 60.0 * p, color: hex(0x000000, 0.35 * (1.0 - p))) }
+        c.save()
+        c.clip(hole, r)
+        after(mut c)?
+        c.restore()
+    }
+}
+
+/// Cuts on a shape. The camera closes in on `here` until it lies exactly where `there` is in the
+/// new scene, and the cut falls at 0. When `here` is the larger of the two it is the new scene that
+/// starts close and pulls back. Shapes that lie far apart need a closer camera than their sizes do:
+/// then both scenes are closed in on at the cut, by the least that keeps the stage covered. Give
+/// both the same proportions, and keep the smaller one whole inside its scene.
+pub fn match_cut(mut c: draw.Canvas, stage: draw.Rect, t: f64, here: draw.Rect, there: draw.Rect, before: (mut draw.Canvas) -> () fails E, after: (mut draw.Canvas) -> () fails E) fails E {
+    let far = std.f64.hypot(here.cx() - there.cx(), here.cy() - there.cy()) + stage.h * 0.35
+    let small = if here.w < there.w { here } else { there }
+    let large = if here.w < there.w { there } else { here }
+    // How close the camera is: 0 shows the whole scene, 1 the match.
+    let k = if t < 0.0 { land(t, far, weight: .Medium) } else { 1.0 - leave(t, far, weight: .Medium) }
+    let same = large.w / small.w
+    let full = std.f64.max(same, covering(stage, small, large))
+    let s = std.f64.exp(std.f64.ln(full) * k)
+    let p = if full > 1.001 { (s - 1.0) / (full - 1.0) } else { k }
+    let close = (t < 0.0) == (here.w < there.w)
+    c.save()
+    c.clip(stage)
+    if close {
+        c.shift(lerp(small.cx(), large.cx(), p), lerp(small.cy(), large.cy(), p))
+        c.scale(s)
+        c.shift(-small.cx(), -small.cy())
+    } else if full > same {
+        // The larger shape grows by as much as the smaller one had to, so they still match.
+        c.zoom(std.f64.exp(std.f64.ln(full / same) * k), large.cx(), large.cy())
+    }
+    if t < 0.0 { before(mut c)? } else { after(mut c)? }
+    c.restore()
+}
+
+/// The least zoom that lets a scene move `small` onto `large` and still cover the stage. The move
+/// is a zoom about one fixed point, and the stage stays covered while that point is on it.
+priv fn covering(stage: draw.Rect, small: draw.Rect, large: draw.Rect) -> f64 {
+    let dx = large.cx() - small.cx()
+    let dy = large.cy() - small.cy()
+    let room_x = if dx > 0.0 { small.cx() - stage.x } else { stage.right() - small.cx() }
+    let room_y = if dy > 0.0 { small.cy() - stage.y } else { stage.bottom() - small.cy() }
+    // A shape that is whole on the stage has at least half its size of room.
+    1.0 + std.f64.max(std.f64.abs(dx) / std.f64.max(room_x, small.w * 0.5), std.f64.abs(dy) / std.f64.max(room_y, small.h * 0.5))
+}

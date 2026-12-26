@@ -1,0 +1,412 @@
+/// Sounds a sheet can ask for beyond the classic kit, played on Blood's own instruments.
+///
+/// [[LIBRARY]] is the menu: each name, where it goes in `cues.json` and what it sounds like. Every
+/// voice is modelled, so nothing here needs a sample file.
+namespace studio.audio
+
+/// Where a library name goes in `cues.json`.
+@derive(Copy, Eq, Show)
+pub enum Shelf {
+    /// `score.sections[].drums`, after a pattern: `"groove/cinema"`.
+    Kit
+    /// `score.bassline[].instrument`
+    Bass
+    /// `score.chords[].instrument`
+    Chord
+    /// `score.melody[].instrument`
+    Lead
+    /// `events[].audio.sfx`
+    Sfx
+}
+
+pub struct Listing { pub shelf: Shelf, pub name: str, pub about: str }
+
+pub const LIBRARY: [Listing; 27] = [
+    Listing { shelf: .Kit, name: "rack", about: "dry electronic kit: short kick, metal hats, clap; leaves room under a voice" }
+    Listing { shelf: .Kit, name: "cinema", about: "trailer drums: huge low boom, deep second hit, soft ticks; for slow, heavy openings" }
+    Listing { shelf: .Kit, name: "desk", about: "a beat tapped on a desk: palm thump, wood knock, pen ticks; for handmade and founder films" }
+    Listing { shelf: .Bass, name: "reese", about: "wide, growling detuned bass; tension and dark tech" }
+    Listing { shelf: .Bass, name: "moog", about: "round analog synth bass with a filter bite; warm and confident" }
+    Listing { shelf: .Bass, name: "upright", about: "plucked acoustic bass; jazz, lofi and human stories" }
+    Listing { shelf: .Chord, name: "juno", about: "soft 80s string machine; nostalgic and wide" }
+    Listing { shelf: .Chord, name: "brass", about: "big analog brass swell; arrivals and reveals" }
+    Listing { shelf: .Chord, name: "choir", about: "wordless choir, dark vowel opening to bright; awe" }
+    Listing { shelf: .Chord, name: "nylon", about: "strummed nylon guitar; intimate and warm" }
+    Listing { shelf: .Lead, name: "nylon", about: "picked nylon guitar melody" }
+    Listing { shelf: .Lead, name: "choir", about: "one soft wordless singer" }
+    Listing { shelf: .Lead, name: "kalimba", about: "thumb piano: small, wooden, friendly" }
+    Listing { shelf: .Sfx, name: "paper.flip", about: "one page turning over" }
+    Listing { shelf: .Sfx, name: "paper.slide", about: "a sheet sliding over a table; lasts as long as the event" }
+    Listing { shelf: .Sfx, name: "cloth.rustle", about: "fabric moving: a sleeve, a cover pulled away; lasts as long as the event" }
+    Listing { shelf: .Sfx, name: "wood.knock", about: "a knuckle on a wooden table" }
+    Listing { shelf: .Sfx, name: "glass.tap", about: "a fingernail on a drinking glass" }
+    Listing { shelf: .Sfx, name: "metal.clank", about: "a steel part set down on steel" }
+    Listing { shelf: .Sfx, name: "bell.strike", about: "a real struck bell with a long ring; moves to the chord with audio.tune" }
+    Listing { shelf: .Sfx, name: "switch.flip", about: "a chunky toggle switch: throw, then click home" }
+    Listing { shelf: .Sfx, name: "step.wood", about: "one footstep on floorboards, heel then toe" }
+    Listing { shelf: .Sfx, name: "step.gravel", about: "one footstep crunching on gravel" }
+    Listing { shelf: .Sfx, name: "rain", about: "steady rain with close drops; a bed as long as the event, use gain 0.2 to 0.5" }
+    Listing { shelf: .Sfx, name: "room.air", about: "the quiet of an indoor room; a bed as long as the event" }
+    Listing { shelf: .Sfx, name: "cinema.hit", about: "trailer impact: a sub boom you feel, with a long tail" }
+    Listing { shelf: .Sfx, name: "cinema.braam", about: "giant low brass blast; once a film at most" }
+]
+
+priv fn in_library(shelf: Shelf, name: str) -> bool {
+    for l in LIBRARY { if l.shelf == shelf && l.name == name { return true } }
+    false
+}
+
+/// A shelf's names, for error messages.
+priv fn library_names(shelf: Shelf) -> str {
+    let out = ""
+    for l in LIBRARY {
+        if l.shelf != shelf { continue }
+        if !out.is_empty() { out.push(", ") }
+        out.push(l.name)
+    }
+    out
+}
+
+// ── Cued sounds ──
+
+/// How long the sound rings, or `.None` when the library has no such sound.
+priv fn sound_sec(name: str) -> Option<f64> {
+    match name {
+        "paper.flip" => .Some(0.3)
+        "paper.slide" => .Some(0.45)
+        "cloth.rustle" => .Some(0.5)
+        "wood.knock" => .Some(0.35)
+        "glass.tap" => .Some(0.9)
+        "metal.clank" => .Some(0.8)
+        "bell.strike" => .Some(5.0)
+        "switch.flip" => .Some(0.2)
+        "step.wood" => .Some(0.4)
+        "step.gravel" => .Some(0.4)
+        "rain" | "room.air" => .Some(4.0)
+        "cinema.hit" => .Some(3.0)
+        "cinema.braam" => .Some(3.2)
+        _ => .None
+    }
+}
+
+/// Whether the sound lasts as long as its event.
+priv fn sound_stretches(name: str) -> bool {
+    match name { "paper.slide" | "cloth.rustle" | "rain" | "room.air" => true, _ => false }
+}
+
+/// The note a pitched sound plays at `pitch: 1`, for `audio.tune`.
+priv fn sound_hz(name: str) -> Option<f64> {
+    match name {
+        "glass.tap" => .Some(1760.0)
+        "bell.strike" => .Some(587.33)
+        "cinema.braam" => .Some(55.0)
+        _ => .None
+    }
+}
+
+priv fn sound(n: u64, name: str, pitch: f64, sec: f64, seed: u64) -> Vec<f32> {
+    if name == "cinema.hit" { return fit(boom_hit(n, 49.0 * pitch, 1500.0, 0.8, seed), 0.95) }
+    if name == "cinema.braam" { return fit(braam(n, 55.0 * pitch, sec), 0.8) }
+    let t = blank(n)
+    t.rng = seed * 2654435761 + 97
+    let ms = sec * 1000.0
+    match name {
+        "paper.flip" => {
+            t.page_flip(0, 0.0, 0.9)
+            t.friction(ns(70.0), 130.0, 2400.0 * pitch, 900.0 * pitch, 0.1, -0.2, 0.5)
+            t.strike(ns(185.0), .Felt, 190.0 * pitch, 60.0, 0.7, -0.1, 0.35)
+        }
+        "paper.slide" => {
+            t.friction(0, ms, 1500.0 * pitch, 2600.0 * pitch, -0.25, 0.25, 0.8)
+            t.friction(0, ms * 0.9, 4200.0 * pitch, 5200.0 * pitch, -0.2, 0.3, 0.35)
+        }
+        "cloth.rustle" => {
+            // Folds of different sizes, brushing past each other
+            let at: f64 = 0.0
+            while at < ms - 60.0 {
+                let len = lo(ms - at, 90.0 + 120.0 * chance(mut t))
+                let low = (260.0 + 500.0 * chance(mut t)) * pitch
+                let side = (chance(mut t) - 0.5).to_f32()
+                t.friction(ns(at), len, low, low * (1.2 + chance(mut t)), side, -side, 0.4 + 0.5 * chance(mut t))
+                at += len * 0.45
+            }
+        }
+        "wood.knock" => {
+            t.strike(0, .Wood, 210.0 * pitch, 150.0, 0.55, 0.0, 0.9)
+            t.strike(0, .Felt, 95.0 * pitch, 80.0, 0.3, 0.0, 0.6)
+        }
+        "glass.tap" => {
+            t.strike(0, .Glass, 1760.0 * pitch, 700.0, 0.8, 0.0, 0.8)
+            t.strike(0, .Felt, 900.0 * pitch, 14.0, 0.6, 0.0, 0.3)
+        }
+        "metal.clank" => {
+            t.strike(0, .Metal, 640.0 * pitch, 520.0, 0.95, -0.1, 0.8)
+            t.strike(ns(34.0), .Metal, 905.0 * pitch, 380.0, 0.8, 0.15, 0.4)
+            t.strike(0, .Wood, 180.0 * pitch, 60.0, 0.4, 0.0, 0.5)
+        }
+        "bell.strike" => t.strike(0, .Bell, 587.33 * pitch, 5500.0, 0.75, 0.0, 0.8)
+        "switch.flip" => {
+            t.strike(0, .Wood, 520.0 * pitch, 22.0, 0.7, 0.0, 0.4)
+            t.strike(ns(38.0), .Metal, 1450.0 * pitch, 38.0, 0.8, 0.0, 0.6)
+            t.strike(ns(38.0), .Wood, 260.0 * pitch, 60.0, 0.6, 0.0, 0.9)
+        }
+        "step.wood" => {
+            let tilt = pitch * (0.94 + 0.12 * chance(mut t))
+            t.strike(0, .Felt, 88.0 * tilt, 130.0, 0.4, 0.0, 0.9)
+            t.strike(0, .Wood, 175.0 * tilt, 110.0, 0.4, 0.0, 0.6)
+            t.strike(ns(95.0), .Wood, 235.0 * tilt, 70.0, 0.45, 0.05, 0.3)
+            t.friction(ns(80.0), 90.0, 900.0, 500.0, 0.0, 0.1, 0.12)
+        }
+        "step.gravel" => {
+            t.strike(0, .Felt, 80.0 * pitch, 90.0, 0.3, 0.0, 0.5)
+            for k in 0..34u64 {
+                // Stones give way fastest just after the heel lands, again as the toe rolls off
+                let u = chance(mut t)
+                let at = if k % 3 == 0 { 130.0 + 120.0 * u } else { 100.0 * u * u }
+                let hz = (1100.0 + 3600.0 * chance(mut t)) * pitch
+                let side = (chance(mut t) * 0.7 - 0.35).to_f32()
+                t.friction(ns(at), 8.0 + 22.0 * chance(mut t), hz, hz * 0.8, side, side, 0.35 + 0.5 * chance(mut t))
+            }
+        }
+        "rain" => {
+            t.add_room_tone(-24.0)
+            let at: f64 = 0.0
+            while at < ms {
+                let hz = (1600.0 + 5200.0 * chance(mut t)) * pitch
+                let near = chance(mut t)
+                t.strike(ns(at), if near > 0.85 { audio.sfx.ModalMaterial.Glass } else { .Felt }, hz, 6.0 + 16.0 * chance(mut t), 0.6, (chance(mut t) * 1.8 - 0.9).to_f32(), 0.05 + 0.3 * near * near * near)
+                at += 4.0 + 22.0 * chance(mut t)
+            }
+        }
+        _ => t.add_room_tone(-30.0)
+    }
+    let out = taken(move t, n)
+    match name {
+        "rain" => { soften(mut out, 0.25); fit(move out, 0.5) }
+        "room.air" => { soften(mut out, 0.25); fit(move out, 0.12) }
+        "paper.flip" | "paper.slide" | "cloth.rustle" => fit(move out, 0.45)
+        "glass.tap" | "bell.strike" => fit(move out, 0.5)
+        _ => fit(move out, 0.7)
+    }
+}
+
+/// An empty track of at least `n` samples, and its first `n` once it's played.
+priv fn blank(n: u64) -> audio.sfx.Track { audio.sfx.Track.new(std.f64.ceil(n.to_f64() / SR * 1.0e9).to_u64(), RATE) }
+
+priv fn taken(move t: audio.sfx.Track, n: u64) -> Vec<f32> {
+    let xs = std.mem.take(mut t.samples)
+    xs.truncate(n * 2)
+    if xs.len() < n * 2 { xs.reserve(n * 2 - xs.len()) }
+    while xs.len() < n * 2 { xs.push(0.0) }
+    xs
+}
+
+priv fn ns(ms: f64) -> u64 { audio.ms_to_ns(ms) }
+
+/// Uniform in `[0, 1)`, from the track's own generator.
+priv fn chance(mut t: audio.sfx.Track) -> f64 { t.white_noise() * 0.5 + 0.5 }
+
+/// Fades a bed in and out over `sec`.
+priv fn soften(mut xs: Vec<f32>, sec: f64) {
+    let n = xs.len() / 2
+    let edge = std.num.min((sec * SR).to_u64(), n / 3)
+    for i in 0..edge {
+        let g = (i.to_f64() / edge.to_f64()).to_f32()
+        for at in [i * 2, i * 2 + 1, (n - 1 - i) * 2, (n - 1 - i) * 2 + 1] { xs[at] = xs[at] * g }
+    }
+}
+
+/// Scales a sound so its peak is `peak`, which is what lets a cue's gain mean the same for every name.
+priv fn fit(move xs: Vec<f32>, peak: f64) -> Vec<f32> {
+    let top: f32 = 1.0e-9
+    for x in xs { top = std.num.max(top, x.abs()) }
+    let g = peak.to_f32() / top
+    for x in mut xs { x = x * g }
+    xs
+}
+
+priv fn boom_hit(n: u64, hz: f64, decay_ms: f64, punch: f64, seed: u64) -> Vec<f32> {
+    let d = audio.CinemaDrum.new()
+    d.trigger(hz.to_f32(), 1.0, decay_ms.to_f32(), punch.to_f32(), 0.45, 0.3, seed, audio.SubPhaseLock {})
+    let out: Vec<f32> = Vec.with_capacity(n * 2)
+    for _ in 0..n {
+        let (l, r, _, _) = d.step(false)
+        out.push(l)
+        out.push(r)
+    }
+    release(mut out, 0.1)
+    out
+}
+
+priv fn braam(n: u64, hz: f64, sec: f64) -> Vec<f32> {
+    let b = audio.BraamHorn.new()
+    b.trigger(hz.to_f32(), 1.0, ((sec - 1.2) * SR).to_u64(), 90.0, 0.6, 0.0, 0.3)
+    let out: Vec<f32> = Vec.with_capacity(n * 2)
+    for i in 0..n {
+        if i % 64 == 0 { b.update_quantum() }
+        let (l, r, _, _) = b.step()
+        out.push(l)
+        out.push(r)
+    }
+    release(mut out, 0.1)
+    out
+}
+
+/// Fades the last `sec`, for voices still ringing when their time is up.
+priv fn release(mut xs: Vec<f32>, sec: f64) {
+    let n = xs.len() / 2
+    let edge = std.num.min((sec * SR).to_u64(), n)
+    for i in 0..edge {
+        let g = (i.to_f64() / edge.to_f64()).to_f32()
+        xs[(n - 1 - i) * 2] = xs[(n - 1 - i) * 2] * g
+        xs[(n - 1 - i) * 2 + 1] = xs[(n - 1 - i) * 2 + 1] * g
+    }
+}
+
+// ── Drum kits ──
+
+priv fn is_kit(name: str) -> bool { in_library(.Kit, name) }
+
+priv fn drum_sec(kit: str, piece: Piece) -> f64 {
+    match piece {
+        .Kick => if kit == "cinema" { 1.4 } else { 0.5 }
+        .Back => if kit == "cinema" { 0.9 } else { 0.4 }
+        .Closed => 0.12
+        .Open => 0.45
+    }
+}
+
+/// Peaks sit where the classic kit's do, so a pattern keeps its balance on any kit.
+priv fn drum(n: u64, kit: str, piece: Piece) -> Vec<f32> {
+    let peak = match piece { .Kick => 0.95, .Back => 0.8, .Closed | .Open => 0.6 }
+    match (kit, piece) {
+        ("cinema", .Kick) => return fit(boom_hit(n, 49.0, 620.0, 0.9, 11), peak)
+        ("cinema", .Back) => return fit(boom_hit(n, 78.0, 320.0, 1.0, 12), peak)
+        ("rack", _) => {
+            let role = match piece { .Kick => audio.PadRole.Kick, .Back => audio.PadRole.Clap, .Closed => audio.PadRole.ClosedHat, .Open => audio.PadRole.OpenHat }
+            let rack = audio.HybridDrumRack.new()
+            rack.trigger(role, [], [], 1.0, 0.0, .Some(0.0), if piece == .Kick { 0.0 } else { 0.5 }, 0.7, 0.6, 0.0, 21)
+            let out: Vec<f32> = Vec.with_capacity(n * 2)
+            for _ in 0..n {
+                let (l, r, _, _, _, _) = rack.step([], false)
+                out.push(l)
+                out.push(r)
+            }
+            release(mut out, 0.02)
+            return fit(move out, peak)
+        }
+        _ => {}
+    }
+    let t = blank(n)
+    match piece {
+        .Kick => {
+            t.sub_lock(0, 110.0, 58.0, 380.0, 1.0)
+            t.strike(0, .Felt, 92.0, 150.0, 0.4, 0.0, 0.5)
+        }
+        .Back => {
+            t.strike(0, .Wood, 330.0, 110.0, 0.6, 0.0, 0.9)
+            t.strike(ns(6.0), .Wood, 455.0, 70.0, 0.5, 0.1, 0.35)
+        }
+        .Closed => t.strike(0, .Wood, 1900.0, 26.0, 0.9, 0.0, 0.7)
+        .Open => {
+            t.strike(0, .Glass, 2600.0, 120.0, 0.7, 0.0, 0.4)
+            t.brush(0, 130.0, 5200.0, 0.0, 0.5)
+        }
+    }
+    fit(taken(move t, n), peak)
+}
+
+// ── Instruments ──
+
+/// How long the instrument rings after its note ends.
+priv fn voiced_tail(name: str) -> f64 {
+    match name {
+        "nylon" | "kalimba" => 0.6
+        "juno" | "brass" | "choir" => 0.8
+        _ => 0.12
+    }
+}
+
+priv fn voiced(n: u64, name: str, midi: [f64], sec: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(n * 2, 0.0)
+    let held = (sec * SR).to_u64()
+    match name {
+        "reese" => {
+            let v = audio.ReeseBass.new()
+            v.trigger(midi_hz(midi[0]).to_f32(), 0.9, held, 0.0, 6.0, 60.0, 0.0)
+            for i in 0..n {
+                if i % 64 == 0 { v.update_quantum() }
+                let (l, r) = v.step()
+                out[i * 2] = l
+                out[i * 2 + 1] = r
+            }
+        }
+        "moog" | "juno" | "brass" => {
+            let patch = match name {
+                "moog" => audio.AnalogPatch.moog_lead_or_bass()
+                "juno" => audio.AnalogPatch.juno_strings()
+                _ => audio.AnalogPatch.cs80_brass_pad()
+            }
+            let s = audio.AnalogPolySynth.with_config(patch, 8, SR.to_f32(), 31)
+            for m in midi { s.note_on_midi(m.to_f32(), 0.85) }
+            let held = std.num.min(held, n)
+            s.render_stereo_add(mut out.items.slice_mut(0, held * 2), held)
+            s.all_notes_off()
+            s.render_stereo_add(mut out.items.slice_mut(held * 2, n * 2), n - held)
+        }
+        "choir" => {
+            // Three singers a note, spread out and never quite together
+            for k in 0..midi.len {
+                for who in 0..3u64 {
+                    let v = audio.VocalVoice.new()
+                    let side = (who.to_f32() - 1.0) * 0.6
+                    v.trigger(
+                        midi_hz(midi[k]).to_f32(), held, 0.8, side, .U, .A, 0.6, lo(320.0, sec * 300.0).to_f32() + who.to_f32() * 40.0, 500.0
+                        0.25, 0.45, 14.0, 4.8 + who.to_f32() * 0.3, 7.0, 0.0, 0.0, 0.0, k * 16 + who + 41
+                    )
+                    for i in 0..n {
+                        let (l, r) = v.step()
+                        out[i * 2] += l
+                        out[i * 2 + 1] += r
+                    }
+                }
+            }
+        }
+        "kalimba" => {
+            // The tine hums, the box under it knocks
+            let t = blank(n)
+            let hz = midi_hz(midi[0])
+            t.strike(0, .Wood, hz, 1500.0, 0.35, 0.0, 0.8)
+            t.strike(0, .Metal, hz * 2.0, 260.0, 0.5, 0.0, 0.12)
+            t.strike(0, .Felt, 180.0, 40.0, 0.3, 0.0, 0.2)
+            out = taken(move t, n)
+        }
+        _ => {
+            // Strings: a strum rolls low to high, 14 ms apart
+            let bass = name == "upright"
+            for k in 0..midi.len {
+                let v = audio.PluckVoice.new()
+                let side = (k.to_f32() - (midi.len.to_f32() - 1.0) * 0.5) * 0.18
+                v.trigger(midi_hz(midi[k]).to_f32(), 0.85, side, if bass { 0.35 } else { 0.18 }, if bass { 0.4 } else { 0.28 }, if bass { 0.25 } else { 0.42 }, 0.0, k + 61)
+                for i in (k * 672)..n {
+                    let (l, r) = v.step()
+                    out[i * 2] += l
+                    out[i * 2 + 1] += r
+                }
+            }
+        }
+    }
+    release(mut out, lo(voiced_tail(name), 0.3))
+    fit(move out, voiced_peak(name, midi.len))
+}
+
+/// Set so each instrument is as loud as the classic ones beside it: a held chord sits under its own
+/// peaks more than a plucked note does.
+priv fn voiced_peak(name: str, notes: u64) -> f64 {
+    match name {
+        "moog" => 1.0
+        "kalimba" => 0.9
+        _ if notes == 1 => 0.8
+        _ => 1.5
+    }
+}

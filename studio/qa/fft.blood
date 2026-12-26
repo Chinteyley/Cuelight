@@ -1,0 +1,135 @@
+/// A planned complex FFT for any length: radix 2, 3, 4 and 5 steps, and a plain transform for
+/// other prime factors. Frame sizes here are 160, 200, 284 and 90 as often as powers of two.
+namespace studio.qa
+
+pub struct Fft {
+    pub n: u64
+    priv factors: Vec<u64>
+    /// `e^(-2 pi i k / n)`.
+    priv cos: Vec<f64>
+    priv sin: Vec<f64>
+}
+
+pub fn Fft.new(n: u64) -> Fft requires n > 0 {
+    let factors: Vec<u64> = []
+    let left = n
+    while left % 4 == 0 { factors.push(4); left = left / 4 }
+    let p: u64 = 2
+    while left > 1 {
+        if left % p == 0 { factors.push(p); left = left / p } else { p += 1 }
+    }
+    let cos: Vec<f64> = Vec.with_capacity(n)
+    let sin: Vec<f64> = Vec.with_capacity(n)
+    for k in 0..n {
+        let a = -2.0 * std.f64.PI * k.to_f64() / n.to_f64()
+        cos.push(std.f64.cos(a))
+        sin.push(std.f64.sin(a))
+    }
+    Fft { n, factors: move factors, cos: move cos, sin: move sin }
+}
+
+/// Transforms `re`/`im` in place. `tre`/`tim` are scratch of the same length.
+pub fn Fft.run(f: Fft, mut re: Vec<f64>, mut im: Vec<f64>, mut tre: Vec<f64>, mut tim: Vec<f64>)
+    requires re.len() == f.n && im.len() == f.n && tre.len() == f.n && tim.len() == f.n {
+    let l: u64 = 1
+    for p in f.factors {
+        let r = f.n / (l * p)
+        let wide = r * p
+        for k in 0..l {
+            let from = k * wide
+            if p == 4 { radix4(f, re, im, mut tre, mut tim, from, k * r, l * r, r) }
+            else if p == 2 { radix2(f, re, im, mut tre, mut tim, from, k * r, l * r, r) }
+            else { radix_any(f, re, im, mut tre, mut tim, from, k, l, p, r) }
+        }
+        std.mem.swap(mut re, mut tre)
+        std.mem.swap(mut im, mut tim)
+        l = l * p
+    }
+}
+
+/// Undoes [[Fft.run]], scaled by `1/n`.
+pub fn Fft.inverse(f: Fft, mut re: Vec<f64>, mut im: Vec<f64>, mut tre: Vec<f64>, mut tim: Vec<f64>)
+    requires re.len() == f.n && im.len() == f.n && tre.len() == f.n && tim.len() == f.n {
+    for i in 0..f.n { im[i] = -im[i] }
+    f.run(mut re, mut im, mut tre, mut tim)
+    let s = 1.0 / f.n.to_f64()
+    for i in 0..f.n { re[i] = re[i] * s; im[i] = -im[i] * s }
+}
+
+priv fn radix2(f: Fft, re: [f64], im: [f64], mut ore: [f64], mut oim: [f64], from: u64, to: u64, step: u64, r: u64) {
+    let c = f.cos[to]
+    let s = f.sin[to]
+    let are = re[from..from + r]
+    let aim = im[from..from + r]
+    let bre = re[from + r..from + 2 * r]
+    let bim = im[from + r..from + 2 * r]
+    for j in 0..r {
+        let xr = bre[j] * c - bim[j] * s
+        let xi = bre[j] * s + bim[j] * c
+        ore[to + j] = are[j] + xr
+        oim[to + j] = aim[j] + xi
+        ore[to + step + j] = are[j] - xr
+        oim[to + step + j] = aim[j] - xi
+    }
+}
+
+priv fn radix4(f: Fft, re: [f64], im: [f64], mut ore: [f64], mut oim: [f64], from: u64, to: u64, step: u64, r: u64) {
+    let c1 = f.cos[to]
+    let s1 = f.sin[to]
+    let c2 = f.cos[2 * to]
+    let s2 = f.sin[2 * to]
+    let c3 = f.cos[3 * to]
+    let s3 = f.sin[3 * to]
+    let are = re[from..from + r]
+    let aim = im[from..from + r]
+    let bre = re[from + r..from + 2 * r]
+    let bim = im[from + r..from + 2 * r]
+    let cre = re[from + 2 * r..from + 3 * r]
+    let cim = im[from + 2 * r..from + 3 * r]
+    let dre = re[from + 3 * r..from + 4 * r]
+    let dim = im[from + 3 * r..from + 4 * r]
+    for j in 0..r {
+        let br = bre[j] * c1 - bim[j] * s1
+        let bi = bre[j] * s1 + bim[j] * c1
+        let cr = cre[j] * c2 - cim[j] * s2
+        let ci = cre[j] * s2 + cim[j] * c2
+        let dr = dre[j] * c3 - dim[j] * s3
+        let di = dre[j] * s3 + dim[j] * c3
+        let pr = are[j] + cr
+        let pi = aim[j] + ci
+        let mr = are[j] - cr
+        let mi = aim[j] - ci
+        let qr = br + dr
+        let qi = bi + di
+        let nr = br - dr
+        let ni = bi - di
+        ore[to + j] = pr + qr
+        oim[to + j] = pi + qi
+        ore[to + step + j] = mr + ni
+        oim[to + step + j] = mi - nr
+        ore[to + 2 * step + j] = pr - qr
+        oim[to + 2 * step + j] = pi - qi
+        ore[to + 3 * step + j] = mr - ni
+        oim[to + 3 * step + j] = mi + nr
+    }
+}
+
+priv fn radix_any(f: Fft, re: [f64], im: [f64], mut ore: [f64], mut oim: [f64], from: u64, k: u64, l: u64, p: u64, r: u64) {
+    for out in 0..p {
+        let bin = k + out * l
+        let to = bin * r
+        for j in 0..r {
+            let sr = 0.0
+            let si = 0.0
+            for q in 0..p {
+                let w = (bin * q * r) % f.n
+                let xr = re[from + q * r + j]
+                let xi = im[from + q * r + j]
+                sr += xr * f.cos[w] - xi * f.sin[w]
+                si += xr * f.sin[w] + xi * f.cos[w]
+            }
+            ore[to + j] = sr
+            oim[to + j] = si
+        }
+    }
+}

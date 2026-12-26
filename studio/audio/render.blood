@@ -1,0 +1,257 @@
+/// The engine: a film and its sound files in, five stems, a mix and telemetry out.
+///
+/// ```blood
+/// let film = studio.audio.Film.from_json(sheet_bytes)?
+/// let files = read_each(film.files())          // the caller's job: nothing here touches the disk
+/// let take = studio.audio.render(film, move files)?
+/// let master = studio.audio.master(std.mem.take(mut take.mix), film.target_lufs)
+/// let drums = take.stem_wav(.Drums)
+/// ```
+namespace studio.audio
+
+/// Clips rendered at once, in samples: about 32 MB, enough to keep every core busy.
+priv const BATCH: u64 = 8_000_000
+/// Samples per parallel stamping job: small enough to stay in cache.
+priv const TILE: u64 = 32768
+
+/// A rendered film. Buses are interleaved stereo at 48 kHz except the mono bass, and a bus nothing
+/// played on is empty.
+pub struct Take {
+    pub samples: u64
+    drums: Vec<f32>
+    bass: Vec<f32>
+    music: Vec<f32>
+    foley: Vec<f32>
+    voice: Vec<f32>
+    track: Vec<f32>
+    /// `score.dynamics` per sample, or empty.
+    breath: Vec<f32>
+    /// The mix before mastering.
+    pub mix: Vec<f32>
+    /// `assets/telemetry.js`, complete.
+    pub telemetry_js: str
+}
+
+/// A bus being filled.
+priv struct Lane { id: Bus, ch: u64, samples: Vec<f32> }
+
+pub fn render(film: Film, move files: Vec<File>) -> Take needs { std.tasks.Tasks } fails { Error } {
+    let n = film.samples()
+    let spf = film.samples_per_frame
+    let plan = film.plan()?
+    let pal = plan.palette
+    let sounds = decode_all(move files)?
+    let pool = noise_pool(film.seed)
+
+    let track = TrackBus { samples: [], kick: [], motif: [] }
+    if film.track is .Some(t) {
+        let at = find_sound(sounds, t.file)?
+        // The track's own buffer becomes its bus, unless a cue plays the same file
+        let shared = false
+        for e in film.events { if e.file is .Some(f) && f == t.file { shared = true } }
+        let own = if shared { sounds[at].buf.samples.clone() } else { std.mem.take(mut sounds[at].buf.samples) }
+        track = cut_track(move own, t, n)
+    }
+
+    let lanes: Vec<Lane> = []
+    for id in [Bus.Drums, .Bass, .Music, .Foley, .KickTap, .SnareTap, .MotifTap] {
+        let used = false
+        for s in plan.stamps { if s.bus == id { used = true } }
+        for e in film.events { if id == .Foley && e.file.is_some() && !e.is_voice && !e.on_voice_bus { used = true } }
+        let ch: u64 = if id == .Drums || id == .Music || id == .Foley { 2 } else { 1 }
+        lanes.push(Lane { id, ch, samples: if used { Vec.filled(n * ch, 0.0) } else { [] } })
+    }
+    play(mut lanes, plan, pool)
+    let motif = (lanes.pop() ?? Lane.none()).samples
+    let snare = (lanes.pop() ?? Lane.none()).samples
+    let kick = (lanes.pop() ?? Lane.none()).samples
+    let foley = (lanes.pop() ?? Lane.none()).samples
+    let music = (lanes.pop() ?? Lane.none()).samples
+    let bass = (lanes.pop() ?? Lane.none()).samples
+    let drums = (lanes.pop() ?? Lane.none()).samples
+
+    let voice: Vec<f32> = []
+    for e in film.events {
+        if e.is_voice || (e.file.is_some() && e.on_voice_bus) {
+            if voice.is_empty() { voice = Vec.filled(n * 2, 0.0) }
+            place(mut voice, e, sounds)?
+        } else if e.file.is_some() {
+            place(mut foley, e, sounds)?
+        }
+    }
+    sounds = []
+
+    // Each bus goes through its own chain, so they run side by side
+    let reverb_mix = film.reverb_mix ?? pal.reverb_mix
+    let chains: Vec<Lane> = [
+        Lane { id: .Music, ch: 2, samples: move music }
+        Lane { id: .Foley, ch: 2, samples: move foley }
+        Lane { id: .Bass, ch: 1, samples: move bass }
+    ]
+    std.tasks.par_for_chunks_mut(mut chains, 1) { _, mut chunk =>
+        if chunk[0].id == .Foley {
+            reverb(mut chunk[0].samples, 0.08, 0.28)
+        } else {
+            if pal.tape > 0.0 { tape(mut chunk[0].samples, chunk[0].ch, pal.tape) }
+            darken(mut chunk[0].samples, chunk[0].ch, film.dynamics, spf)
+            if chunk[0].id == .Music { reverb(mut chunk[0].samples, reverb_mix, pal.rt60) }
+        }
+    }
+    bass = (chains.pop() ?? Lane.none()).samples
+    foley = (chains.pop() ?? Lane.none()).samples
+    music = (chains.pop() ?? Lane.none()).samples
+
+    darken(mut track.samples, 2, film.dynamics, spf)
+
+    let take = Take {
+        samples: n, drums: move drums, bass: move bass, music: move music, foley: move foley, voice: move voice
+        track: std.mem.take(mut track.samples), breath: breaths(film.dynamics, n, spf), mix: [], telemetry_js: ""
+    }
+    // Telemetry hears what the viewer hears: a breath quiets the kick, snare and motif too
+    dim(mut kick, take.breath)
+    dim(mut snare, take.breath)
+    dim(mut motif, take.breath)
+    take.mix = mix(take, kick, film, pal, pool)
+    add(mut kick, std.mem.take(mut track.kick))
+    add(mut motif, std.mem.take(mut track.motif))
+    take.telemetry_js = telemetry(take, kick, snare, motif, film)
+    take
+}
+
+priv fn Lane.none() -> Lane { Lane { id: .Drums, ch: 1, samples: [] } }
+
+priv fn dim(mut xs: Vec<f32>, by: [f32]) {
+    for i in 0..std.num.min(xs.len(), by.len) { xs[i] = xs[i] * by[i] }
+}
+
+priv fn add(mut xs: Vec<f32>, move more: Vec<f32>) {
+    if xs.is_empty() { xs = move more; return }
+    for i in 0..std.num.min(xs.len(), more.len()) { xs[i] = xs[i] + more[i] }
+}
+
+priv fn decode_all(move files: Vec<File>) -> Vec<Sound> needs { std.tasks.Tasks } fails { Error } {
+    let done = std.tasks.par_map_dynamic(files, 1) { f => try decode(f) }
+    let out: Vec<Sound> = []
+    for d in move done { out.push(d?) }
+    out
+}
+
+/// Renders every patch once and stamps it wherever it plays, a batch at a time.
+priv fn play(mut lanes: Vec<Lane>, plan: Plan, pool: [f32]) needs { std.tasks.Tasks } {
+    // Longest first, so no core is left with a long pad at the end
+    let order: Vec<(u64, u64)> = []
+    for i in 0..plan.patches.len() { order.push((plan.patches[i].frames(plan.palette), i)) }
+    order.sort_by { a, b => b.0.cmp(a.0) }
+    let next: u64 = 0
+    while next < order.len() {
+        let batch: Vec<u64> = []
+        let cost: u64 = 0
+        while next < order.len() && (batch.is_empty() || cost + order[next].0 * 2 <= BATCH) {
+            batch.push(order[next].1)
+            cost += order[next].0 * 2
+            next += 1
+        }
+        let clips = std.tasks.par_map_dynamic(batch, 1) { id => plan.patches[id].render(plan.palette, pool) }
+        let slot: Vec<u64> = Vec.filled(plan.patches.len(), std.u64.MAX)
+        for k in 0..batch.len() { slot[batch[k]] = k }
+        for lane in mut lanes {
+            let id = lane.id
+            let ch = lane.ch
+            let stamps = plan.stamps.filter { s => s.bus == id && slot[s.patch] != std.u64.MAX }
+            if stamps.is_empty() { continue }
+            std.tasks.par_for_chunks_mut(mut lane.samples, TILE * ch) { tile, mut out =>
+                for s in stamps { stamp(mut out, ch, tile * TILE, s, clips[slot[s.patch]]) }
+            }
+        }
+    }
+}
+
+/// Adds the part of `s` that falls in one tile, which starts at sample `base`.
+priv fn stamp(mut out: [f32], ch: u64, base: u64, s: Stamp, clip: Clip) {
+    let until = std.num.min(s.until, clip.frames()).to_i64()
+    let shift = s.at - base.to_i64()
+    let first = std.num.max(s.from.to_i64(), -shift)
+    let end = std.num.min(until, (out.len / ch).to_i64() - shift)
+    if first >= end { return }
+    let from = first.to_u64()
+    let count = (end - first).to_u64()
+    let to = (shift + first).to_u64()
+    let l = s.left.to_f32()
+    let r = s.right.to_f32()
+    let xs = clip.samples.view_of()
+    if ch == 1 {
+        if clip.stereo {
+            for i in 0..count { out[to + i] += (xs[(from + i) * 2] + xs[(from + i) * 2 + 1]) * 0.5 * l }
+        } else {
+            for i in 0..count { out[to + i] += xs[from + i] * l }
+        }
+    } else if !clip.stereo {
+        for i in 0..count {
+            out[(to + i) * 2] += xs[from + i] * l
+            out[(to + i) * 2 + 1] += xs[from + i] * r
+        }
+    } else if s.fold {
+        for i in 0..count {
+            let v = (xs[(from + i) * 2] + xs[(from + i) * 2 + 1]) * 0.5
+            out[(to + i) * 2] += v * l
+            out[(to + i) * 2 + 1] += v * r
+        }
+    } else {
+        for i in 0..count {
+            out[(to + i) * 2] += xs[(from + i) * 2] * l
+            out[(to + i) * 2 + 1] += xs[(from + i) * 2 + 1] * r
+        }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Stem { Drums, Bass, Music, Foley, Voice }
+
+pub const STEMS: [(str, Stem); 5] = [("drums", .Drums), ("bass", .Bass), ("music", .Music), ("foley", .Foley), ("voice", .Voice)]
+
+/// A stem as a 16-bit WAV, as heard: after `score.dynamics`, with any finished track in the music.
+pub fn Take.stem_wav(t: Take, stem: Stem) -> Vec<u8> needs { std.tasks.Tasks } {
+    let none: Vec<f32> = []
+    match stem {
+        .Drums => wav(t.samples, t.drums, 2, none, t.breath)
+        .Bass => wav(t.samples, t.bass, 1, none, t.breath)
+        .Music => wav(t.samples, t.music, 2, t.track, t.breath)
+        .Foley => wav(t.samples, t.foley, 2, none, none)
+        .Voice => wav(t.samples, t.voice, 2, none, none)
+    }
+}
+
+/// `n` samples of `(bus + more) * breath` as a 16-bit stereo WAV; an empty slice is silence, or no
+/// change for `breath`. Written straight into the file: `audio.encode_wav_pcm16` wants a second copy
+/// of the film as `i16`, and its other encoders add dither, which would change every take.
+priv fn wav(n: u64, bus: [f32], ch: u64, more: [f32], breath: [f32]) -> Vec<u8> needs { std.tasks.Tasks } {
+    let size = (n * 4).to_u32()
+    let head = std.bytes.Bytes.with_capacity(44)
+    head.push_str("RIFF")
+    head.push_u32_le(36 + size)
+    head.push_str("WAVEfmt ")
+    head.push_u32_le(16)
+    head.push_u16_le(1)
+    head.push_u16_le(2)
+    head.push_u32_le(RATE)
+    head.push_u32_le(RATE * 4)
+    head.push_u16_le(4)
+    head.push_u16_le(16)
+    head.push_str("data")
+    head.push_u32_le(size)
+    let out: Vec<u8> = Vec.filled(44 + n * 4, 0)
+    for i in 0..44u64 { out[i] = head.byte(i) }
+    if bus.len == 0 && more.len == 0 { return out }
+    std.tasks.par_for_chunks_mut(mut out.items.slice_mut(44, 44 + n * 4), TILE * 4) { tile, mut chunk =>
+        for k in 0..(chunk.len / 2) {
+            let at = tile * TILE * 2 + k
+            let v: f32 = if bus.len == 0 { 0.0 } else if ch == 1 { bus[at / 2] } else { bus[at] }
+            if more.len > 0 { v += more[at] }
+            if breath.len > 0 { v = v * breath[at / 2] }
+            let q = std.f64.floor(std.f64.clamp(v.to_f64(), -1.0, 1.0) * 32767.0 + 0.5).to_i16().to_u16()
+            chunk[k * 2] = q.to_u8()
+            chunk[k * 2 + 1] = (q >> 8).to_u8()
+        }
+    }
+    out
+}

@@ -1,12 +1,15 @@
 # Launch Studio
 
-Drop-in viral launch & hackathon video toolkit powered by **HyperFrames** + a **frame-locked single-source-of-truth AV engine**.
+Drop-in viral launch & hackathon video toolkit for agents. One native program draws 2D and path-traced 3D, composes and masters the sound, renders, and checks the finished film, all from one cue sheet. It is written in [Blood](https://github.com/anomalyco/blood) and draws on the GPU: no browser and no Blender.
 
 ## Install & Verify
 
-Needs `bun`, `ffmpeg` and `uv`. `agent-browser` and `ba` (Blender shots) are optional; `launch doctor` reports what is missing.
+Needs an Apple Silicon Mac, Blood 0.0.23, `ffmpeg` and `uv`. `bun`, `hyperframes` and `ba` are only for films made with the older browser engine; `agent-browser` captures live pages. `launch doctor` reports what is missing.
 
 ```bash
+# Blood: https://github.com/anomalyco/blood#install
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh
+
 gh repo clone Chinteyley/launch-studio ~/code/launch
 mkdir -p ~/.agents/skills ~/.claude/skills ~/.local/bin
 
@@ -15,7 +18,7 @@ for s in launch-studio x-post; do
   ln -sfn ~/code/launch/skills/$s ~/.agents/skills/$s
   ln -sfn ../../.agents/skills/$s ~/.claude/skills/$s
 done
-ln -sfn ~/code/launch/engine/bin/launch.ts ~/.local/bin/launch   # must be on PATH
+ln -sfn ~/code/launch/studio/launch ~/.local/bin/launch   # must be on PATH; builds itself on first use
 
 launch doctor
 ```
@@ -28,13 +31,16 @@ Keys stay outside the repo: `ELEVENLABS_API_KEY` (or `~/.config/launch/secrets.e
 # 1. Scan any project repo or screen recording -> brief.json + sourced facts.md
 launch intake /path/to/your-project --out ~/code/launch/films/my-project
 
-# 2. Scaffold an offline HyperFrames film with Cue/Tel runtime + UIStage + Kinetic + Soul
-launch new my-project --template x-launch --aspect 4:5
+# 2. Scaffold a film: cues.json + scene/scene.blood
+launch new my-project --bpm 112.5 --style organic --size 1080x1350
 
-# 3. Compile cues.json -> cues.resolved.json + studio 4-stem soundtrack.wav + telemetry.js
+# 3. Compile cues.json -> cues.resolved.json + soundtrack.wav + telemetry
 launch audio ~/code/launch/films/my-project
 
-# 4. Lint (zero hardcoded timestamps + hyperframes check), verify random-order seek determinism, and GPU-render 60fps MP4
+# 4. Look while you draw (about a second each), then render 60fps with motion blur
+launch parts kit
+launch still ~/code/launch/films/my-project win.1+0.4
+launch sheet ~/code/launch/films/my-project win.1..win.1+0.6/12
 launch render ~/code/launch/films/my-project
 
 # 5. Run decoded-MP4 Video QA + AV-Sync transient verification
@@ -58,7 +64,8 @@ launch voice <dir>
 
 ## Layout
 
-- `skills/launch-studio/` — main drop-in skill + references (`av-lock.md`, `editing.md`, `sound.md`, `type.md`, `x-launch.md`, `hackathon.md`, `soul.md`, `hyperframes-engine.md`, `capture.md`)
+- `skills/launch-studio/` — main drop-in skill + references (`av-lock.md`, `editing.md`, `sound.md`, `type.md`, `x-launch.md`, `hackathon.md`, `soul.md`, `native.md`, `capture.md`)
 - `skills/x-post/` — companion human-voice X post writer
-- `engine/` — `bin/launch.ts` CLI, `cues/compile.ts`, `audio/synth.ts` (palettes), `audio/eleven.ts` (ElevenLabs), `intake/scan.ts`, `components/` (`cue-runtime.js`, `ui-stage.js`, `kinetic-type.js`, `soul-canvas.js`), and `scripts/` (`video_qa.py`, `av_sync.py`, `seams.py`, `master_audio.py`)
+- `studio/` — the engine: `cues`, `audio`, `draw` (2D canvas and video), `world` (3D), `kit` (ready-made parts), `film`, `qa`, `cli`; rules for working on it are in `studio/AGENTS.md`
+- `engine/` — the older browser engine, kept for films that have `assets/scene.js`, and the Python scripts both use
 - `films/`, `studies/` — generated film workspaces and reference studies (local only, ignored by git)

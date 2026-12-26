@@ -1,0 +1,80 @@
+namespace draw
+
+priv fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 1e-6 }
+
+test "a tilted card maps back to where it came from" {
+    let m = Mat.shift(540.0, 900.0).mul(Mat.turn(0.4)).mul(Mat.tilt(0.3, -0.7, 1600.0)).mul(Mat.scale(2.0, 2.0))
+    let p = m.at(37.0, -81.0)
+    let back = m.inverse().at(p.0, p.1)
+    assert near(back.0, 37.0) && near(back.1, -81.0)
+}
+
+test "a picture covers its box or sits inside it" {
+    let box = rect(0.0, 0.0, 100.0, 100.0)
+    assert box.fit(200.0, 100.0, true) == rect(-50.0, 0.0, 200.0, 100.0)
+    assert box.fit(200.0, 100.0) == rect(0.0, 25.0, 100.0, 50.0)
+}
+
+/// Two lists of one square, the second moved by `dx`.
+priv fn moved(dx: f64, turn: f64 = 0.0) -> Option<f64> {
+    let a = Canvas.new(400.0, 400.0)
+    let b = Canvas.new(400.0, 400.0)
+    a.shift(200.0, 200.0)
+    b.shift(200.0 + dx, 200.0)
+    b.turn(turn)
+    a.rect(around(0.0, 0.0, 100.0, 100.0), ink(WHITE))
+    b.rect(around(0.0, 0.0, 100.0, 100.0), ink(WHITE))
+    motion_between(a, b)
+}
+
+test "motion between two frames is the farthest any corner travels" {
+    assert moved(0.0) == .Some(0.0)
+    assert near(moved(30.0) ?? 0.0, 30.0)
+    // A quarter turn carries each corner along one side of the square.
+    assert std.f64.abs((moved(0.0, std.f64.PI * 0.5) ?? 0.0) - 100.0) < 1e-3
+}
+
+priv fn wiped(w: f64) -> Canvas {
+    let c = Canvas.new(400.0, 400.0)
+    c.scale(2.0)
+    c.clip(rect(0.0, 0.0, w, 100.0))
+    c.fill(ink(WHITE))
+    c
+}
+
+test "a moving clip counts as motion" {
+    assert near(motion_between(wiped(50.0), wiped(60.0)) ?? 0.0, 20.0)
+}
+
+test "lists of different things can't be matched" {
+    let a = Canvas.new(100.0, 100.0)
+    let b = Canvas.new(100.0, 100.0)
+    a.fill(ink(WHITE))
+    assert motion_between(a, b) is .None
+}
+
+test "a group leaves nothing behind" {
+    let c = Canvas.new(100.0, 100.0)
+    c.group() { mut c => c.shift(40.0, 0.0); c.fade(0.0) }
+    let p = c.place(1.0, 2.0)
+    assert near(p.0, 1.0) && near(p.1, 2.0)
+    c.fill(ink(WHITE))
+    assert c.insts.len() == 1
+}
+
+test "a still stretch is held and a moving one is drawn at several instants" {
+    provide { std.sys.Host, Live } {
+        let dir = std.r#test.TempDir.with_prefix("render")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let f = Format { w: 64, h: 64, fps: 60, frames: 6 }
+        let got = f.record(dir.join("a.mp4")?) { at, mut c =>
+            c.fill(ink(BLACK))
+            c.rect(rect(std.f64.max(0.0, at.frames_since(3)) * 12.0, 0.0, 8.0, 8.0), ink(WHITE))
+        }?
+        assert got.frames == 6
+        // Frames 1 and 2 repeat frame 0. The last three travel 6 pixels with the shutter open.
+        assert got.held == 2
+        assert got.instants == 1 + 3 * 5
+        assert std.sys.Fs.exists(dir.join("a.mp4")?)?
+    }
+}

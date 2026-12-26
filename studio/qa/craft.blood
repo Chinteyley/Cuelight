@@ -1,0 +1,199 @@
+/// Two complaints viewers make that the picture itself can answer: grain laid over the whole frame,
+/// and big fast moves with no motion blur. Both only ever warn.
+namespace studio.qa
+
+/// Frames between two readings of the grain, and of the fast moves.
+priv const GRAIN_EVERY: u64 = 24
+priv const TRAVEL_EVERY: u64 = 6
+
+pub struct Craft {
+    grain: Vec<Craft.Grain>
+    travel: Vec<Craft.Travel>
+}
+
+/// How much of the still picture flickers between two frames.
+@derive(Copy)
+priv struct Craft.Grain { at: u64, share: f64, level: f64 }
+
+/// A frame where something large moves fast.
+@derive(Copy)
+priv struct Craft.Travel {
+    at: u64
+    /// Pixels it moves per frame, at the film's own width.
+    step: f64
+    /// Edge steepness along the move times the step. A 180° shutter spreads an edge over half the
+    /// step, which makes this 2; an edge that stays sharp makes it grow with the speed.
+    sharp: f64
+}
+
+pub fn Craft.new() -> Craft { Craft { grain: [], travel: [] } }
+
+/// Takes frame `i` (luma `now`, after `was`) with the 240-wide copies of both. `stir` is their mean
+/// change, `cut` whether the frame may start a new shot.
+pub fn Craft.see(mut c: Craft, i: u64, l: Layout, was: [u8], now: [u8], small_was: [u8], small: [u8], stir: f64, cut: bool)
+    requires was.len() >= l.w * l.h && now.len() >= l.w * l.h && small_was.len() >= MOTION_W * l.motion_h && small.len() >= MOTION_W * l.motion_h {
+    if cut { return }
+    if i % GRAIN_EVERY == 0 { if grain_of(l, was, now) is .Some(g) { c.grain.push(Craft.Grain { at: i, share: g.0, level: g.1 }) } }
+    if i % TRAVEL_EVERY == 0 && stir > 0.008 && l.motion_h > 5 {
+        if travel_of(l, was, now, small_was, small) is .Some(t) { c.travel.push(Craft.Travel { at: i, step: t.0, sharp: t.1 }) }
+    }
+}
+
+/// Share of the still 16 px blocks that flicker, and their median flicker in luma steps. `.None`
+/// when too little of the frame holds still to tell.
+priv fn grain_of(l: Layout, was: [u8], now: [u8]) -> Option<(f64, f64)> {
+    let levels: Vec<f64> = []
+    let noisy: u64 = 0
+    let blocks = (l.w / 16) * (l.h / 16)
+    for by in 0..l.h / 16 {
+        for bx in 0..l.w / 16 {
+            let sum: i64 = 0
+            let square: i64 = 0
+            let light: u64 = 0
+            let rough: u64 = 0
+            for y in 0..16 {
+                let at = (by * 16 + y) * l.w + bx * 16
+                let a = was[at..at + 16]
+                let b = now[at..at + 16]
+                for x in 0..16 {
+                    let d = b[x].to_i64() - a[x].to_i64()
+                    sum += d
+                    square += d * d
+                    light += a[x].to_u64()
+                }
+                // Steps to the pixel on the right and below, within the block.
+                for x in 0..15 { let d = a[x + 1].to_i64() - a[x].to_i64(); rough += (d * d).to_u64() }
+                if y < 15 {
+                    let below = was[at + l.w..at + l.w + 16]
+                    for x in 0..16 { let d = below[x].to_i64() - a[x].to_i64(); rough += (d * d).to_u64() }
+                }
+            }
+            let avg = sum.to_f64() / 256.0
+            if std.f64.abs(avg) >= 0.6 || light <= 18 * 256 || light >= 230 * 256 { continue }
+            let level = std.f64.sqrt(std.f64.max(0.0, square.to_f64() / 256.0 - avg * avg))
+            levels.push(level)
+            // Texture that drifts under a slow camera changes far less than its own steps; grain is all steps.
+            if level > 0.7 && level > 0.5 * std.f64.sqrt(rough.to_f64() / 480.0) { noisy += 1 }
+        }
+    }
+    if levels.len() * 10 < blocks || levels.len() == 0 { return .None }
+    .Some((noisy.to_f64() / levels.len().to_f64(), median(levels)))
+}
+
+priv fn small_plane(g: [u8], h: u64) -> Plane requires g.len() >= MOTION_W * h { Plane { w: MOTION_W, h, px: [v.to_f32() for v in g[0..MOTION_W * h]] } }
+
+/// Step and sharpness of the large fast movers in a frame, `.None` when there are none.
+priv fn travel_of(l: Layout, was: [u8], now: [u8], small_was: [u8], small: [u8]) -> Option<(f64, f64)> requires l.motion_h > 5 {
+    let h = l.motion_h
+    let flow = Fits.of(small_plane(small, h)).flow(Fits.of(small_plane(small_was, h)))
+    let scale = l.w.to_f64() / MOTION_W.to_f64()
+    let side = l.w / 27 / 2 * 2
+    let steps: Vec<f64> = []
+    let sharps: Vec<f64> = []
+    let all: u64 = 0
+    let y: u64 = 8
+    while y + 8 < h {
+        let x: u64 = 8
+        while x + 8 < MOTION_W {
+            all += 1
+            let at = 2 * (y * MOTION_W + x)
+            let vx = flow.px[at].to_f64() * scale
+            let vy = flow.px[at + 1].to_f64() * scale
+            let step = std.f64.sqrt(vx * vx + vy * vy)
+            if step > 0.012 * l.w.to_f64() && step < 0.12 * l.w.to_f64() {
+                let cx = (x.to_f64() * scale).to_u64()
+                let cy = (y.to_f64() * scale).to_u64()
+                if sharpness(l, was, now, cx, cy, side, vx, vy) is .Some(s) { steps.push(step); sharps.push(s * step) }
+            }
+            x += 8
+        }
+        y += 8
+    }
+    if sharps.len() * 25 < all || sharps.len() == 0 { return .None }
+    .Some((median(steps), median(sharps)))
+}
+
+/// The steepest edge along the move in one patch, as a share of the patch's contrast per pixel.
+/// `.None` for a flat patch, or one the flow doesn't explain (held copy over a moving ground).
+priv fn sharpness(l: Layout, was: [u8], now: [u8], cx: u64, cy: u64, side: u64, vx: f64, vy: f64) -> Option<f64> {
+    let half = side / 2
+    let x0 = cx.to_i64() - half.to_i64()
+    let y0 = cy.to_i64() - half.to_i64()
+    let dx = std.f64.round_ties_even(vx).to_i64()
+    let dy = std.f64.round_ties_even(vy).to_i64()
+    let n = side.to_i64()
+    let w = l.w.to_i64()
+    let h = l.h.to_i64()
+    if x0 < 1 || y0 < 1 || x0 + n + 1 >= w || y0 + n + 1 >= h { return .None }
+    if x0 + dx < 0 || y0 + dy < 0 || x0 + dx + n >= w || y0 + dy + n >= h { return .None }
+    let lo: u8 = 255
+    let hi: u8 = 0
+    let held: u64 = 0
+    let moved: u64 = 0
+    let step = std.f64.sqrt(vx * vx + vy * vy)
+    let ux = vx / step
+    let uy = vy / step
+    // Edge steepness, in quarter steps of luma.
+    let hist = Vec.filled<u64>(1024, 0)
+    for y in 0..side {
+        let row = (y0.to_u64() + y) * l.w + x0.to_u64()
+        let from = ((y0 + dy).to_u64() + y) * l.w + (x0 + dx).to_u64()
+        let here = now[row - 1..row + side + 1]
+        let up = now[row - l.w..row - l.w + side]
+        let down = now[row + l.w..row + l.w + side]
+        let still = was[row..row + side]
+        let came = was[from..from + side]
+        for x in 0..side {
+            let v = here[x + 1]
+            if v < lo { lo = v }
+            if v > hi { hi = v }
+            held += (if v > still[x] { v - still[x] } else { still[x] - v }).to_u64()
+            moved += (if v > came[x] { v - came[x] } else { came[x] - v }).to_u64()
+            let g = (here[x + 2].to_f64() - here[x].to_f64()) * 0.5 * ux + (down[x].to_f64() - up[x].to_f64()) * 0.5 * uy
+            hist[std.num.min(1023, (std.f64.abs(g) * 4.0).to_u64())] += 1
+        }
+    }
+    if hi < lo || hi - lo < 40 || moved * 2 > held { return .None }
+    let left = side * side / 200
+    let k: u64 = 1023
+    while k > 0 && hist[k] <= left { left -= hist[k]; k -= 1 }
+    if k < 12 { return .None }
+    .Some(k.to_f64() / 4.0 / (hi - lo).to_f64())
+}
+
+/// Share of the still picture that has to flicker, and by how much, to read as grain over the whole
+/// frame. Films with `noise` in their encode start at 0.65 and 1.3 luma steps; the worst film
+/// without it, a slow camera over textured 3D, reads 0.40 and 0.6.
+priv const GRAINY: f64 = 0.52
+priv const GRAIN_STEP: f64 = 0.95
+
+pub fn Craft.grain(c: Craft) -> (f64, f64) { (median([g.share for g in c.grain]), median([g.level for g in c.grain])) }
+
+/// Judged frames, median step and median sharpness.
+pub fn Craft.travel(c: Craft) -> (u64, f64, f64) { (c.travel.len(), median([t.step for t in c.travel]), median([t.sharp for t in c.travel])) }
+
+pub fn Craft.findings(c: Craft) -> Vec<Finding> {
+    let out: Vec<Finding> = []
+    let g = c.grain()
+    if g.0 >= GRAINY && g.1 >= GRAIN_STEP {
+        let first: Option<u64> = .None
+        for x in c.grain { if first.is_none() && x.share >= GRAINY { first = .Some(x.at) } }
+        out.push(Finding {
+            check: "look.grain", severity: .Warn, at_frame: first,
+            message: "${percent(g.0)} of the still picture flickers from frame to frame (${fix(g.1, 1)} luma steps): grain lies over the whole frame",
+            fix: "take the grain off the frame and keep texture on the one real material that has it (treatment.md, \"Shine and texture\"); for render noise, raise the samples or denoise",
+        })
+    }
+    out
+}
+
+/// The readings in one line, whether or not they warn. Fast moves never do: with a 180° shutter they
+/// measure 2.1 to 3.9 and without one 5.2 and up, but UI that should stay sharp reads the same.
+pub fn Craft.line(c: Craft) -> str {
+    let g = c.grain()
+    let t = c.travel()
+    let moves = if t.0 == 0 { "no large fast moves" } else { "fast moves on ${t.0} readings, ${fix(t.1, 0)} px a frame, sharpness ${fix(t.2, 1)}" }
+    "grain on ${percent(g.0)} of the still picture (${fix(g.1, 2)} luma steps); $moves"
+}
+
+pub fn seconds(frame: u64, fps: f64) -> str { "${fix(frame.to_f64() / std.f64.max(fps, 1.0), 2)}s" }

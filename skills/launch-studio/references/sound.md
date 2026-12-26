@@ -75,7 +75,7 @@ A lead line is a motif: 3–5 notes, repeated and varied. Land its highest note 
 
 - **Opening:** the first 2 s are heard. A cue, a bed, or the music reaches within 3 LU of the film's level on the hook, so a muted-then-unmuted viewer hears something right away.
 - **Peak:** the product at its most capable lands on the loudest bars, on a downbeat. Lift into it with a section change (for example `groove` → `drive`), a chord change, or a held breath before it (`editing.md` §4: drop the music before the reveal).
-- **Declare it:** `treatment.payoffShape` is `lift`, `release` or `hold`, and `av_sync.py` checks the score stems (not the whole mix) for that shape on the payoff.
+- **Declare it:** `treatment.payoffShape` is `lift`, `release` or `hold`, and `launch qa` checks the score stems (not the whole mix) for that shape on the payoff.
 - **Release:** a film whose payoff is relief (calm, sleep, a burden lifted) can drop out of its loudest bars onto the peak instead. Put a cue on that downbeat so the moment is still heard.
 - **Lockup:** the closing lockup lands on the final downbeat. The picture holds through the ring-out: at most 4 s, with the name at rest for at least 2 s. A fade only starts after the last beat, never over a beat.
 
@@ -118,9 +118,9 @@ Pick by ear when you can: `launch audition <dir>` (after a render) writes the sa
 - A breath opens before a `lift` payoff, and the score drops onto a `release`.
 - The closing act sits on the tonic and rings out.
 
-Pass `{ "arrange": { "key": "...", "progression": ["i","VI","III","VII"], "motif": [0,2,4,3] } }` to steer it. `audio.hit` adds a composed response on any event: a chord `stab`, a lead `accent`, or a `drop` (the whole score stops for the beat before it). Stabs and accents land on the foley stem, so they still sound over a fitted track; with no chord under the event they voice the tonic triad of `score.key` / `treatment.key` (no key at all is a compile error).
+Pass `{ "arrange": { "key": "...", "progression": ["i","VI","III","VII"], "motif": [0,2,4,3], "bassGain": 0.26 } }` to steer it. Raise `bassGain` for a heavier low end; the whole master gets quieter for it. `audio.hit` adds a composed response on any event: a chord `stab`, a lead `accent`, or a `drop` (the whole score stops for the beat before it). Stabs and accents land on the foley stem, so they still sound over a fitted track; with no chord under the event they voice the tonic triad of `score.key` / `treatment.key` (no key at all is a compile error).
 
-`launch track` measures the file's tempo and first downbeat (`track_map.py`). It stretches the file up to ±8% to the cue sheet's BPM, trims it so the first downbeat is frame 0, writes `assets/music/track.wav`, and sets `score.track`. A track further than 8% away is refused, with the nearest whole-frame BPM to switch to. Remove the score's sections and chords unless you want them layered on top. `Tel.kick` and `Tel.motif` then read the track's low band and upper mids, so the scene still reacts to it.
+`launch track` measures the file's tempo and first downbeat (`track_map.py`). It stretches the file up to ±8% to the cue sheet's BPM, trims it so the first downbeat is frame 0, writes `assets/music/track.wav`, and sets `score.track`. A track further than 8% away is refused, with the nearest whole-frame BPM to switch to. Remove the score's sections and chords unless you want them layered on top. `tel.kick` and `tel.motif` then read the track's low band and upper mids, so the scene still reacts to it.
 
 An ambient bed with no beat (rain, drone, soundscape) has no grid to fit: `launch track <dir> bed.wav --free` places it unstretched from its first sound (`gen music` falls back to this automatically), and the film's cues follow the picture instead of a pulse.
 
@@ -139,6 +139,28 @@ Most X launches stay **text-first**: the feed autoplays muted, and fast type rea
 | Voice, audio, or AI-assistant products: the voice *is* the product | Films whose rhythm comes from cuts and foley |
 | Explaining a mechanism needs more than ~15 words | Anything that reads fine muted |
 
+### What a line says
+
+A line adds what the picture can't show: a motive, a consequence, a feeling, or a fact off screen. Four rules:
+
+1. **Someone with a stake says it.** A user, a parent, the shop owner, the product as a character. Name them in `treatment.voice` with what they want.
+2. **Never describe the picture.** If a viewer with the sound off already knows it, cut the line.
+3. **Never announce** the video, the product or its category: no "Introducing", "Meet", "Say hello to", "Welcome to" or "In this video". The product is implied by what the speaker does with it.
+4. **Never read the on-screen copy.** Captions of the line are fine; a headline with the same words is not.
+
+| On screen | Before | After | What it adds |
+| --- | --- | --- | --- |
+| Coins fall into a phone | "Coins that come back." | "That's Friday's coffee paid for." | Consequence |
+| The app opens | "Introducing M Super." | "Mum stopped asking me to stop by the shop." | Motive |
+| An order is marked ready | "Your order's ready." | "I'm still in my slippers." | Feeling |
+| A missed call on a phone | "She missed a call from Dad." | "Dad called. I let it ring." | A choice only she knows about |
+
+Read the script without the picture: it should sound like a person talking about their life, not a list of features. Then watch muted: if the voice added nothing, make the film text-only.
+
+`launch lint` warns when a line opens like an announcer, and when at least 80% of its words are already on screen while it plays ("eight" matches "8"). It skips the line's own caption (`visual.kind: "caption"`, or `visual.text` on the voice event itself) and one-word lines.
+
+### Producing it
+
 **Always burn in captions when there's voice.** Most viewers start muted, and the captions are copy (`type.md`).
 
 **Authoring.**
@@ -151,7 +173,7 @@ Most X launches stay **text-first**: the feed autoplays muted, and fast type rea
 ```
 
 - `launch voice <dir>` generates one take per line (ElevenLabs `eleven_v4`, character timestamps). Takes are cached in `assets/voice/` by text, voice, and settings, so only changed lines are regenerated. `eleven_v4` ignores `speed` (the compiler rejects it); pace a line with punctuation and line breaks, or switch `voice.model` to `eleven_multilingual_v2`. Each take records where speech starts in the file, and the line is placed so speech starts on its frame. It needs `ELEVENLABS_API_KEY` (env, or `~/.config/launch/secrets.env`).
-- **Captions:** `Cue.words(id)` gives `[{ w, t, endT }]` on the film clock, and `Cue.wordAt(t, id)` the word being spoken. `Tel.voice(t)` is the voice's envelope.
+- **Captions:** the kit's `captions` sets them from the word timings; `cue.words(e)` and `cue.word_at(at, e)` give those for your own. `tel.voice(at)` is the voice's envelope.
 - **Event length:** a voice event's `durFrames` defaults to the take's length. Lint warns when a line runs into the next one, and when a line has no current take.
 - **Ducking:** music and bass duck by `voiceDuckDb` under speech, and drums duck partly.
 - **Writing for the ear:**
@@ -164,7 +186,7 @@ Most X launches stay **text-first**: the feed autoplays muted, and fast type rea
 
 ## Levels
 
-- `launch audio` masters to `masterTargetLufs` (default −13.5 LUFS) with a −2.5 dBTP WAV ceiling, and `video_qa.py` holds the encoded MP4 to −16 to −13 LUFS and ≤ −1.0 dBTP.
+- `launch audio` masters to `masterTargetLufs` (default −13.5 LUFS) with a −2.5 dBTP WAV ceiling, and `launch qa` holds the encoded MP4 to −16 to −13 LUFS and ≤ −1.0 dBTP.
 - A cue stacked on the peak's kick can push the true peak over after the AAC encode. Trim that cue 1–2 dB rather than moving it off the beat.
 - Voice should sit clearly over the music. If `qa-phone.mp4` makes words hard to follow, raise `voiceDuckDb` (10–12) before raising the voice.
 
@@ -177,4 +199,4 @@ Most X launches stay **text-first**: the feed autoplays muted, and fast type rea
 - Does any cue grate?
 - Is every voice word clear on the phone preview?
 
-Write its answers in the film notes. Timing is `av_sync.py`'s job.
+Write its answers in the film notes. Timing is `launch qa`'s job.

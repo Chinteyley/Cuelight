@@ -1,0 +1,238 @@
+/// A terminal that is used and an editor that is typed in. Both are windows, drawn in points.
+///
+/// ```blood
+/// let script = [Say.Run("pomelo sync"), Say.Print("Reading 38 orders"), Say.Good("Done in 1.2 s")]
+/// terminal(mut c, rect(80.0, 400.0, 920.0, 600.0), script, cue.since(at, run))
+/// let done = terminal_times(script)[2]                            // when "Done" prints: cue the chime
+/// editor(mut c, rect(80.0, 300.0, 920.0, 900.0), SOURCE, file: "sync.ts", shown: typed(SOURCE, t), mark: (4, 6))
+/// ```
+namespace kit
+
+/// One thing that happens in a terminal.
+pub enum Say {
+    /// A command, typed by hand at the prompt.
+    Run { text: str },
+    Print { text: str },
+    Quiet { text: str },
+    Good { text: str },
+    Bad { text: str },
+    /// Seconds in which nothing prints.
+    Wait { seconds: f64 },
+    /// Nothing more until this second on the clock of `t`, so what follows lands on a cue.
+    At { seconds: f64 },
+    /// The prompt from here on: a program that asks, another folder, another machine.
+    Prompt { text: str },
+}
+
+pub struct Terminal {
+    pub title: str = "Terminal"
+    pub dark: bool = true
+    pub scale: f64 = 2.4
+    pub size: f64 = 14.0
+    pub prompt: str = "~ %"
+    pub typing: Typing = Typing { speed: 12.0 }
+}
+
+/// When each step starts, on the clock of `t`. Hang a key burst, a chime or the next shot on it.
+pub fn terminal_times(script: [Say], how: Terminal = Terminal {}) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let t = 0.0
+    for i in 0..script.len() {
+        out.push(t)
+        t = if script[i] is .At { seconds } { std.f64.max(t, seconds) } else { t + step_time(script, i, how) }
+    }
+    out
+}
+
+priv fn step_time(script: [Say], i: u64, how: Terminal) -> f64 {
+    match script[i] {
+        // The line, a glance at it, then return.
+        .Run { text } => typing_time(text, Typing { seed: how.typing.seed + i.to_u32(), wait: 0.25, ..how.typing }) + 0.45
+        .Wait { seconds } => seconds
+        .At { .. } | .Prompt { .. } => 0.0
+        _ => 0.09
+    }
+}
+
+/// The prompt that step `i` is typed at.
+priv fn prompt_at(script: [Say], i: u64, how: Terminal) -> str {
+    let out = how.prompt.clone()
+    for j in 0..i { if script[j] is .Prompt { text } { out = text.clone() } }
+    out
+}
+
+priv fn silent(s: Say) -> bool { match s { .Wait { .. } | .At { .. } | .Prompt { .. } => true, _ => false } }
+
+/// When the script is done and the prompt comes back, and when the terminal last did something,
+/// which the caret blinks from. A command is done at its return, a wait when it is over, and a
+/// program ends half a second after the last line it prints.
+priv fn prompt_back(script: [Say], how: Terminal) -> (f64, f64) {
+    let n = script.len()
+    // A change of prompt takes no time: it is the step before it that has to end.
+    while n > 0 && script[n - 1] is .Prompt { .. } { n -= 1 }
+    if n == 0 { return (0.0, 0.0) }
+    let start = terminal_times(script, how)[n - 1]
+    match script[n - 1] {
+        .Run { .. } | .Wait { .. } => { let end = start + step_time(script, n - 1, how); (end, end) }
+        .At { seconds } => { let end = std.f64.max(start, seconds); (end, end) }
+        _ => (start + 0.5, start)
+    }
+}
+
+/// A terminal window working through `script`. It scrolls by whole lines when it is full.
+pub fn terminal(mut c: draw.Canvas, r: draw.Rect, script: [Say], t: f64, move how: Terminal = Terminal {}) needs { draw.Stage } {
+    let times = terminal_times(script, how)
+    let k = skin(how.dark)
+    let ground = if how.dark { hex(0x17181B) } else { hex(0xFCFCFD) }
+    let face = font("mono", how.size, weight: 450.0)
+    let bold = font("mono", how.size, weight: 700.0)
+    window(mut c, r, title: how.title.clone(), dark: how.dark, scale: how.scale, ground: ground) { c, r =>
+        let pad = 14.0
+        let step = how.size * 1.5
+        let wide = r.w - pad * 2.0
+        let tall = 0.0
+        for i in 0..script.len() {
+            if t < times[i] { break }
+            if !silent(script[i]) { tall += said_height(script[i], prompt_at(script, i, how), face, wide, step) }
+        }
+        c.clip(rect(0.0, pad - 3.0, r.w, r.h))
+        let (back, quiet) = prompt_back(script, how)
+        let next = t >= back
+        if next { tall += step }
+        let over = std.f64.max(0.0, tall - (r.h - pad * 2.0))
+        let y = pad - std.f64.ceil(over / step) * step
+        for i in 0..script.len() {
+            if t < times[i] { break }
+            if silent(script[i]) { continue }
+            let prompt = prompt_at(script, i, how)
+            let high = said_height(script[i], prompt, face, wide, step)
+            if y < pad - 1.0 {
+                y += high
+                continue
+            }
+            let text = said(script[i])
+            match script[i] {
+                .Run { .. } => {
+                    let _ = c.text(prompt, r.x + pad, y + step * 0.72, bold, ink(k.good))
+                    let x = after(prompt, face)
+                    let last = if i + 1 < script.len() { t < times[i + 1] } else { !next }
+                    type_on(mut c, text, rect(r.x + pad + x, y + step * 0.72 - ascent_of(face), wide - x, 0.0), face, ink(k.text), t - times[i], Typing { seed: how.typing.seed + i.to_u32(), wait: 0.25, caret: last, ..how.typing })
+                }
+                _ => {
+                    let tone = match script[i] { .Quiet { .. } => k.dim, .Good { .. } => k.good, .Bad { .. } => k.bad, _ => k.text }
+                    let open = font("mono", how.size, weight: 450.0, leading: 1.5)
+                    let _ = c.paragraph(text, rect(r.x + pad, y + step * 0.72 - ascent_of(open), wide, 0.0), open, ink(tone))
+                }
+            }
+            y += high
+        }
+        if next {
+            let prompt = prompt_at(script, script.len(), how)
+            let _ = c.text(prompt, r.x + pad, y + step * 0.72, bold, ink(k.good))
+            let x = after(prompt, face)
+            if caret_on(t - quiet) { c.rect(rect(r.x + pad + x, y + step * 0.72 - how.size * 0.86, how.size * 0.55, how.size * 1.12), ink(k.text.fade(0.75))) }
+        }
+    }
+}
+
+priv fn ascent_of(face: draw.Type) -> f64 needs { draw.Stage } { draw.Stage.layout("x", face, 0.0, .Left).m.first_baseline.to_f64() }
+
+/// Where typing starts, past the prompt and its space.
+priv fn after(prompt: str, face: draw.Type) -> f64 needs { draw.Stage } {
+    draw.Stage.layout("$prompt |", face, 0.0, .Left).width() - draw.Stage.layout("|", face, 0.0, .Left).width()
+}
+
+priv fn said(s: Say) -> str {
+    match s {
+        .Run { text } => text.clone(), .Print { text } => text.clone(), .Quiet { text } => text.clone()
+        .Good { text } => text.clone(), .Bad { text } => text.clone(), _ => ""
+    }
+}
+
+priv fn said_height(s: Say, prompt: str, face: draw.Type, wide: f64, step: f64) -> f64 needs { draw.Stage } {
+    let text = if s is .Run { .. } { "$prompt ${said(s)}" } else { said(s) }
+    step * std.f64.max(1.0, draw.Stage.layout(text, face, wide, .Left).m.lines.to_f64())
+}
+
+pub struct Editor {
+    pub file: str = ""
+    /// `"ts"`, `"python"`, `"swift"`, `"rust"`... Empty reads it from the file's extension.
+    pub language: str = ""
+    pub dark: bool = true
+    pub scale: f64 = 2.4
+    pub size: f64 = 14.0
+    /// How many bytes are there yet: `typed(source, t)`.
+    pub shown: u64 = 18446744073709551615
+    /// Lines to light up, first and last, from 1. The rest step back.
+    pub mark: (u64, u64) = no_lines()
+    /// How far the mark has come in, 0 to 1.
+    pub marked: f64 = 1.0
+    pub numbers: bool = true
+}
+
+priv fn no_lines() -> (u64, u64) { (0, 0) }
+
+/// A code window. The colours are few on purpose: keywords, strings and names a reader looks for.
+pub fn editor(mut c: draw.Canvas, r: draw.Rect, source: str, move how: Editor = Editor {}) needs { draw.Stage } {
+    let k = skin(how.dark)
+    let ground = if how.dark { hex(0x1A1B1F) } else { hex(0xFFFFFF) }
+    let face = font("mono", how.size, weight: 450.0)
+    let lang = if how.language.is_empty() { extension(how.file) } else { how.language.clone() }
+    window(mut c, r, title: how.file.clone(), dark: how.dark, scale: how.scale, ground: ground) { c, r =>
+        let step = how.size * 1.55
+        let gutter = if how.numbers { how.size * 2.5 } else { 14.0 }
+        let top = 12.0
+        let lexer = syntax.start(lang)
+        let from: u64 = 0
+        let n: u64 = 1
+        let lit = how.mark.0 > 0
+        for line in source.split("\n") {
+            if from > how.shown { break }
+            let y = top + step * (n - 1).to_f64()
+            if y > r.h { break }
+            let base = y + step * 0.69
+            let on = n >= how.mark.0 && n <= how.mark.1
+            if lit && on { c.rect(rect(0.0, y, r.w, step), ink(k.accent.fade(0.15 * how.marked))) }
+            c.save()
+            if lit && !on { c.fade(1.0 - 0.58 * how.marked) }
+            if how.numbers { let _ = c.text("$n", gutter - how.size * 0.9, base, font("mono", how.size * 0.86), ink(k.dim.fade(0.55)), .Right) }
+            let spans: Vec<syntax.Span> = []
+            syntax.lex_line(mut lexer, line, mut spans)
+            let x = 0.0
+            let at: u64 = 0
+            for g in draw.Stage.layout(line, face, 0.0, .Left).glyphs {
+                let i = g.cluster.to_u64()
+                if from + i >= how.shown { break }
+                while at + 1 < spans.len() && spans[at].end <= i { at += 1 }
+                let tone = if at < spans.len() && i >= spans[at].start { spans[at].tone } else { syntax.Tone.Plain }
+                c.glyph(g, gutter + g.x.to_f64(), base, ink(tint(tone, how.dark, k)))
+                x = g.x.to_f64() + g.advance.to_f64()
+            }
+            let end = from + line.len()
+            if how.shown <= end && how.shown >= from { c.rect(rect(gutter + x + 0.6, base - how.size * 0.9, 1.6, how.size * 1.18), ink(k.accent)) }
+            c.restore()
+            from = end + 1
+            n += 1
+        }
+    }
+}
+
+priv fn extension(file: str) -> str {
+    let parts = file.split(".")
+    if parts.len() < 2 { "" } else { parts[parts.len() - 1].clone() }
+}
+
+priv fn tint(t: syntax.Tone, dark: bool, k: Skin) -> draw.Color {
+    match t {
+        .Keyword => if dark { hex(0xFF8FB0) } else { hex(0xB3266B) }
+        .StringLit => if dark { hex(0xF2B983) } else { hex(0xB2480E) }
+        .Number | .Constant => if dark { hex(0xD6C27A) } else { hex(0x8A5A00) }
+        .Type => if dark { hex(0x86D9CF) } else { hex(0x12726A) }
+        .Function => if dark { hex(0x93C2FF) } else { hex(0x1D5FC4) }
+        .Comment => k.dim
+        .Punctuation | .Operator => k.text.fade(0.72)
+        .Addition => k.good
+        .Deletion => k.bad
+        _ => k.text
+    }
+}

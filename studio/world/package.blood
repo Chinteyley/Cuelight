@@ -1,0 +1,25 @@
+/// 3D: scenes of meshes, materials and lights as plain data (`scene.blood`, `shape.blood`,
+/// `matter.blood`), ready-made objects (`objects.blood`), and a Metal path tracer (`host/`) that
+/// turns them into a picture the 2D canvas can draw.
+Package {
+    name: "world"
+    caps: []
+    test_caps: [.Fs, .Env, .Process, .Stdio]
+    deps: [
+        Dep { name: "cues" },
+        Dep { name: "draw", allow_ffi: true },
+        Dep { name: "materials", source: .Blood },
+        Dep { name: "math", source: .Blood },
+        Dep { name: "noise", source: .Blood },
+        Dep { name: "svg", source: .Blood },
+    ]
+    ffi: Ffi {
+        symbols: ["studio_*"]
+        macos: Link {
+            c_sources: ["host/world.m"]
+            include_dirs: ["host"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-O2"]
+            frameworks: ["Foundation", "Metal", "CoreText", "CoreGraphics", "ImageIO"]
+        }
+    }
+}

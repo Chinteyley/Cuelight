@@ -1,0 +1,23 @@
+namespace studio.cli
+
+test "credentials are recognised by name, and data by its extension" {
+    for name in [".env", ".env.local", "client_secret.json", "service-account.json", "AWS-Credentials.csv"] { assert is_secret(name) }
+    assert is_data("results.JSONL") && is_data("runs.csv")
+    assert !is_data("package.json") && !is_data("client_secret.json") && !is_data("notes.md")
+}
+
+test "a remote loses its login" {
+    assert public_url("https://me:token@github.com/a/b.git")? == "https://github.com/a/b"
+    assert public_url("git@github.com:a/b.git")? == "https://github.com/a/b"
+}
+
+test "a README gives its title, tagline, measured lines and whole tables" {
+    let r = Readme.read("# Hum\n\n**Quiet by default**\n\n- **Starts** in 40 ms on a laptop\n\n| a | b |\n|---|---|\n| 1 | 2 |\n")?
+    assert r.title == "Hum" && r.tagline == "Quiet by default"
+    assert r.metrics == ["Starts in 40 ms on a laptop"]
+    assert r.tables == [["| a | b |", "|---|---|", "| 1 | 2 |"]]
+}
+
+test "colours come most used first" {
+    assert hex_colors("#aabbcc #112233 #112233 #12345678")? == ["#112233", "#AABBCC"]
+}

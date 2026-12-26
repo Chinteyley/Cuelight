@@ -1,0 +1,118 @@
+namespace cues
+
+/// 120 BPM at 60 fps: a beat is 30 frames, a bar 120, and the film 8 bars.
+priv fn film(fields: str) -> str { "{\"title\": \"T\", \"bpm\": 120, \"durationSec\": 16, $fields}" }
+
+/// The error `cues.json` gives, or `"compiled"`.
+priv fn error_of(fields: str) -> str {
+    try { let _ = compile(film(fields))?; "compiled" } catch { Error { at, message } => "$at: $message" }
+}
+
+test "events land on whole frames, snapped, then nudged, in frame order" {
+    let s = compile(film("""
+        "events": [
+            { "id": "late", "at": "2:1", "nudgeFrames": -4, "durBeats": 1 },
+            { "id": "snapped", "at": "1.03s", "snap": "beat", "nudgeFrames": 3 },
+            { "id": "frame", "at": "7f" }
+        ]
+        """))?
+    assert s.events.map({ e => e.id.clone() }) == ["frame", "snapped", "late"]
+    assert s.events.map({ e => e.frame }) == [7, 63, 116]
+    assert s.events[2].nudge_frames == -4
+    assert s.events[2].end_frame == 146
+    assert s.events[2].sample == 116 * 800
+}
+
+test "a swung style moves the off-beat late and leaves the beat alone" {
+    let s = compile(film("""
+        "score": { "style": "lofi-warm" },
+        "events": [{ "id": "on", "at": "1:2" }, { "id": "off", "at": "1:2.5" }]
+        """))?
+    assert s.events.map({ e => e.frame }) == [30, 45 + s.score.swing_frames]
+    assert s.score.swing_frames > 0
+}
+
+test "tuned cues and stabs take the chord they land on" {
+    let s = compile(film("""
+        "score": { "chords": [{ "from": "1:1", "to": "2:1", "midi": [57, 60, 64] }, { "from": "2:1", "to": "3:1", "midi": [53, 57, 60] }] },
+        "events": [
+            { "id": "third", "at": "1:2", "audio": { "sfx": "ui.pop", "tune": "third" } },
+            { "id": "root", "at": "2:1", "audio": { "sfx": "ui.pop", "tune": true } },
+            { "id": "stab", "at": "2:2", "audio": { "hit": "stab" } }
+        ]
+        """))?
+    assert num(s.events[0].audio, "tunePc", "")? == .Some(0.0)
+    assert num(s.events[1].audio, "tunePc", "")? == .Some(5.0)
+    assert numbers(s.events[2].audio, "hitMidi", "")? == [53.0, 57.0, 60.0]
+}
+
+test "a drop silences the score for the beat before it" {
+    let s = compile(film("\"events\": [{ \"id\": \"drop\", \"at\": \"3:1\", \"audio\": { \"hit\": \"drop\" } }]"))?
+    let d = s.score.dynamics[0]
+    assert (d.from_frame, d.to_frame, d.gain_db) == (210, 240, -40.0)
+    assert !s.events[0].sync.check_audio
+}
+
+test "the arranger fills only what the author left out, the same way every time" {
+    let source = film("""
+        "treatment": { "key": "F# minor" },
+        "acts": [{ "id": "a", "from": "1:1", "to": "5:1" }, { "id": "b", "from": "5:1", "to": "9:1" }],
+        "score": { "arrange": true, "melody": [{ "at": "1:1", "midi": 72 }] }
+        """)
+    let s = compile(source)?
+    assert s.score.melody.len() == 1
+    assert !s.score.arranged.contains("melody")
+    assert s.score.arranged.contains("chords")
+    assert s.score.chords.len() > 0 && s.score.bassline.len() > 0 && s.score.sections.len() > 0
+    assert s.to_json() == compile(source)?.to_json()
+}
+
+test "an arranged bass is as loud as `bassGain` says" {
+    let loud: Vec<f64> = []
+    for opts in ["true", "{ \"bassGain\": 0.52 }"] {
+        loud.push(compile(film("\"treatment\": { \"key\": \"F# minor\" }, \"score\": { \"arrange\": $opts }"))?.score.bassline[0].gain)
+    }
+    assert std.f64.abs(loud[1] - 2.0 * loud[0]) < 1e-3
+}
+
+test "acts say how they treat time; an empty field counts as left out" {
+    let s = compile(film("""
+        "acts": [
+            { "id": "a", "from": "1:1", "to": "5:1", "timeMode": "fast", "timeCue": "3x" },
+            { "id": "b", "from": "5:1", "to": "9:1", "timeMode": "", "timeCue": "" }
+        ]
+        """))?
+    assert s.acts[0].time_mode == .Some(.Fast)
+    assert s.acts[0].time_cue == .Some("3x")
+    assert s.acts[1].time_mode.is_none() && s.acts[1].time_cue.is_none()
+}
+
+test "a voice take moves its words onto the film clock and stretches its event" {
+    let source = film("\"events\": [{ \"id\": \"vo\", \"at\": \"2:1\", \"durFrames\": 10, \"audio\": { \"voice\": \"Hi there\" } }]")
+    let key = voice_key("Hi there", "JBFqnCBsd6RMkjVDRZzb", .Null)?
+    let manifest = "{\"vo\": {\"key\": \"$key\", \"file\": \"vo.wav\", \"leadSec\": 0.1, \"durSec\": 1.6, \"words\": [{\"w\": \"Hi\", \"start\": 0.1, \"end\": 0.4}, {\"w\": \"there\", \"start\": 0.6, \"end\": 1.5}]}}"
+    let s = compile(source, voice_manifest: manifest.clone(), voice_files: ["vo.wav"])?
+    assert s.events[0].dur_frames == 90
+    let cue = Cue.new(s)
+    let words = cue.words(cue.event("vo")?)
+    assert (words[0].sec, words[1].sec) == (2.0, 2.5)
+
+    let missing = compile(source, voice_manifest: move manifest)?
+    assert missing.events[0].dur_frames == 10
+}
+
+test "errors name the JSON path and what to write" {
+    for (fields, want) in [
+        ("\"events\": [{ \"id\": \"a\", \"at\": 0 }, { \"id\": \"b\", \"at\": \"soon\" }]", "events[1].at"),
+        ("\"events\": [{ \"id\": \"a\", \"at\": 0 }, { \"id\": \"a\", \"at\": 1 }]", "events[1].id: \"a\" is already the id of events[0]"),
+        ("\"events\": [{ \"id\": \"a\", \"at\": \"9:1\" }]", "events[0].at: \"a\" lands on frame 960, outside the film's 0 to 959"),
+        ("\"events\": [{ \"id\": \"z\", \"at\": 4, \"audio\": { \"hit\": \"stab\" } }, { \"id\": \"a\", \"at\": 0 }]", "events[0].audio.hit: \"stab\" has no chord under it"),
+        ("\"acts\": [{ \"id\": \"a\", \"from\": 0, \"to\": 4, \"timeMode\": \"fsat\" }]", "acts[0].timeMode: \"fsat\" is not one of \"real\", \"fast\", \"slow\", \"skip\""),
+        ("\"score\": { \"arrange\": true }", "treatment.key: the arranger needs a key; write one like \"F# minor\""),
+        ("\"sampleRate\": 24000", "sampleRate: sound is always made at 48000"),
+        ("\"events\": [,]", "cues.json:1:"),
+    ] {
+        let got = error_of(fields)
+        std.r#test.assert_eq("error for $fields", if got.starts_with(want) { want } else { got }, want)
+    }
+}

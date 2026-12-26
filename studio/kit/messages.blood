@@ -1,0 +1,161 @@
+/// Messages between people and from apps.
+///
+/// ```blood
+/// notification(mut c, rect(60.0, 180.0, 960.0, 0.0), cue.since(at, ping), app: "Pomelo", title: "Order paid", body: "Dara paid $38.00")
+/// let talk = [Message { text: "Is my rice on the way?", at: 0.0 }, Message { text: "Left at 2:10", at: 1.6, mine: true }]
+/// chat(mut c, rect(60.0, 300.0, 960.0, 900.0), talk, cue.since(at, hello))
+/// ```
+namespace kit
+
+pub struct Notice {
+    pub app: str = ""
+    pub title: str = ""
+    pub body: str = ""
+    pub when: str = "now"
+    pub dark: bool = false
+    /// The app's icon. Without one, its first letter on `tint`.
+    pub icon: Option<draw.Image> = .None
+    pub tint: draw.Color = draw.Color { r: 0.93, g: 0.42, b: 0.20, a: 1.0 }
+    /// Seconds since it was told to leave.
+    pub out: f64 = -1.0
+    /// Width in points: 386 is a phone's, 344 a Mac's.
+    pub points: f64 = 386.0
+}
+
+/// A system banner as wide as `r`, sliding down from above it on its cue. Returns its box.
+pub fn notification(mut c: draw.Canvas, r: draw.Rect, t: f64, move how: Notice = Notice {}) -> draw.Rect needs { draw.Stage } {
+    let s = r.w / how.points
+    let k = skin(how.dark)
+    let text = rect(64.0, 0.0, how.points - 64.0 - 18.0, 0.0)
+    let head = font("system", 15.0, weight: 650.0)
+    let plain = font("system", 15.0, weight: 400.0, leading: 1.3)
+    let body = draw.Stage.layout(how.body, plain, text.w, .Left)
+    let high = 13.0 + 19.0 + (if how.body.is_empty() { 0.0 } else { body.height() }) + 13.0
+    let box = rect(r.x, r.y, r.w, high * s)
+    if t <= 0.0 { return box }
+    let away = r.y + box.h + 40.0
+    let gone = if how.out > 0.0 { leave(how.out, away, weight: .Light) } else { 0.0 }
+    if gone >= 1.0 { return box }
+    c.save()
+    c.shift(r.x, r.y - away * (1.0 - spring(t, away, bounce: 0.12)) - away * gone)
+    c.scale(s)
+    let b = rect(0.0, 0.0, how.points, high)
+    lift(mut c, b, 24.0, 14.0, 0.9)
+    c.smooth_corners()
+    c.round(b, 24.0, ink(if how.dark { hex(0x2A2A2D) } else { hex(0xFAFAFB) }))
+    c.border(b, 24.0, 0.5, ink(k.line))
+    let i = rect(13.0, b.cy() - 19.0, 38.0, 38.0)
+    app_icon(mut c, i, how.icon, how.tint, how.app)
+    c.smooth_corners(false)
+    let _ = c.text(how.title, text.x, 13.0 + 14.6, head, ink(k.text))
+    let _ = c.text(how.when, how.points - 16.0, 13.0 + 14.0, font("system", 13.0), ink(k.dim), .Right)
+    c.block(body, text.x, 13.0 + 19.0, ink(k.text))
+    c.restore()
+    box
+}
+
+/// An app's icon in `r`: its picture, or the first letter of its name on a colour.
+pub fn app_icon(mut c: draw.Canvas, r: draw.Rect, image: Option<draw.Image>, tint: draw.Color, name: str) needs { draw.Stage } {
+    c.save()
+    c.smooth_corners()
+    let radius = r.w * 0.225
+    if image is .Some(p) { c.image(p, r, radius: radius) } else {
+        c.round(r, radius, c.linear(r.x, r.y, r.x, r.bottom(), [draw.stop(0.0, tint.mix(WHITE, 0.10)), draw.stop(1.0, tint)]))
+        c.smooth_corners(false)
+        if name.len() > 0 { let _ = c.text(name[0..std.text.next_grapheme(name, 0)], r.cx(), r.cy() + r.h * 0.205, font("system", r.h * 0.58, weight: 700.0), ink(WHITE), .Center) }
+    }
+    c.restore()
+}
+
+pub struct Message {
+    pub text: str
+    /// When it arrives, in seconds on the chat's clock.
+    pub at: f64 = 0.0
+    pub mine: bool = false
+}
+
+@derive(Copy)
+pub struct Chat {
+    pub dark: bool = false
+    pub scale: f64 = 2.4
+    pub size: f64 = 17.0
+    pub tint: draw.Color = draw.Color { r: 0.04, g: 0.42, b: 1.0, a: 1.0 }
+    /// Seconds the other side is seen typing before a message.
+    pub typing: f64 = 0.9
+}
+
+/// A conversation sitting on the bottom of `r`. Each message pushes the ones above it up; the
+/// other side types first.
+pub fn chat(mut c: draw.Canvas, r: draw.Rect, messages: [Message], t: f64, how: Chat = Chat {}) needs { draw.Stage } {
+    let k = skin(how.dark)
+    let face = font("system", how.size, leading: 1.26)
+    let wide = r.w / how.scale
+    c.save()
+    c.clip(r)
+    c.shift(r.x, r.bottom())
+    c.scale(how.scale)
+    // From the newest up, so each bubble knows how much has come in below it.
+    let y = -10.0
+    let i = messages.len()
+    while i > 0 {
+        i -= 1
+        let m = messages[i]
+        let dots = !m.mine && how.typing > 0.0 && t < m.at
+        let begin = if m.mine { m.at } else { m.at - how.typing }
+        if t <= begin { continue }
+        let b = draw.Stage.layout(m.text, face, wide * 0.72 - 28.0, .Left)
+        let full = b.height() + 16.0
+        let morph = if m.mine { 1.0 } else if how.typing > 0.0 { spring(t - m.at, 60.0) } else { 1.0 }
+        let h = lerp(35.0, full, morph)
+        let w = lerp(62.0, ink_width(b) + 28.0, morph)
+        let come = spring(t - begin, 90.0, bounce: 0.10)
+        let last = i + 1 == messages.len() || messages[i + 1].mine != m.mine || t <= (if messages[i + 1].mine { messages[i + 1].at } else { messages[i + 1].at - how.typing })
+        let gap = if i > 0 && messages[i - 1].mine == m.mine { 3.0 } else { 10.0 }
+        let x = if m.mine { wide - 16.0 - w } else { 16.0 }
+        let box = rect(x, y - h, w, h)
+        c.save()
+        // It grows out of the corner its speaker sits in.
+        c.zoom(lerp(0.72, 1.0, come), if m.mine { box.right() } else { box.x }, box.bottom())
+        c.fade((t - begin) / 0.08)
+        bubble(mut c, box, m.mine, last, ink(if m.mine { how.tint } else if how.dark { hex(0x2F2F33) } else { hex(0xE9E9EC) }))
+        if dots {
+            for d in 0..3 {
+                let wave = 0.5 + 0.5 * std.f64.sin((t - begin) * 6.4 - d.to_f64() * 0.95)
+                c.circle(box.x + 19.0 + 12.0 * d.to_f64(), box.cy(), 4.0, ink(k.text.fade(0.24 + 0.34 * wave)))
+            }
+        } else {
+            c.save()
+            c.clip(box, 17.5)
+            c.fade(if m.mine { 1.0 } else { (t - m.at) / 0.12 })
+            c.block(b, box.x + 14.0, box.y + 8.0, ink(if m.mine { WHITE } else { k.text }))
+            c.restore()
+        }
+        c.restore()
+        y -= (h + gap) * clamp01(come)
+    }
+    c.restore()
+}
+
+/// A wrapped block reports the width it was given; a bubble hugs its longest line.
+priv fn ink_width(b: draw.Block) -> f64 {
+    let w = 0.0
+    for g in b.glyphs { w = std.f64.max(w, g.x.to_f64() + g.advance.to_f64()) }
+    w
+}
+
+/// One bubble; the tail points at the speaker.
+pub fn bubble(mut c: draw.Canvas, r: draw.Rect, mine: bool, tail: bool, p: draw.Paint) needs { draw.Stage } {
+    let k = std.f64.min(17.5, r.h * 0.5)
+    c.round(r, k, p)
+    if !tail { return }
+    let side = if mine { 1.0 } else { -1.0 }
+    let x = if mine { r.right() } else { r.x }
+    let y = r.bottom()
+    let q = draw.Path.new()
+    q.to(x, y - k)
+    q.cubic(x, y - 6.0, x + side * 1.6, y - 2.2, x + side * 5.6, y - 0.2)
+    q.cubic(x + side * 1.0, y + 0.6, x - side * 5.0, y - 0.6, x - side * 8.4, y - 4.6)
+    q.to(x - side * k * 0.8, y - k)
+    q.close()
+    c.path(q, p)
+}

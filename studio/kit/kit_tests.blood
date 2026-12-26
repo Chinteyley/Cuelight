@@ -1,0 +1,193 @@
+namespace kit
+
+priv fn near(a: f64, b: f64, by: f64 = 1e-6) -> bool { std.f64.abs(a - b) <= by }
+
+test "typing has the same uneven rhythm every time and never goes back" {
+    let text = "Ship it, then rest."
+    let times = typing_times(text)
+    assert times == typing_times(text)
+    assert times != typing_times(text, seed: 9)
+    for i in 1..times.len() { assert times[i] > times[i - 1] }
+    assert typed(text, -0.1) == 0
+    assert typed(text, typing_time(text)) == text.len()
+}
+
+test "a counter lands on its value at the cue and shows it whole" {
+    assert count_to(0.0, 0.0, 12.30, 1.0) == 12.30
+    assert count_to(-1.0, 5.0, 12.30, 1.0) == 5.0
+    assert count_to(-0.2, 0.0, 100.0, 1.0) < 100.0
+    let ws = wheels(12.30, 2)
+    assert ws.map({ w => w.digit }) == [1, 2, 3, 0]
+    for w in ws { assert w.turn == 0.0 }
+}
+
+test "a counter that shows fewer decimals than its number comes to rest on a digit" {
+    assert count_to(0.0, 0.0, 1234.56, 1.2, 0) == 1235.0
+    for w in wheels(count_to(3.0, 0.0, 1234.56, 1.2, 1), 1) { assert w.turn == 0.0 }
+}
+
+test "a wheel turns only while the ones to its right go from 9 to 0" {
+    let ws = wheels(19.5, 0)
+    assert ws.map({ w => w.turn }) == [0.5, 0.5]
+    assert wheels(18.5, 0).map({ w => w.turn }) == [0.0, 0.5]
+}
+
+test "balanced lines use no more lines than needed and share the words evenly" {
+    let widths = [100.0f64, 100.0, 100.0, 100.0, 100.0, 100.0]
+    assert balance(widths, 10.0, 560.0) == [0, 3]
+    assert balance(widths, 10.0, 700.0) == [0]
+}
+
+test "words that read from right to left get their places from the shaped line" {
+    // "ab cd": the first word lies on the right.
+    assert turned_words([2, 5], [(4, 0.0), (3, 10.0), (2, 20.0), (1, 25.0), (0, 35.0)]) == [25.0, 0.0]
+    assert turned_words([2, 5], [(0, 0.0), (1, 10.0), (2, 20.0), (3, 25.0), (4, 35.0)]).len() == 0
+}
+
+test "a landing rests on the cue and a goal set mid-move takes over without a jump" {
+    assert near(land(0.0, 600.0), 1.0) && near(land(0.0, 600.0, windup: 0.08), 1.0, 1e-3)
+    assert near(land(-3.0, 600.0), 0.0)
+    let goals = [goal(0.0, 500.0), goal(0.2, -100.0)]
+    let before = chase(0.199, 0.0, goals)
+    let at = chase(0.2, 0.0, goals)
+    let after = chase(0.201, 0.0, goals)
+    assert near(at - before, after - at, 0.1)
+    assert near(chase(4.0, 0.0, goals), -100.0, 0.01)
+}
+
+test "a dropped thing reaches the floor on time, bounces below its height and rests there" {
+    let first = fall_time(900.0)
+    assert near(fall(first, 900.0, bounce: 0.4), 900.0, 0.01)
+    let top = fall(first + first * 0.4, 900.0, bounce: 0.4)
+    assert near(900.0 - top, 900.0 * 0.16, 0.5)
+    assert fall(10.0, 900.0, bounce: 0.4) == 900.0
+}
+
+priv const STAGE: draw.Rect = draw.Rect { x: 0.0, y: 0.0, w: 1080.0, h: 1920.0 }
+
+test "the camera reaches its target, never shows past the stage, and turns around smoothly" {
+    let shots = [Shot { on: STAGE }, Shot { at: 1.0, on: rect(900.0, 100.0, 120.0, 60.0) }, Shot { at: 1.4, on: rect(100.0, 1500.0, 300.0, 200.0) }]
+    assert camera(0.5, STAGE, shots) == View { x: 540.0, y: 960.0, zoom: 1.0 }
+    let end = camera(9.0, STAGE, shots)
+    let want = framing(STAGE, shots[2].on)
+    assert near(end.x, want.x) && near(end.y, want.y) && near(end.zoom, want.zoom)
+    let last = camera(0.0, STAGE, shots)
+    for i in 1..400 {
+        let v = camera(i.to_f64() * 0.01, STAGE, shots)
+        assert v.x - 540.0 / v.zoom >= -1e-6 && v.x + 540.0 / v.zoom <= 1080.0 + 1e-6
+        // Nothing moves farther in a hundredth of a second than a fast pan would.
+        assert std.f64.hypot(v.x - last.x, v.y - last.y) < 45.0
+        last = v
+    }
+    let (a, b, c) = (camera(1.398, STAGE, shots), camera(1.4, STAGE, shots), camera(1.402, STAGE, shots))
+    assert near(b.y - a.y, c.y - b.y, 0.1) && near(b.zoom - a.zoom, c.zoom - b.zoom, 1e-4)
+}
+
+priv fn dash(t: f64) -> (f64, f64) { (lerp(100.0, 500.0, clamp01(t / 0.3)), 180.0) }
+
+test "the camera keeps a fast subject in the frame without a jerk" {
+    let stage = rect(0.0, 0.0, 640.0, 360.0)
+    let last = follow(-0.6, stage, 2.0, dash).x
+    for i in 0..360 {
+        let t = i.to_f64() * 0.005 - 0.6
+        let x = follow(t, stage, 2.0, dash).x
+        assert std.f64.abs(dash(t).0 - x) < 160.0
+        // The subject itself covers 6.7 in this time.
+        assert x >= last - 1e-9 && x - last < 10.0
+        last = x
+    }
+}
+
+priv fn covers(mut c: draw.Canvas) {
+    let (p, q) = (c.place(0.0, 0.0), c.place(640.0, 360.0))
+    assert p.0 < 1e-6 && p.1 < 1e-6 && q.0 > 640.0 - 1e-6 && q.1 > 360.0 - 1e-6
+}
+
+test "a match cut covers the stage all the way and the shapes meet at the cut" {
+    let stage = rect(0.0, 0.0, 640.0, 360.0)
+    let (a, b) = (around(220.0, 180.0, 100.0, 100.0), around(420.0, 180.0, 110.0, 110.0))
+    for (here, there) in [(a, b), (b, a)] {
+        for i in 0..200 {
+            let c = draw.Canvas.new(640.0, 360.0)
+            match_cut(mut c, stage, i.to_f64() * 0.02 - 2.0, here, there, covers, covers)
+        }
+        let c = draw.Canvas.new(640.0, 360.0)
+        let ends: Vec<(f64, f64)> = []
+        match_cut(mut c, stage, -1e-9, here, there, { c => ends.push(c.place(here.x, here.y)) }, { _ => })
+        match_cut(mut c, stage, 0.0, here, there, { _ => }, { c => ends.push(c.place(there.x, there.y)) })
+        assert near(ends[0].0, ends[1].0, 1e-3) && near(ends[0].1, ends[1].1, 1e-3)
+    }
+}
+
+test "the hand is on the target before it clicks, and still when it does" {
+    let plan = [Reach { x: 100.0, y: 900.0 }, Reach { at: 1.0, x: 800.0, y: 200.0, act: .Click }]
+    let h = hand(1.0 - 0.1, plan)
+    assert near(h.x, 800.0, 0.01) && near(h.y, 200.0, 0.01)
+    assert h.press == 0.0 && hand(1.06, plan).press > 0.9 && near(hand(1.4, plan).press, 0.0)
+    assert near(hand(0.0, plan).x, 100.0)
+}
+
+test "flicks add up to what they were asked to scroll" {
+    let flicks = [Flick { at: 0.0, by: 300.0 }, Flick { at: 0.4, by: 200.0 }]
+    assert scroll(0.0, flicks) == 0.0
+    assert near(scroll(8.0, flicks), 500.0, 0.01)
+}
+
+test "labels move apart, keep their order and stay inside" {
+    let ys = spread_labels([100.0, 104.0, 300.0], 40.0, 0.0, 400.0)
+    assert ys == [82.0, 122.0, 300.0]
+    let low = spread_labels([398.0, 399.0, 10.0], 40.0, 0.0, 400.0)
+    assert near(low[0], 360.0) && near(low[1], 400.0) && near(low[2], 10.0)
+}
+
+test "charts write and round values the way people do" {
+    assert figure(1234567.0, Chart { prefix: "$$" }) == "$$1,234,567"
+    assert figure(12.3, Chart { decimals: 2, suffix: " s" }) == "12.30 s"
+    assert round_up(565.0) == 1000.0 && round_up(21.0) == 25.0 && round_up(0.0) == 1.0
+}
+
+test "clock times and work" {
+    assert time_text(0.0) == "12:00 AM" && time_text(734.0) == "12:14 PM" && time_text(1439.0) == "11:59 PM"
+    assert pass(0.0, 540.0, 1050.0) == 540.0 && pass(1.6, 540.0, 1050.0) == 1050.0
+    let last = 0.0
+    for i in 0..101 {
+        let p = work(i.to_f64() * 0.04, 4.0)
+        assert p >= last
+        last = p
+    }
+    assert near(last, 1.0)
+}
+
+test "a terminal's steps follow each other, commands taking as long as they take to type" {
+    let script = [Say.Run { text: "pomelo sync" }, Say.Wait { seconds: 0.6 }, Say.Good { text: "Done" }]
+    let times = terminal_times(script)
+    assert times[0] == 0.0 && times[1] > 0.8 && near(times[2] - times[1], 0.6)
+}
+
+test "a terminal's prompt comes back when the last step is done" {
+    let run = Say.Run { text: "pomelo sync --all" }
+    assert near(prompt_back([run.clone()], Terminal {}).0, terminal_times([run.clone(), Say.Good { text: "Done" }])[1])
+    assert prompt_back([Say.Good { text: "Done" }], Terminal {}).0 == 0.5
+    assert prompt_back([Say.Wait { seconds: 3.0 }], Terminal {}).0 == 3.0
+    let none: Vec<Say> = []
+    assert prompt_back(none, Terminal {}).0 == 0.0
+}
+
+test "a terminal step waits for its second, and a new prompt takes no time" {
+    let script = [Say.Print { text: "Building" }, Say.At { seconds: 2.0 }, Say.Good { text: "Ready" }, Say.Prompt { text: ">" }]
+    assert terminal_times(script)[2] == 2.0
+    assert prompt_back(script, Terminal {}).0 == 2.5
+    assert prompt_at(script, 2, Terminal {}) == "~ %" && prompt_at(script, 4, Terminal {}) == ">"
+    // A second that has already gone by holds nothing up.
+    assert terminal_times([Say.Wait { seconds: 3.0 }, Say.At { seconds: 2.0 }, Say.Print { text: "Late" }])[2] == 3.0
+}
+
+test "dots fill a shape and leave its hole empty" {
+    let ring: Vec<Vec<(f64, f64)>> = [[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], [(3.0, 3.0), (3.0, 7.0), (7.0, 7.0), (7.0, 3.0)]]
+    let dots = dots_in(ring, draw.rect(100.0, 100.0, 100.0, 100.0), 5.0, loose: 0.0)
+    assert dots.len() > 250 && dots.len() < 450
+    for (x, y) in dots {
+        assert x > 100.0 && x < 200.0 && y > 100.0 && y < 200.0
+        assert !(x > 130.0 && x < 170.0 && y > 130.0 && y < 170.0)
+    }
+}

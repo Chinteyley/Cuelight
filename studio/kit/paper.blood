@@ -1,0 +1,300 @@
+/// Paper and things done to it by hand. Use one texture per film, on the thing that is really made
+/// of it, and leave the rest of the frame clean.
+///
+/// ```blood
+/// sheet(mut c, rect(120.0, 300.0, 840.0, 1100.0), torn: .Bottom)
+/// pen(mut c, loop_around(price), leave(t, 900.0, weight: .Light), INK, width: 7.0)
+/// pen_arrow(mut c, (300.0, 900.0), (620.0, 700.0), ease(t / 0.4), INK)
+/// stamp(mut c, "PAID", 700.0, 1100.0, t, hex(0xB3261E), size: 120.0, angle: -0.16)
+/// tape(mut c, around(540.0, 300.0, 220.0, 62.0), -0.04)
+/// ```
+namespace kit
+
+priv const PAPER: str = """
+static float kp_hash(float2 p) { p = fract(p * float2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.y); }
+static float kp_noise(float2 p) {
+    float2 i = floor(p), f = p - i; f = f * f * f * (f * (f * 6 - 15) + 10);
+    return mix(mix(kp_hash(i), kp_hash(i + float2(1, 0)), f.x), mix(kp_hash(i + float2(0, 1)), kp_hash(i + 1), f.x), f.y);
+}
+static float kp_fbm(float2 p) { return kp_noise(p) * 0.55 + kp_noise(p * 2.13 + 7.1) * 0.3 + kp_noise(p * 4.7 + 3.7) * 0.15; }
+// u0: colour, seed. u1: which edges are torn (top, right, bottom, left). u2: grain, tear depth.
+float4 kit_paper(Spot s) {
+    float2 p = s.p + s.u[0].w * 37.0;
+    float grain = s.u[2].x, deep = s.u[2].y;
+    float cloud = kp_fbm(p / 170.0) - 0.5;
+    float a = 0.6 * kp_noise(p / 900.0);
+    float2 q = float2(p.x * cos(a) - p.y * sin(a), p.x * sin(a) + p.y * cos(a));
+    float fibre = kp_noise(q * float2(0.11, 0.52)) + kp_noise(q.yx * float2(0.13, 0.47) + 19.0) - 1.0;
+    float3 c = s.u[0].rgb + grain * (cloud * 0.55 + fibre * 0.32);
+    float cover = 1;
+    float4 edge = float4(s.p.y, s.size.x - s.p.x, s.size.y - s.p.y, s.p.x);
+    float4 along = float4(p.x, p.y, p.x + 400, p.y + 400);
+    for (int k = 0; k < 4; k++) {
+        if (s.u[1][k] < 0.5) continue;
+        float line = deep * (0.25 + 1.1 * (kp_fbm(float2(along[k] / (deep * 2.4), k * 9.0)) - 0.2) + 0.16 * (kp_noise(float2(along[k] / 3.1, k * 5.0)) - 0.5));
+        float d = edge[k] - line;
+        cover *= saturate(0.5 + d / max(fwidth(d), 1e-3));
+        // The torn core is whiter and rougher than the face.
+        float core = deep * (0.16 + 0.34 * kp_noise(float2(along[k] / (deep * 0.9), k * 3.0 + 40.0)));
+        float rim = 1 - smoothstep(core * 0.72, core, d);
+        c = mix(c, mix(s.u[0].rgb, float3(1), 0.72) + 0.05 * (kp_noise(s.p / 2.6) - 0.5), rim);
+    }
+    return float4(saturate(c), cover);
+}
+// Where a rubber stamp or a dry brush leaves no ink. u0: how worn, seed.
+float4 kit_dry(Spot s) {
+    float2 p = s.p + s.u[0].y * 53.0;
+    // Ink fails in patches where the rubber didn't press, and as fine specks everywhere else.
+    float patch = smoothstep(0.50, 0.74, kp_fbm(p / 110.0));
+    float fine = smoothstep(0.62, 0.70, kp_fbm(p / 4.2) + 0.16 * patch - 0.10 * (1 - s.u[0].x));
+    float thin = 0.10 + 0.22 * patch * s.u[0].x;
+    return float4(0, 0, 0, saturate(max(fine * (0.35 + 0.6 * patch), thin)));
+}
+"""
+
+@derive(Copy, Eq)
+pub enum Edge { None, Top, Right, Bottom, Left, All }
+
+@derive(Copy)
+pub struct Sheet {
+    pub color: draw.Color = draw.Color { r: 0.965, g: 0.95, b: 0.918, a: 1.0 }
+    pub torn: Edge = .None
+    /// How deep a tear wanders into the sheet.
+    pub tear: f64 = 22.0
+    /// Contrast of the fibres. The default can just be felt on a phone; 0 is flat.
+    pub grain: f64 = 0.05
+    /// How far it is off the table; 0 for a full-frame ground.
+    pub height: f64 = 14.0
+    pub seed: u32 = 1
+}
+
+/// A sheet of paper.
+pub fn sheet(mut c: draw.Canvas, r: draw.Rect, how: Sheet = Sheet {}) needs { draw.Stage } {
+    let t = rough(how, .Top)
+    let ri = rough(how, .Right)
+    let b = rough(how, .Bottom)
+    let l = rough(how, .Left)
+    if how.height > 0.0 {
+        let d = how.tear * 0.62
+        lift(mut c, rect(r.x + l * d, r.y + t * d, r.w - (l + ri) * d, r.h - (t + b) * d), 2.0, how.height)
+    }
+    c.shade(draw.Stage.program(PAPER, "kit_paper"), r, [how.color.r, how.color.g, how.color.b, how.seed.to_f64(), t, ri, b, l, how.grain, how.tear])
+}
+
+priv fn rough(how: Sheet, e: Edge) -> f64 { if how.torn == e || how.torn is .All { 1.0 } else { 0.0 } }
+
+@derive(Copy)
+pub struct Pen {
+    pub width: f64 = 6.0
+    pub seed: u32 = 1
+    /// How unsteady the hand is: 1 a person drawing carefully, 0 a ruler.
+    pub wobble: f64 = 1.0
+}
+
+/// Draws a line through `points` as far as `p` (0 to 1) with a pen: the hand drifts, the pressure
+/// changes, and the ends are lighter.
+pub fn pen(mut c: draw.Canvas, points: [(f64, f64)], p: f64, color: draw.Color, how: Pen = Pen {}) needs { draw.Stage } {
+    if p <= 0.0 || points.len() < 2 { return }
+    let dense: Vec<(f64, f64)> = []
+    for i in 0..points.len() - 1 {
+        let a = points[if i == 0 { 0 } else { i - 1 }]
+        let b = points[i]
+        let d = points[i + 1]
+        let e = points[std.num.min(i + 2, points.len() - 1)]
+        let steps = std.num.clamp((std.f64.hypot(d.0 - b.0, d.1 - b.1) / 7.0).to_u64() + 1, 1, 60)
+        for k in 0..steps {
+            let u = k.to_f64() / steps.to_f64()
+            dense.push((spline(a.0, b.0, d.0, e.0, u), spline(a.1, b.1, d.1, e.1, u)))
+        }
+    }
+    dense.push(points[points.len() - 1])
+    let far: Vec<f64> = [0.0]
+    for i in 1..dense.len() { far.push(far[i - 1] + std.f64.hypot(dense[i].0 - dense[i - 1].0, dense[i].1 - dense[i - 1].1)) }
+    let whole = far[far.len() - 1]
+    let until = whole * clamp01(p)
+    let n = noise.Noise { seed: how.seed }
+    let w = how.width
+    let near: Vec<(f64, f64)> = []
+    let away: Vec<(f64, f64)> = []
+    for i in 0..dense.len() {
+        if i > 0 && far[i - 1] >= until { break }
+        // The last piece stops where the pen is.
+        let cut = if far[i] > until && i > 0 { (until - far[i - 1]) / (far[i] - far[i - 1]) } else { 1.0 }
+        let q = if i > 0 { (lerp(dense[i - 1].0, dense[i].0, cut), lerp(dense[i - 1].1, dense[i].1, cut)) } else { dense[0] }
+        let s = std.f64.min(far[i], until)
+        let g = dense[if i == 0 { 0 } else { i - 1 }]
+        let h = dense[std.num.min(i + 1, dense.len() - 1)]
+        let len = std.f64.max(std.f64.hypot(h.0 - g.0, h.1 - g.1), 1e-6)
+        let nx = -(h.1 - g.1) / len
+        let ny = (h.0 - g.0) / len
+        let drift = n.perlin2((s / (w * 16.0)).to_f32(), 0.37).value.to_f64() * w * 0.62 + n.perlin2((s / (w * 4.5)).to_f32(), 5.1).value.to_f64() * w * 0.13
+        let press = 1.0 + n.perlin2((s / (w * 9.0)).to_f32(), 9.7).value.to_f64() * 0.34
+        let tip = 0.45 + 0.55 * ease(s / (w * 2.2))
+        let end = 0.5 + 0.5 * ease((whole - s) / (w * 2.6))
+        let half = w * 0.5 * press * tip * end
+        let x = q.0 + nx * drift * how.wobble
+        let y = q.1 + ny * drift * how.wobble
+        near.push((x + nx * half, y + ny * half))
+        away.push((x - nx * half, y - ny * half))
+    }
+    let path = draw.Path.new()
+    for i in 0..near.len() { path.to(near[i].0, near[i].1) }
+    cap(mut path, near[near.len() - 1], away[away.len() - 1])
+    for i in 0..away.len() { path.to(away[away.len() - 1 - i].0, away[away.len() - 1 - i].1) }
+    cap(mut path, away[0], near[0])
+    path.close()
+    c.path(path, ink(color))
+}
+
+/// Half a circle from `a` round to `b`.
+priv fn cap(mut p: draw.Path, a: (f64, f64), b: (f64, f64)) {
+    let cx = (a.0 + b.0) * 0.5
+    let cy = (a.1 + b.1) * 0.5
+    let r = std.f64.hypot(a.0 - b.0, a.1 - b.1) * 0.5
+    let from = std.f64.atan2(a.1 - cy, a.0 - cx)
+    for k in 1..6 {
+        let g = from - 3.141592653589793 * k.to_f64() / 6.0
+        p.to(cx + r * std.f64.cos(g), cy + r * std.f64.sin(g))
+    }
+}
+
+priv fn spline(a: f64, b: f64, d: f64, e: f64, u: f64) -> f64 {
+    0.5 * (2.0 * b + (d - a) * u + (2.0 * a - 5.0 * b + 4.0 * d - e) * u * u + (3.0 * b - a - 3.0 * d + e) * u * u * u)
+}
+
+/// A hand-drawn loop around something, a little past where it began.
+pub fn loop_around(r: draw.Rect, air: f64 = 18.0) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let rx = r.w * 0.5 + air * 1.5
+    let ry = r.h * 0.5 + air
+    for k in 0..=26 {
+        let u = k.to_f64() / 26.0
+        let a = -2.2 + u * 6.283185307179586 * 1.09
+        // Opens slightly as it goes, so the end passes outside the start.
+        let grow = 0.96 + 0.075 * u
+        // Between an ellipse and a rounded box, the way people circle words.
+        let cs = std.f64.cos(a)
+        let sn = std.f64.sin(a)
+        let sq = std.f64.pow(std.f64.pow(std.f64.abs(cs), 2.6) + std.f64.pow(std.f64.abs(sn), 2.6), -1.0 / 2.6)
+        out.push((r.cx() + rx * cs * sq * grow, r.cy() + ry * sn * sq * grow))
+    }
+    out
+}
+
+/// A drawn arrow from `a` to `b`: the shaft, then two strokes for the head.
+pub fn pen_arrow(mut c: draw.Canvas, a: (f64, f64), b: (f64, f64), p: f64, color: draw.Color, how: Pen = Pen {}) needs { draw.Stage } {
+    let far = std.f64.hypot(b.0 - a.0, b.1 - a.1)
+    let bow = far * 0.14
+    let nx = (b.1 - a.1) / far
+    let ny = -(b.0 - a.0) / far
+    let mid = ((a.0 + b.0) * 0.5 + nx * bow, (a.1 + b.1) * 0.5 + ny * bow)
+    pen(mut c, [a, mid, b], p / 0.72, color, how)
+    let g = std.f64.atan2(b.1 - mid.1, b.0 - mid.0) + 0.17
+    let size = std.f64.max(how.width * 5.0, far * 0.09)
+    let one = (b.0 - size * std.f64.cos(g - 0.52), b.1 - size * std.f64.sin(g - 0.52))
+    let two = (b.0 - size * std.f64.cos(g + 0.55), b.1 - size * std.f64.sin(g + 0.55))
+    pen(mut c, [one, b], (p - 0.72) / 0.13, color, how)
+    pen(mut c, [b, two], (p - 0.87) / 0.13, color, how)
+}
+
+/// A drawn tick filling `r`.
+pub fn pen_tick(mut c: draw.Canvas, r: draw.Rect, p: f64, color: draw.Color, how: Pen = Pen {}) needs { draw.Stage } {
+    pen(mut c, [(r.x, r.y + r.h * 0.56), (r.x + r.w * 0.17, r.y + r.h * 0.78), (r.x + r.w * 0.30, r.y + r.h * 0.98), (r.x + r.w * 0.39, r.y + r.h * 0.94), (r.x + r.w * 0.64, r.y + r.h * 0.44), (r.right(), r.y)], p, color, how)
+}
+
+@derive(Copy)
+pub struct Stamp {
+    pub size: f64 = 110.0
+    pub angle: f64 = -0.12
+    /// 0 a fresh pad, 1 nearly dry.
+    pub worn: f64 = 0.4
+    /// Show the wooden stamp come down and lift away.
+    pub tool: bool = true
+    pub seed: u32 = 3
+}
+
+/// A rubber stamp hitting paper on its cue. `t` below 0 shows only the stamp on its way down.
+pub fn stamp(mut c: draw.Canvas, text: str, cx: f64, cy: f64, t: f64, color: draw.Color, how: Stamp = Stamp {}) needs { draw.Stage } {
+    let s = how.size
+    let face = font("system", s, weight: 800.0, tracking: 0.05, axes: "wdth=88")
+    let wide = draw.Stage.layout(text, face, 0.0, .Left).width() - s * 0.05
+    let r = around(0.0, 0.0, wide + s * 0.72, s * 1.34)
+    c.save()
+    c.shift(cx, cy)
+    c.turn(how.angle)
+    if t >= 0.0 {
+        c.layer(blend: .Multiply) { c =>
+            c.border(r, s * 0.16, s * 0.075, ink(color))
+            c.border(r.inset(s * 0.125), s * 0.07, s * 0.024, ink(color))
+            let _ = c.text(text, -wide * 0.5, s * 0.355, face, ink(color))
+            c.blend(.Erase)
+            c.shade(draw.Stage.program(PAPER, "kit_dry"), r.inset(-4.0), [how.worn, how.seed.to_f64()])
+        }
+    }
+    if how.tool && t > -0.5 && t < 0.75 {
+        // Down in one push, a short press, then up and away toward the hand's side.
+        let down = 1.0 - ease((t + 0.5) / 0.5)
+        let up = ease((t - 0.09) / 0.6)
+        let high = down + up
+        c.shift(high * s * 8.0, high * s * 13.0)
+        c.scale(1.0 + high * 0.22)
+        let block = r.inset(-s * 0.1)
+        lift(mut c, block, s * 0.14, 6.0 + high * 90.0, 1.3 - high * 0.5)
+        c.round(block, s * 0.14, c.linear(block.x, block.y, block.x, block.bottom(), [draw.stop(0.0, hex(0xC99A66)), draw.stop(1.0, hex(0xB07F4C))]))
+        c.border(block, s * 0.14, 1.5, ink(hex(0x5E3B1C, 0.35)))
+        let k = s * 0.46
+        lift(mut c, around(0.0, 0.0, k * 2.0, k * 2.0), k, 26.0)
+        c.circle(0.0, 0.0, k, c.radial(-k * 0.3, -k * 0.35, k * 1.7, k * 1.7, [draw.stop(0.0, hex(0xB9834E)), draw.stop(0.7, hex(0x8E5C31)), draw.stop(1.0, hex(0x6E4422))]))
+    }
+    c.restore()
+}
+
+/// A strip of masking tape over `r`, turned about its centre. It was torn off a roll, so only the
+/// short ends are rough.
+pub fn tape(mut c: draw.Canvas, r: draw.Rect, angle: f64 = 0.0, color: draw.Color = draw.Color { r: 0.93, g: 0.86, b: 0.68, a: 0.80 }) needs { draw.Stage } {
+    c.save()
+    c.shift(r.cx(), r.cy())
+    c.turn(angle)
+    let x = r.w * 0.5
+    let y = r.h * 0.5
+    let teeth: u64 = 9
+    let p = draw.Path.new()
+    p.to(-x, -y)
+    p.to(x, -y)
+    for k in 1..teeth { p.to(x + r.h * 0.13 * (dice(11, k) - 0.5), lerp(-y, y, k.to_f64() / teeth.to_f64())) }
+    p.to(x, y)
+    p.to(-x, y)
+    for k in 1..teeth { p.to(-x + r.h * 0.13 * (dice(12, k) - 0.5), lerp(y, -y, k.to_f64() / teeth.to_f64())) }
+    p.close()
+    c.shadow(around(0.0, 0.0, r.w, r.h), 0.0, blur: 7.0, dy: 2.0, color: hex(0x2A2010, 0.20))
+    c.path(p, ink(color))
+    c.restore()
+}
+
+@derive(Copy)
+pub struct Sticker {
+    pub angle: f64 = 0.0
+    /// Width of the white die-cut edge.
+    pub edge: f64 = 12.0
+}
+
+/// A die-cut sticker pressed on by its cue: it comes down slightly large with a wide shadow, then
+/// lies flat. The content is drawn in `r`.
+pub fn sticker(mut c: draw.Canvas, r: draw.Rect, radius: f64, t: f64, how: Sticker = Sticker {}, content: (mut draw.Canvas, draw.Rect) -> () fails E) fails E {
+    let near = land(t, 180.0, weight: .Light)
+    if near <= 0.0 { return }
+    c.save()
+    c.zoom(lerp(1.24, 1.0, near), r.cx(), r.cy())
+    c.shift(r.cx(), r.cy())
+    c.turn(how.angle + 0.10 * (1.0 - near))
+    c.shift(-r.cx(), -r.cy())
+    c.fade(near / 0.12)
+    let out = r.inset(-how.edge)
+    lift(mut c, out, radius + how.edge, lerp(70.0, 4.0, near), 0.9)
+    c.round(out, radius + how.edge, ink(hex(0xFDFDFB)))
+    c.save()
+    c.clip(r, radius)
+    content(mut c, r)?
+    c.restore()
+    c.restore()
+}

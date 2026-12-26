@@ -14,6 +14,9 @@ export type TimeSpec =
   | number
   | { bar?: number; beat?: number; frame?: number; sec?: number };
 
+/** How an act treats time: as it happened, sped up, slowed down, or jumping past a stretch. */
+export const TIME_MODES = ['real', 'fast', 'slow', 'skip'] as const;
+
 export interface CueEventInput {
   id: string;
   at: TimeSpec;
@@ -97,6 +100,9 @@ export interface CueSheetInput {
     to: TimeSpec;
     label?: string;
     energy?: number;
+    timeMode?: (typeof TIME_MODES)[number];
+    /** The visible thing that tells the viewer time isn't real: a "3x" label, a clock that jumps. */
+    timeCue?: string;
   }>;
   score?: {
     style?: string;
@@ -342,6 +348,8 @@ export function compileCueSheet(input: CueSheetInput) {
       label: a.label ?? a.id,
       energy: unshaped ? Number(shapedEnergy(i, rawActs.length).toFixed(3)) : a.energy ?? 0.5,
       energySource: unshaped ? 'shaped' : 'authored',
+      timeMode: a.timeMode || undefined, // left out of the output when undeclared
+      timeCue: a.timeCue || undefined,
       fromFrame: f.frame,
       toFrame: to.frame,
       fromT: f.t,

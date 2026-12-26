@@ -1,0 +1,113 @@
+/// `launch <command>`: one program for a whole film, from cue sheet to finished video.
+namespace studio.cli
+
+/// Why a command stopped. `code` 2 means it was asked wrongly.
+pub struct Stop { pub why: str, pub code: u8 = 1 }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let args = std.os.args()
+            if args.is_empty() { std.sys.Stdio.eprintln(HELP); return 2 }
+            let rest = args.slice(1, args.len())
+            if rest.contains("--help") || rest.contains("-h") { std.sys.Stdio.write_out(help_for(args[0]))?; return 0 }
+            match args[0] {
+                "new" => new(move rest)?,
+                "check" => check(move rest)?,
+                "still" => still(move rest)?,
+                "sheet" => sheet(move rest)?,
+                "render" => provide { std.tasks.PoolTasks } { render(move rest)? },
+                "parts" => parts(move rest)?,
+                "lint" => lint(move rest)?,
+                "cues" => cues(move rest)?,
+                "audio" => provide { std.tasks.PoolTasks } { audio(move rest)? },
+                "qa-audio" => provide { std.tasks.PoolTasks } { qa_audio(move rest)? },
+                "qa" => qa(move rest)?,
+                "intake" => intake(move rest)?,
+                "siblings" => siblings(move rest)?,
+                "palettes" => palettes(move rest)?,
+                "track" => track(move rest)?,
+                "voice" => voice(move rest)?,
+                "voices" => voices(move rest)?,
+                "gen" => gen(move rest)?,
+                "study" => study(move rest)?,
+                "baku" => baku(move rest)?,
+                "ship" => ship(move rest)?,
+                "doctor" => doctor(move rest)?,
+                "audition" => provide { std.tasks.PoolTasks } { audition(move rest)? },
+                "help" | "--help" | "-h" => std.sys.Stdio.write_out("$HELP\n")?,
+                other => fail Stop { why: "there is no \"launch $other\"\n\n$HELP", code: 2 },
+            }
+            0
+        } catch {
+            Stop { why, code } => { if why != "" { std.sys.Stdio.eprintln(why) }; code }
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); 1 }
+        }
+    }
+}
+
+priv const HELP: str = "launch <command> <film folder>
+
+  new <slug> --bpm N --style S [--size 1080x1350 | --aspect 4:5] [--seconds 24]
+  check  <film>                 compile the scene and draw every frame's list; names each mistake
+  still  <film> <time>          one frame, .build/still.png
+  sheet  <film> <time>...       labelled frames side by side, .build/sheet.png
+  render <film> [--out out.mp4]
+  render <film> --draft | --from T --to T      a quick look, .build/preview.mp4
+  parts  [kit | kit.window]     what a scene can draw with
+
+  cues     <film>               compile cues.json
+  lint     <film>               what must be fixed before a render, and what a good film wouldn't do
+  siblings <film>               what it shares with every other film (look, sound, rhythm)
+
+  audio    <film>               the soundtrack: score, effects, voice, master
+  qa-audio <film>               cue timing, masking, payoff and phone balance, before rendering
+  audition <film>               the render under its current score and under every generated take
+  palettes                      the names score.style takes
+  track    <film> <music-file> [--gain 0.9] [--trim bar1|onset] [--layer] [--free]
+  voice    <film> [--force]     an ElevenLabs take for every audio.voice line
+  voices   [--search <name>]
+  gen music <film> [--takes 2] [--prompt \"...\"] [--seed N] [--gain 0.8] [--layer] [--fresh]
+  gen sfx  \"<what it sounds like>\" --out <file.wav> [--dur 1.2] [--influence 0.5] [--loop]
+
+  intake   <repo|video> [--out <folder>]
+  study    <reference.mp4> [--out <folder>] [--bpm N] [--crop x,y,w,h]
+  qa       <film> [--video out.mp4] [--long] [--silent]   every check on the finished video
+  qa motion <recording.mp4>     how fast its camera moves; also: qa figure, qa cue
+  ship     <film> [--video out.mp4] [--force]
+  baku     <film> <script.js>   a Blender shot for a browser film
+  doctor                        what's installed
+
+A time is an event id (win.1, win.1+0.4, win.1-6f), 3:1, 2.5s, 90f or end.
+A range samples evenly: win.1..win.1+0.5/12."
+
+/// The lines of the help that are about one command, or all of it for a command that isn't there.
+fn help_for(command: str) -> str {
+    let out = ""
+    for l in HELP.split("\n") { if l.starts_with("  ") && l.trim().split(" ")[0] == command { out.push("$l\n") } }
+    if out == "" { "$HELP\n" } else { out }
+}
+
+/// The rest of a command's words, taken apart one flag at a time.
+struct Words { list: Vec<str> }
+
+/// Removes `flag` and its value.
+pub fn Words.take(mut w: Words, flag: str) -> Option<str> fails { Stop } {
+    for i in 0..w.list.len() {
+        if w.list[i] == flag {
+            if i + 1 >= w.list.len() { fail Stop { why: "$flag needs a value", code: 2 } }
+            let v = w.list[i + 1].clone()
+            w.list = [w.list[k].clone() for k in 0..w.list.len() if k != i && k != i + 1]
+            return .Some(v)
+        }
+    }
+    .None
+}
+
+/// Removes the first word that isn't a flag.
+pub fn Words.next(mut w: Words, what: str) -> str fails { Stop } {
+    if w.list.is_empty() || w.list[0].starts_with("--") { fail Stop { why: "$what is missing\n\n$HELP", code: 2 } }
+    let v = w.list[0].clone()
+    w.list = w.list.slice(1, w.list.len())
+    v
+}

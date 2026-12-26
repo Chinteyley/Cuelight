@@ -1,0 +1,94 @@
+/// The small numeric kernel every voice shares.
+///
+/// std's `sin`, `exp` and `tanh` are exact to the last bit and cost 30 to 130 ns a call here. Sound
+/// needs about eight digits, so these cost 3 to 6.
+namespace studio.audio
+
+/// The engine's only rate. Sheets are compiled to it and sound files are resampled to it.
+pub const RATE: u32 = 48000
+priv const SR: f64 = 48000.0
+
+/// `sin(2π · turns)` to 6e-10.
+@inline
+priv fn sine(turns: f64) -> f64 {
+    let t = turns - std.f64.floor(turns + 0.5)
+    // Fold the outer quarters back: the series only has to hold on ±1/4 turn
+    let x = if t > 0.25 { 0.5 - t } else if t < -0.25 { -0.5 - t } else { t }
+    let y = x * x
+    x * (6.283185307179586 + y * (-41.341702240399755 + y * (81.60524927607504 + y * (-76.70585975306136 + y * (42.058693944897655 + y * (-15.094642576822984 + y * 3.819952584848281))))))
+}
+
+/// `e^x`, to 1e-10 of itself.
+@inline
+priv fn expo(x: f64) -> f64 {
+    if x < -700.0 { return 0.0 }
+    let k = std.f64.floor(x * 1.4426950408889634 + 0.5)
+    let r = x - k * 0.6931471805599453
+    let p = 1.0 + r * (1.0 + r * (0.5 + r * (0.16666666666666666 + r * (0.041666666666666664 + r * (0.008333333333333333 + r * (0.001388888888888889 + r * (0.0001984126984126984 + r * 0.0000248015873015873)))))))
+    p * std.f64.from_bits((k.to_i64() + 1023).to_u64() << 52)
+}
+
+@inline
+priv fn soft(x: f64) -> f64 {
+    if x > 18.0 { return 1.0 }
+    if x < -18.0 { return -1.0 }
+    1.0 - 2.0 / (expo(2.0 * x) + 1.0)
+}
+
+/// `e^(-t/tau)` one sample at a time.
+@derive(Copy)
+pub struct Decay { v: f64, k: f64 }
+
+pub fn Decay.new(tau: f64) -> Decay { Decay { v: 1.0, k: std.f64.exp(-1.0 / (tau * SR)) } }
+
+/// The value at this sample; the first call answers 1.
+@inline
+pub fn Decay.tick(mut d: Decay) -> f64 {
+    let v = d.v
+    d.v = v * d.k
+    v
+}
+
+@inline
+priv fn lo(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+@inline
+priv fn hi(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+
+/// Rounds halves up, as the sheets were timed.
+priv fn nearest(x: f64) -> i64 { std.f64.floor(x + 0.5).to_i64() }
+
+priv fn db(x: f64) -> f64 { std.f64.pow(10.0, x / 20.0) }
+
+priv fn midi_hz(m: f64) -> f64 { 440.0 * std.f64.exp2((m - 69.0) / 12.0) }
+
+/// Equal-power left and right gains for `pan` in `-1..1`.
+priv fn pan_gains(pan: f64) -> (f64, f64) {
+    let a = (std.f64.clamp(pan, -1.0, 1.0) + 1.0) * (std.f64.PI / 4.0)
+    (std.f64.cos(a), std.f64.sin(a))
+}
+
+/// Mulberry32: the generator today's films are seeded with, so their takes come out the same.
+pub struct Rng { a: u32 }
+
+pub fn Rng.new(seed: i64) -> Rng { Rng { a: seed.to_u32() } }
+
+/// Uniform in `[0, 1)`.
+@overflow(wrap)
+pub fn Rng.draw(mut r: Rng) -> f64 {
+    r.a = r.a + 0x6d2b79f5
+    let a = r.a
+    let t = (a ^ (a >> 15)) * (1 | a)
+    t = (t + (t ^ (t >> 7)) * (61 | t)) ^ t
+    (t ^ (t >> 14)).to_f64() / 4294967296.0
+}
+
+/// Four seconds of white noise. Voices read it at their own stride, so none of them share a hiss.
+priv fn noise_pool(seed: i64) -> Vec<f32> {
+    let rng = Rng.new(seed ^ 0x51a7c3d1)
+    let out: Vec<f32> = Vec.with_capacity(192000)
+    for _ in 0..192000u64 { out.push((rng.draw() * 2.0 - 1.0).to_f32()) }
+    out
+}
+
+@inline
+priv fn hiss(pool: [f32], at: u64) -> f64 { pool[at % 192000].to_f64() }

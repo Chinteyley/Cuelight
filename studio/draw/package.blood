@@ -1,0 +1,20 @@
+/// Drawing: a pure display list (`canvas.blood`), the questions a scene may ask (`stage.blood`),
+/// the frame loop (`film.blood`), and the Metal host that turns lists into pixels (`host/`).
+Package {
+    name: "draw"
+    caps: []
+    test_caps: [.Fs, .Env, .Process, .Stdio]
+    deps: [
+        Dep { name: "cues" },
+        Dep { name: "svg", source: .Blood },
+    ]
+    ffi: Ffi {
+        symbols: ["studio_*"]
+        macos: Link {
+            c_sources: ["host/host.m", "host/type.m", "host/outlines.m", "host/footage.m"]
+            include_dirs: ["host"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-O2"]
+            frameworks: ["Foundation", "Metal", "MetalPerformanceShaders", "CoreText", "CoreGraphics", "CoreVideo", "CoreMedia", "AVFoundation", "ImageIO", "UniformTypeIdentifiers"]
+        }
+    }
+}

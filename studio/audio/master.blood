@@ -1,0 +1,193 @@
+/// The master: a rumble filter, light glue, one gain to the target, and a true-peak limiter only
+/// when that gain would push a peak past the ceiling.
+namespace studio.audio
+
+/// The ceiling every film ships at. AAC adds up to about 1.5 dB of overshoot, and platforms want
+/// the result under -1 dBTP.
+pub const CEILING_DBTP: f64 = -2.5
+
+pub struct Master {
+    /// A 16-bit stereo WAV exactly as long as the film.
+    pub wav: Vec<u8>
+    pub raw_lufs: f64
+    pub lufs: f64
+    pub true_peak: f64
+    pub gain_db: f64
+    pub limited: bool
+}
+
+/// Below this a mix holds only room tone, or nothing: raising it to the target would be loud hiss.
+priv const EMPTY_LUFS: f64 = -50.0
+
+/// Masters a [[Take]]'s mix to `target` LUFS. Works in the mix's own buffer. A film without sound
+/// keeps its level.
+pub fn master(move mix: Vec<f32>, target: f64) -> Master needs { std.tasks.Tasks } {
+    let xs = move mix
+    glue(mut xs)
+    let raw_lufs = loudness(xs)
+    let tops = peaks(xs)
+    let empty = !(raw_lufs > EMPTY_LUFS)
+    let gain = if empty { 0.0 } else { target - raw_lufs }
+    let limited = loudest(tops) * db(gain) > db(CEILING_DBTP)
+    let lufs = if empty { raw_lufs } else { target }
+    if limited {
+        // Limiting takes level off the peaks, so top the gain up until the film lands
+        let out: Vec<f32> = Vec.filled(xs.len(), 0.0)
+        let before = raw_lufs
+        let step = gain
+        for _ in 0..PASSES {
+            limit(xs, tops, db(gain), mut out)
+            lufs = loudness(out)
+            let miss = target - lufs
+            if std.f64.abs(miss) <= 0.1 { break }
+            // The harder it limits, the less each dB of gain buys: go by what the last one bought
+            step = miss * std.f64.clamp(step / (lufs - before), 1.0, 4.0)
+            before = lufs
+            gain += step
+        }
+        xs = move out
+    } else {
+        let g = db(gain).to_f32()
+        for x in mut xs { x = x * g }
+    }
+    let none: Vec<f32> = []
+    Master {
+        wav: wav(xs.len() / 2, xs, 2, none, none), raw_lufs, lufs, gain_db: gain, limited
+        true_peak: 20.0 * std.f64.log10(hi(1.0e-9, loudest(peaks(xs))))
+    }
+}
+
+priv fn loudness(xs: [f32]) -> f64 { audio.measure_lufs(xs, RATE).integrated_lufs.to_f64() }
+
+priv fn loudest(tops: [f32]) -> f64 {
+    let top: f32 = 0.0
+    for t in tops { if t > top { top = t } }
+    top.to_f64()
+}
+
+/// Gain adjustments before the master settles for what it has.
+priv const PASSES: u64 = 6
+/// Samples the limiter sees coming: 4 ms.
+priv const AHEAD: u64 = 192
+/// Taps either side of the point between two samples.
+priv const REACH: u64 = 16
+
+/// The highest point the waveform reaches from each sample to the next, on either side: the sample
+/// itself and three points between, through a 32-tap sinc. `audio`'s own meter uses the 12 taps of
+/// BS.1770, which read up to 2 dB low on the clicks and hats these films are full of.
+priv fn peaks(xs: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let sinc: [f32; 96] = [0.0; 96]
+    for p in 0..3u64 {
+        for k in 0..32u64 {
+            let x = k.to_f64() - 15.0 - (p + 1).to_f64() / 4.0
+            let w = 0.42 + 0.5 * std.f64.cos(std.f64.PI * x / 16.5) + 0.08 * std.f64.cos(2.0 * std.f64.PI * x / 16.5)
+            sinc[p * 32 + k] = (std.f64.sin(std.f64.PI * x) / (std.f64.PI * x) * w).to_f32()
+        }
+    }
+    let n = xs.len / 2
+    let out: Vec<f32> = Vec.filled(n, 0.0)
+    std.tasks.par_for_chunks_mut(mut out, TILE) { tile, mut tops =>
+        let span: u64 = 256
+        let from = tile * TILE
+        let at: u64 = 0
+        while at < tops.len {
+            let count = std.num.min(span, tops.len - at)
+            for i in 0..count {
+                tops[at + i] = std.f32.max(std.f32.abs(xs[(from + at + i) * 2]), std.f32.abs(xs[(from + at + i) * 2 + 1]))
+            }
+            for p in 0..3u64 {
+                let mid: [f32; 512] = [0.0; 512]
+                for k in 0..32u64 {
+                    let h = sinc[p * 32 + k]
+                    let lead = (from + at + k) * 2
+                    // Outside the film is silence
+                    let skip = if lead < 30 { 30 - lead } else { 0 }
+                    let have = std.num.min(count * 2, xs.len + 30 - std.num.min(lead, xs.len + 30))
+                    if skip >= have { continue }
+                    let src = xs[(lead + skip - 30)..(lead + have - 30)]
+                    for j in 0..src.len { mid[skip + j] += src[j] * h }
+                }
+                for i in 0..count { tops[at + i] = std.f32.max(tops[at + i], std.f32.max(std.f32.abs(mid[i * 2]), std.f32.abs(mid[i * 2 + 1]))) }
+            }
+            at += count
+        }
+    }
+    out
+}
+
+/// `xs * gain` into `out`, turned down just enough around each of its `tops` to stay under the
+/// ceiling: down over 4 ms before the peak, back up over about 80 ms.
+priv fn limit(xs: [f32], tops: [f32], gain: f64, mut out: Vec<f32>) {
+    let n = tops.len
+    // Turning down bends the wave a little, so aim just under
+    let ceiling = db(CEILING_DBTP - 0.05)
+    let back = 1.0 - std.f64.exp(-1.0 / (0.08 * SR))
+    // The lowest gain asked for in the next 4 ms, as a queue of ever higher asks
+    let asks: Vec<(u64, f64)> = Vec.filled(AHEAD + 1, (0, 1.0))
+    let head: u64 = 0
+    let tail: u64 = 0
+    let held = 1.0
+    // Averaging the held gain over the same 4 ms turns each step into a ramp that arrives in time
+    let ramp: Vec<f64> = Vec.filled(AHEAD, 1.0)
+    let sum = AHEAD.to_f64()
+    for t in 0..(n + AHEAD - 1) {
+        let ask = if t < n { lo(1.0, ceiling / hi(ceiling, tops[t].to_f64() * gain)) } else { 1.0 }
+        while tail > head && asks[(tail - 1) % (AHEAD + 1)].1 >= ask { tail -= 1 }
+        asks[tail % (AHEAD + 1)] = (t, ask)
+        tail += 1
+        if asks[head % (AHEAD + 1)].0 + AHEAD <= t { head += 1 }
+        let floor = asks[head % (AHEAD + 1)].1
+        held = lo(floor, held + (1.0 - held) * back)
+        sum += held - ramp[t % AHEAD]
+        ramp[t % AHEAD] = held
+        if t + 1 >= AHEAD {
+            let i = t + 1 - AHEAD
+            let g = gain * sum / AHEAD.to_f64()
+            out[i * 2] = (xs[i * 2].to_f64() * g).to_f32()
+            out[i * 2 + 1] = (xs[i * 2 + 1].to_f64() * g).to_f32()
+        }
+    }
+}
+
+/// A 24 Hz high-pass, then 1.8:1 over -10 dB with a soft knee (12 ms in, 120 ms out), then a 3 ms
+/// fade in so a loop never clicks. Matches ffmpeg's `highpass` and `acompressor`.
+priv fn glue(mut xs: Vec<f32>) {
+    let l = audio.sfx.biquad_highpass(SR, 24.0, 0.707)
+    let r = audio.sfx.biquad_highpass(SR, 24.0, 0.707)
+    let thr = db(-10.0)
+    let knee = 2.82843
+    let knee_lo = std.f64.ln(thr / std.f64.sqrt(knee))
+    let knee_hi = std.f64.ln(thr * std.f64.sqrt(knee))
+    let floor = thr * thr / knee
+    let ln_thr = std.f64.ln(thr)
+    let att = 1.0 / (12.0 * SR / 4000.0)
+    let rel = 1.0 / (120.0 * SR / 4000.0)
+    let env = 0.0
+    for i in 0..(xs.len() / 2) {
+        let a = l.step(xs[i * 2].to_f64())
+        let b = r.step(xs[i * 2 + 1].to_f64())
+        let level = (std.f64.abs(a) + std.f64.abs(b)) * 0.5
+        let power = level * level
+        env += (power - env) * (if power > env { att } else { rel })
+        let g = if i < 144 { i.to_f64() / 144.0 } else { 1.0 }
+        if env > floor {
+            let x = 0.5 * std.f64.ln(env)
+            let y = (x - ln_thr) / 1.8 + ln_thr
+            if x < knee_hi { y = hermite(x, knee_lo, knee_hi, knee_lo, (knee_hi - ln_thr) / 1.8 + ln_thr, 1.0, 1.0 / 1.8) }
+            g *= expo(y - x)
+        }
+        xs[i * 2] = (a * g).to_f32()
+        xs[i * 2 + 1] = (b * g).to_f32()
+    }
+}
+
+/// The cubic from `(x0, p0)` to `(x1, p1)` with slopes `m0` and `m1`.
+priv fn hermite(x: f64, x0: f64, x1: f64, p0: f64, p1: f64, m0: f64, m1: f64) -> f64 {
+    let w = x1 - x0
+    let t = (x - x0) / w
+    let a = m0 * w
+    let b = m1 * w
+    let c2 = -3.0 * p0 - 2.0 * a + 3.0 * p1 - b
+    let c3 = 2.0 * p0 + a - 2.0 * p1 + b
+    ((c3 * t + c2) * t + a) * t + p0
+}

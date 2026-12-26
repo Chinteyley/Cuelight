@@ -1,0 +1,607 @@
+/// What a scene draws on. Every call appends to a list; nothing touches the GPU until the frame
+/// loop hands the finished list over. Coordinates are canvas units with y down, and every shape is
+/// drawn in the space set up by `shift`, `scale`, `turn` and `tilt`.
+///
+/// ```blood
+/// c.fill(hex(0xF4EFE6))
+/// c.group() { c =>
+///     c.shift(540.0, 900.0)
+///     c.turn(0.04)
+///     c.shadow(card, 28.0, blur: 40.0, dy: 18.0)
+///     c.round(card, 28.0, WHITE)
+///     c.text("Ready", 32.0, 60.0, font("Inter", 40.0, weight: 600.0), hex(0x111111))
+/// }
+/// ```
+namespace draw
+
+priv const KIND_RECT: u32 = 0
+priv const KIND_SHADOW: u32 = 1
+priv const KIND_SHAPE: u32 = 2
+priv const KIND_INSET: u32 = 3
+priv const FLAG_SMOOTH: u32 = 1
+priv const FLAG_ELLIPSE: u32 = 2
+priv const FLAG_OUTLINE: u32 = 4
+
+priv const CMD_DRAW: u32 = 1
+priv const CMD_LAYER_BEGIN: u32 = 2
+priv const CMD_LAYER_END: u32 = 3
+priv const CMD_BACKDROP: u32 = 4
+priv const CMD_SURFACE_BEGIN: u32 = 5
+priv const CMD_SURFACE_END: u32 = 6
+priv const CMD_SHADER: u32 = 7
+
+/// Mirrors `struct Inst` in `host/abi.h`.
+@repr(C) @derive(Copy)
+struct Inst {
+    m0: simd<f32, 4>
+    m1: simd<f32, 4>
+    m2: simd<f32, 4>
+    rect: simd<f32, 4>
+    radii: simd<f32, 4>
+    color: simd<f32, 4>
+    refs: simd<u32, 4>
+}
+
+/// Mirrors `struct Paint`.
+@repr(C) @derive(Copy)
+struct Fill {
+    geo: simd<f32, 4>
+    meta: simd<u32, 4>
+    pos: [f32; 8]
+    col: [f32; 32]
+}
+
+/// Mirrors `struct Clip`.
+@repr(C) @derive(Copy)
+struct Clip {
+    n0: simd<f32, 4>
+    n1: simd<f32, 4>
+    n2: simd<f32, 4>
+    rect: simd<f32, 4>
+    radii: simd<f32, 4>
+    meta: simd<u32, 4>
+}
+
+@derive(Copy, Eq)
+pub enum Blend { Normal, Multiply, Screen, Overlay, Darken, Lighten, HardLight, SoftLight, Difference, Hue, Luminosity, Add, Keep, Erase }
+
+priv fn blend_code(b: Blend) -> u32 {
+    match b {
+        .Normal => 0, .Multiply => 1, .Screen => 2, .Overlay => 3, .Darken => 4, .Lighten => 5, .HardLight => 6,
+        .SoftLight => 7, .Difference => 8, .Hue => 9, .Luminosity => 10, .Add => 11, .Keep => 12, .Erase => 13,
+    }
+}
+
+/// A colour, or a gradient or picture made by the canvas. Plain colours convert with [[ink]].
+@derive(Copy)
+pub struct Paint { priv color: Color, priv fill: u32 = 0 }
+
+pub fn ink(c: Color) -> Paint { Paint { color: c } }
+pub fn Paint.fade(p: Paint, by: f64) -> Paint { Paint { color: p.color.fade(by), ..p } }
+
+@derive(Copy)
+pub struct Stop { pub at: f64, pub color: Color }
+pub fn stop(at: f64, color: Color) -> Stop { Stop { at, color } }
+
+/// How a [[Canvas.layer]] lands on what's below it.
+@derive(Copy)
+pub struct Layer {
+    pub opacity: f64 = 1.0
+    /// Gaussian blur of the whole layer, in canvas units.
+    pub blur: f64 = 0.0
+    pub blend: Blend = .Normal
+    pub saturation: f64 = 1.0
+    pub brightness: f64 = 1.0
+    pub contrast: f64 = 1.0
+    /// Pulls the layer toward a colour by its alpha.
+    pub tint: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+}
+
+@derive(Copy)
+priv struct Pen {
+    m: Mat
+    alpha: f64
+    clip: u32
+    blend: u32
+    smooth: bool
+}
+
+pub struct Canvas {
+    pub w: f64
+    pub h: f64
+    priv pen: Pen
+    priv stack: Vec<Pen>
+    cmds: Vec<u32>
+    insts: Vec<Inst>
+    fills: Vec<Fill>
+    clips: Vec<Clip>
+    priv slots: u32
+    priv open: bool
+    priv scale: f64
+}
+
+priv fn v4(a: f64, b: f64, c: f64, d: f64) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([a.to_f32(), b.to_f32(), c.to_f32(), d.to_f32()])
+}
+priv fn u4(a: u32, b: u32, c: u32, d: u32) -> simd<u32, 4> { std.simd.u32x4.from_array([a, b, c, d]) }
+priv const ZERO8: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+priv const ZERO32: [f32; 32] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+/// `scale` is device pixels per canvas unit: 1 for the film, less for a contact sheet.
+pub fn Canvas.new(w: f64, h: f64, scale: f64 = 1.0) -> Canvas {
+    let zero = v4(0.0, 0.0, 0.0, 0.0)
+    let none = u4(0, 0, 0, 0)
+    Canvas {
+        w, h, scale
+        pen: Pen { m: Mat.scale(scale, scale), alpha: 1.0, clip: 0, blend: 0, smooth: false }
+        stack: []
+        cmds: []
+        insts: []
+        // Index 0 of both tables means "none".
+        fills: [Fill { geo: zero, meta: none, pos: ZERO8, col: ZERO32 }]
+        clips: [Clip { n0: zero, n1: zero, n2: zero, rect: zero, radii: zero, meta: none }]
+        slots: 0
+        open: false
+    }
+}
+
+/// Empties the canvas and keeps its memory.
+pub fn Canvas.reset(mut c: Canvas) {
+    c.pen = Pen { m: Mat.scale(c.scale, c.scale), alpha: 1.0, clip: 0, blend: 0, smooth: false }
+    c.stack.clear()
+    c.cmds.clear()
+    c.insts.clear()
+    c.fills.truncate(1)
+    c.clips.truncate(1)
+    c.slots = 0
+    c.open = false
+}
+
+// --- space ------------------------------------------------------------------------------------
+
+pub fn Canvas.apply(mut c: Canvas, m: Mat) { c.pen.m = c.pen.m.mul(m) }
+pub fn Canvas.shift(mut c: Canvas, x: f64, y: f64) { c.apply(Mat.shift(x, y)) }
+pub fn Canvas.scale(mut c: Canvas, by: f64) { c.apply(Mat.scale(by, by)) }
+pub fn Canvas.turn(mut c: Canvas, radians: f64) { c.apply(Mat.turn(radians)) }
+/// Leans everything after it like a card in the air. See [[Mat.tilt]].
+pub fn Canvas.tilt(mut c: Canvas, pitch: f64, yaw: f64, distance: f64 = 1600.0) { c.apply(Mat.tilt(pitch, yaw, distance)) }
+/// Scales about a point instead of the origin.
+pub fn Canvas.zoom(mut c: Canvas, by: f64, cx: f64, cy: f64) {
+    c.shift(cx, cy)
+    c.scale(by)
+    c.shift(-cx, -cy)
+}
+/// Where a point lands on the film, in canvas units: aim a cursor at something inside a transform.
+pub fn Canvas.place(c: Canvas, x: f64, y: f64) -> (f64, f64) {
+    let p = c.pen.m.at(x, y)
+    (p.0 / c.scale, p.1 / c.scale)
+}
+
+pub fn Canvas.save(mut c: Canvas) { c.stack.push(c.pen) }
+pub fn Canvas.restore(mut c: Canvas) {
+    if (try c.stack.pop()).ok() is .Some(p) { c.pen = p }
+}
+
+/// Space, clip, opacity and blend set inside don't leak out.
+pub fn Canvas.group(mut c: Canvas, draw: (mut Canvas) -> () fails E) fails E {
+    c.save()
+    draw(mut c)?
+    c.restore()
+}
+
+/// Multiplies the opacity of each thing drawn after it. To fade overlapping things as one, use
+/// [[Canvas.layer]].
+pub fn Canvas.fade(mut c: Canvas, by: f64) { c.pen.alpha *= clamp01(by) }
+pub fn Canvas.blend(mut c: Canvas, b: Blend) { c.pen.blend = blend_code(b) }
+/// Continuous (Apple-style) corners instead of circular arcs.
+pub fn Canvas.smooth_corners(mut c: Canvas, on: bool = true) { c.pen.smooth = on }
+
+/// Hides everything outside a rounded rectangle until the group ends. Clips nest.
+pub fn Canvas.clip(mut c: Canvas, r: Rect, radius: f64 = 0.0) {
+    c.cut(r, radius, if c.pen.smooth { FLAG_SMOOTH } else { 0 }, 0)
+}
+
+/// Hides everything outside a path until the group ends. For the shape of a word, draw into a
+/// [[Canvas.layer]] and then the word with blend `.Keep`, which clears the rest of the layer.
+pub fn Canvas.clip_path(mut c: Canvas, p: Path) needs { Stage } {
+    let (shape, bounds) = c.trace(p, 0.0, 0, 0, [], 0.0)
+    c.cut(bounds, 0.0, FLAG_OUTLINE, shape)
+}
+
+priv fn Canvas.cut(mut c: Canvas, r: Rect, radius: f64, flags: u32, shape: u32) {
+    let n = c.pen.m.inverse()
+    let id = c.clips.len().to_u32()
+    c.clips.push(Clip {
+        n0: v4(n.a, n.b, n.c, 0.0), n1: v4(n.d, n.e, n.f, 0.0), n2: v4(n.g, n.h, n.i, 0.0)
+        rect: v4(r.x, r.y, r.w, r.h), radii: v4(radius, radius, radius, radius), meta: u4(c.pen.clip, flags, shape, 0)
+    })
+    c.pen.clip = id
+}
+
+// --- drawing ----------------------------------------------------------------------------------
+
+priv fn Canvas.put(mut c: Canvas, kind: u32, flags: u32, r: simd<f32, 4>, radii: simd<f32, 4>, p: Paint, blur: f64, stroke: f64, shape: u32) {
+    let alpha = c.pen.alpha
+    if alpha <= 0.0 || p.color.a <= 0.0 { return }
+    let m = c.pen.m
+    let col = p.color
+    c.insts.push(Inst {
+        m0: v4(m.a, m.b, m.c, alpha), m1: v4(m.d, m.e, m.f, blur), m2: v4(m.g, m.h, m.i, stroke)
+        rect: r, radii, color: v4(col.r, col.g, col.b, col.a)
+        refs: u4(kind | (flags << 8) | (c.pen.blend << 16), p.fill, shape, c.pen.clip)
+    })
+    // Neighbouring draws share one command.
+    if c.open {
+        let last = c.cmds.len() - 1
+        c.cmds[last] = c.cmds[last] + 1
+    } else {
+        c.cmds.push(CMD_DRAW)
+        c.cmds.push(c.insts.len().to_u32() - 1)
+        c.cmds.push(1)
+        c.open = true
+    }
+}
+
+priv fn Canvas.boxed(mut c: Canvas, kind: u32, flags: u32, r: Rect, radii: simd<f32, 4>, p: Paint, blur: f64, stroke: f64) {
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    let f = if c.pen.smooth { flags | FLAG_SMOOTH } else { flags }
+    c.put(kind, f, v4(r.x, r.y, r.w, r.h), radii, p, blur, stroke, 0)
+}
+
+/// The whole canvas, whatever the current transform.
+pub fn Canvas.fill(mut c: Canvas, p: Paint) {
+    let m = c.pen.m
+    c.pen.m = Mat.scale(c.scale, c.scale)
+    c.rect(rect(-1.0, -1.0, c.w + 2.0, c.h + 2.0), p)
+    c.pen.m = m
+}
+pub fn Canvas.rect(mut c: Canvas, r: Rect, p: Paint) { c.boxed(KIND_RECT, 0, r, v4(0.0, 0.0, 0.0, 0.0), p, 0.0, 0.0) }
+pub fn Canvas.round(mut c: Canvas, r: Rect, radius: f64, p: Paint) { c.boxed(KIND_RECT, 0, r, v4(radius, radius, radius, radius), p, 0.0, 0.0) }
+/// Corners clockwise from the top left.
+pub fn Canvas.round4(mut c: Canvas, r: Rect, tl: f64, tr: f64, br: f64, bl: f64, p: Paint) { c.boxed(KIND_RECT, 0, r, v4(tl, tr, br, bl), p, 0.0, 0.0) }
+/// A line just inside the edge, like a CSS border.
+pub fn Canvas.border(mut c: Canvas, r: Rect, radius: f64, width: f64, p: Paint) { c.boxed(KIND_RECT, 0, r, v4(radius, radius, radius, radius), p, 0.0, width) }
+pub fn Canvas.ellipse(mut c: Canvas, r: Rect, p: Paint) { c.boxed(KIND_RECT, FLAG_ELLIPSE, r, v4(0.0, 0.0, 0.0, 0.0), p, 0.0, 0.0) }
+pub fn Canvas.circle(mut c: Canvas, cx: f64, cy: f64, r: f64, p: Paint) { c.round(around(cx, cy, 2.0 * r, 2.0 * r), r, p) }
+pub fn Canvas.ring(mut c: Canvas, cx: f64, cy: f64, r: f64, width: f64, p: Paint) { c.border(around(cx, cy, 2.0 * r, 2.0 * r), r, width, p) }
+
+/// A straight line with round ends.
+pub fn Canvas.line(mut c: Canvas, x0: f64, y0: f64, x1: f64, y1: f64, width: f64, p: Paint) {
+    let m = c.pen.m
+    c.shift(x0, y0)
+    c.turn(std.f64.atan2(y1 - y0, x1 - x0))
+    let half = width * 0.5
+    c.round(rect(-half, -half, std.f64.hypot(x1 - x0, y1 - y0) + width, width), half, p)
+    c.pen.m = m
+}
+
+/// The CSS box-shadow numbers.
+@derive(Copy)
+pub struct Shadow {
+    pub blur: f64 = 24.0
+    pub dx: f64 = 0.0
+    pub dy: f64 = 0.0
+    pub spread: f64 = 0.0
+    pub color: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.25 }
+}
+
+/// A soft shadow under a rounded rectangle: `c.shadow(card, 28.0, blur: 40.0, dy: 18.0)`.
+pub fn Canvas.shadow(mut c: Canvas, r: Rect, radius: f64, how: Shadow = Shadow {}) {
+    let k = radius + how.spread
+    let s = r.shift(how.dx, how.dy).inset(-how.spread)
+    if s.w <= 0.0 || s.h <= 0.0 { return }
+    c.put(KIND_SHADOW, 0, v4(s.x, s.y, s.w, s.h), v4(k, k, k, k), ink(how.color), how.blur * 0.5, 0.0, 0)
+}
+
+/// A shadow inside the edge: a pressed key, a tray, a recessed field.
+/// Uses `blur`, `dy` and `color`.
+pub fn Canvas.inset(mut c: Canvas, r: Rect, radius: f64, how: Shadow = Shadow {}) {
+    c.boxed(KIND_INSET, 0, r, v4(radius, radius, radius, radius), ink(how.color), how.blur * 0.5, how.dy)
+}
+
+// --- paints -----------------------------------------------------------------------------------
+
+priv fn Canvas.gradient(mut c: Canvas, kind: u32, geo: simd<f32, 4>, stops: [Stop]) -> Paint {
+    let f = Fill { geo, meta: u4(kind, std.num.min(stops.len(), 8).to_u32(), 0, 0), pos: ZERO8, col: ZERO32 }
+    for i in 0..std.num.min(stops.len(), 8) {
+        let s = stops[i]
+        f.pos[i] = s.at.to_f32()
+        f.col[i * 4] = s.color.r.to_f32()
+        f.col[i * 4 + 1] = s.color.g.to_f32()
+        f.col[i * 4 + 2] = s.color.b.to_f32()
+        f.col[i * 4 + 3] = s.color.a.to_f32()
+    }
+    c.fills.push(f)
+    Paint { color: WHITE, fill: c.fills.len().to_u32() - 1 }
+}
+
+/// A gradient from one point to another, in the space it is drawn in. Up to 8 stops.
+pub fn Canvas.linear(mut c: Canvas, x0: f64, y0: f64, x1: f64, y1: f64, stops: [Stop]) -> Paint { c.gradient(1, v4(x0, y0, x1, y1), stops) }
+pub fn Canvas.radial(mut c: Canvas, cx: f64, cy: f64, rx: f64, ry: f64, stops: [Stop]) -> Paint { c.gradient(2, v4(cx, cy, rx, ry), stops) }
+pub fn Canvas.conic(mut c: Canvas, cx: f64, cy: f64, start: f64, stops: [Stop]) -> Paint { c.gradient(3, v4(cx, cy, start, 0.0), stops) }
+
+/// A picture stretched over `r`, to fill any shape or text with.
+pub fn Canvas.picture(mut c: Canvas, image: Image, r: Rect) -> Paint {
+    c.fills.push(Fill { geo: v4(r.x, r.y, r.w, r.h), meta: u4(4, image.stamp, image.texture, 1), pos: ZERO8, col: ZERO32 })
+    Paint { color: WHITE, fill: c.fills.len().to_u32() - 1 }
+}
+
+@derive(Copy)
+pub struct Fit {
+    pub radius: f64 = 0.0
+    /// Crop to fill the box; `false` shows the whole picture inside it.
+    pub cover: bool = true
+    pub opacity: f64 = 1.0
+}
+
+/// Draws a picture into `r`: `c.image(shot, box, radius: 24.0)`.
+pub fn Canvas.image(mut c: Canvas, image: Image, r: Rect, how: Fit = Fit {}) {
+    let place = r.fit(image.w, image.h, how.cover)
+    let p = c.picture(image, place).fade(how.opacity)
+    c.round(if how.cover { r } else { place }, how.radius, p)
+}
+
+/// Fills `r` with a film's own shader. `u` is up to 32 numbers it reads as `s.u`.
+pub fn Canvas.shade(mut c: Canvas, program: Program, r: Rect, u: [f64], image: Option<Image> = .None) {
+    if program.id == 0 { return }
+    let f = Fill { geo: v4(r.x, r.y, r.w, r.h), meta: u4(0, 0, 0, 0), pos: ZERO8, col: ZERO32 }
+    for i in 0..std.num.min(u.len(), 32) { f.col[i] = u[i].to_f32() }
+    if image is .Some(p) { f.meta = u4(0, p.stamp, p.texture, 0) }
+    c.fills.push(f)
+    let before = c.insts.len()
+    c.open = false
+    c.rect(r, Paint { color: WHITE, fill: c.fills.len().to_u32() - 1 })
+    if c.insts.len() == before { return }
+    // The draw just added becomes a shader draw.
+    c.cmds.truncate(c.cmds.len() - 3)
+    c.cmd([CMD_SHADER, program.id, before.to_u32(), 1])
+}
+
+// --- text and paths ---------------------------------------------------------------------------
+
+/// Draws text with its first baseline at `y`. Returns its width.
+pub fn Canvas.text(mut c: Canvas, s: str, x: f64, y: f64, face: Type, p: Paint, align: Align = .Left) -> f64 needs { Stage } {
+    let b = Stage.layout(s, face, 0.0, .Left)
+    let w = b.width()
+    let left = match align { .Left => x, .Center => x - w * 0.5, .Right => x - w }
+    c.block(b, left, y - b.m.first_baseline.to_f64(), p)
+    w
+}
+
+/// Draws text wrapped into `r` from its top. Returns the height used.
+pub fn Canvas.paragraph(mut c: Canvas, s: str, r: Rect, face: Type, p: Paint, align: Align = .Left) -> f64 needs { Stage } {
+    let b = Stage.layout(s, face, r.w, align)
+    c.block(b, r.x, r.y, p)
+    b.height()
+}
+
+/// Draws laid-out text with its top left at `x`, `y`.
+pub fn Canvas.block(mut c: Canvas, b: Block, x: f64, y: f64, p: Paint) {
+    // Letters only touch their own boxes; as one picture the word also clears what is around it.
+    if c.pen.blend == blend_code(.Keep) { return c.layer(blend: .Keep) { mut c => c.block(b, x, y, p) } }
+    for g in b.glyphs { c.glyph(g, x + g.x.to_f64(), y + g.y.to_f64(), p) }
+}
+
+/// Draws one glyph with its baseline point at `x`, `y`: move, scale or fade letters one by one.
+pub fn Canvas.glyph(mut c: Canvas, g: Glyph, x: f64, y: f64, p: Paint) {
+    if g.bw <= 0.0 { return }
+    let s = g.size.to_f64()
+    if g.texture != 0 {
+        let r = rect(x + g.bx.to_f64() * s, y + g.by.to_f64() * s, g.bw.to_f64() * s, g.bh.to_f64() * s)
+        c.rect(r, c.picture(Image { texture: g.texture, w: r.w, h: r.h }, r).fade(p.color.a))
+        return
+    }
+    c.put(KIND_SHAPE, 0, v4(0.0, 0.0, 0.0, 0.0), v4(x, y, s, 0.0), p, 0.0, 0.0, g.shape)
+}
+
+/// Lines and curves in canvas units.
+pub struct Path { buf: svg.PathBuf, pub even_odd: bool }
+
+pub fn Path.new() -> Path { Path { buf: svg.path_buf_new(8), even_odd: false } }
+/// The `d` attribute of an SVG path.
+pub fn Path.svg(d: str) -> Path {
+    let p = Path.new()
+    svg.parse_path_d(d, svg.Span { start: 0, end: d.len() }, mut p.buf)
+    p
+}
+pub fn Path.to(mut p: Path, x: f64, y: f64) { if p.buf.is_empty() { p.buf.move_to(x, y) } else { p.buf.line_to(x, y) } }
+pub fn Path.jump(mut p: Path, x: f64, y: f64) { p.buf.move_to(x, y) }
+pub fn Path.quad(mut p: Path, cx: f64, cy: f64, x: f64, y: f64) { p.buf.quad_to(cx, cy, x, y) }
+pub fn Path.cubic(mut p: Path, ax: f64, ay: f64, bx: f64, by: f64, x: f64, y: f64) { p.buf.cubic_to(ax, ay, bx, by, x, y) }
+/// A circle's arc from one angle to another (radians, clockwise on screen), joined by a line to what
+/// came before. `to < from` runs it backwards: a bite out of an edge.
+pub fn Path.arc(mut p: Path, cx: f64, cy: f64, r: f64, from: f64, to: f64) {
+    p.to(cx + r * std.f64.cos(from), cy + r * std.f64.sin(from))
+    let n = std.f64.ceil(std.f64.abs(to - from) / (std.f64.PI * 0.5) - 1e-9).to_i64()
+    let step = (to - from) / std.f64.max(1.0, n.to_f64())
+    let k = r * 4.0 / 3.0 * std.f64.tan(step * 0.25)
+    for i in 0..n {
+        let a = from + step * i.to_f64()
+        let b = a + step
+        let (ca, sa, cb, sb) = (std.f64.cos(a), std.f64.sin(a), std.f64.cos(b), std.f64.sin(b))
+        p.cubic(cx + r * ca - k * sa, cy + r * sa + k * ca, cx + r * cb + k * sb, cy + r * sb - k * cb, cx + r * cb, cy + r * sb)
+    }
+}
+pub fn Path.close(mut p: Path) { p.buf.close() }
+
+@derive(Copy, Eq)
+pub enum Cap { Butt, Round, Square }
+@derive(Copy, Eq)
+pub enum Join { Miter, Round, Bevel }
+
+/// The path's outline on the GPU, or the outline of its stroke, and what it covers.
+priv fn Canvas.trace(c: Canvas, p: Path, width: f64, cap: u32, join: u32, dash: [f64], phase: f64) -> (u32, Rect) needs { Stage } {
+    let verbs: Vec<u8> = Vec.with_capacity<u8>(p.buf.cmds.len())
+    let xy: Vec<f32> = Vec.with_capacity<f32>(p.buf.cmds.len() * 4)
+    for cmd in p.buf.cmds {
+        match cmd {
+            .Move { x, y } => { verbs.push('M'); push2(mut xy, x, y) }
+            .Line { x, y } => { verbs.push('L'); push2(mut xy, x, y) }
+            .Quad { cx, cy, x, y } => { verbs.push('Q'); push2(mut xy, cx, cy); push2(mut xy, x, y) }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => { verbs.push('C'); push2(mut xy, c1x, c1y); push2(mut xy, c2x, c2y); push2(mut xy, x, y) }
+            .Close => verbs.push('Z')
+        }
+    }
+    let gaps: Vec<f32> = []
+    for d in dash { gaps.push(d.to_f32()) }
+    // Curves flatten to a tenth of a pixel; rounding the zoom to a power of two keeps the cache warm.
+    let zoom = std.f64.exp2(std.f64.ceil(std.f64.log2(std.f64.max(c.reach(), 1e-3))))
+    Stage.outline(Outline { verbs: move verbs, points: move xy, width, cap, join, dash: move gaps, phase, even_odd: p.even_odd, tolerance: 0.1 / zoom })
+}
+
+priv fn Canvas.draw_trace(mut c: Canvas, t: (u32, Rect), paint: Paint) {
+    if t.1.w <= 0.0 || t.1.h <= 0.0 { return }
+    c.put(KIND_SHAPE, 0, v4(t.1.x, t.1.y, t.1.w, t.1.h), v4(0.0, 0.0, 1.0, 0.0), paint, 0.0, 0.0, t.0)
+}
+
+priv fn push2(mut v: Vec<f32>, x: f64, y: f64) {
+    v.push(x.to_f32())
+    v.push(y.to_f32())
+}
+
+/// Device pixels per unit under the current transform, at its strongest.
+priv fn Canvas.reach(c: Canvas) -> f64 {
+    let m = c.pen.m
+    std.f64.max(std.f64.hypot(m.a, m.d), std.f64.hypot(m.b, m.e)) / std.f64.max(std.f64.abs(m.i), 1e-6)
+}
+
+pub fn Canvas.path(mut c: Canvas, p: Path, paint: Paint) needs { Stage } { c.draw_trace(c.trace(p, 0.0, 0, 0, [], 0.0), paint) }
+
+pub struct Stroke {
+    pub cap: Cap = .Round
+    pub join: Join = .Round
+    /// On, off, on, off...
+    pub dash: Vec<f64> = []
+    /// Move this to run the dashes along the path.
+    pub phase: f64 = 0.0
+}
+
+/// Strokes a path: `c.stroke(p, 6.0, ink(red), cap: .Butt)`.
+pub fn Canvas.stroke(mut c: Canvas, p: Path, width: f64, paint: Paint, how: Stroke = Stroke {}) needs { Stage } {
+    let k: u32 = match how.cap { .Butt => 0, .Round => 1, .Square => 2 }
+    let j: u32 = match how.join { .Miter => 0, .Round => 1, .Bevel => 2 }
+    c.draw_trace(c.trace(p, width, k, j, how.dash, how.phase), paint)
+}
+
+// --- layers -----------------------------------------------------------------------------------
+
+priv fn Canvas.cmd(mut c: Canvas, words: [u32]) {
+    for w in words { c.cmds.push(w) }
+    c.open = false
+}
+
+priv fn Canvas.slot(mut c: Canvas) -> u32 {
+    c.slots += 1
+    c.slots
+}
+
+priv fn bits(x: f64) -> u32 { x.to_f32().to_bits() }
+
+/// Draws a group as one picture, then puts it down with a single opacity, blur, blend or grade.
+pub fn Canvas.layer(mut c: Canvas, how: Layer, draw: (mut Canvas) -> () fails E) fails E {
+    let slot = c.slot()
+    let pen = c.pen
+    c.cmd([CMD_LAYER_BEGIN, slot])
+    c.pen.alpha = 1.0
+    c.pen.blend = 0
+    draw(mut c)?
+    let k = c.reach_of(pen.m)
+    c.cmd([CMD_LAYER_END, slot, bits(how.blur * k), bits(how.saturation), bits(how.brightness), bits(how.contrast),
+        bits(how.tint.r), bits(how.tint.g), bits(how.tint.b), bits(how.tint.a)])
+    c.pen = Pen { m: IDENTITY, alpha: pen.alpha * clamp01(how.opacity), clip: 0, blend: blend_code(how.blend), smooth: false }
+    let full = rect(0.0, 0.0, c.w * c.scale, c.h * c.scale)
+    c.rect(full, c.picture(Image { texture: slot, w: full.w, h: full.h }, full))
+    c.pen = pen
+}
+
+priv fn Canvas.reach_of(_: Canvas, m: Mat) -> f64 { std.f64.hypot(m.a, m.d) }
+
+/// Frosted glass: blurs what is already drawn behind `r`. Tint it by drawing over it.
+pub fn Canvas.backdrop(mut c: Canvas, r: Rect, radius: f64, blur: f64) {
+    let slot = c.slot()
+    c.cmd([CMD_BACKDROP, slot, bits(blur * c.reach_of(c.pen.m))])
+    // The picture is fixed to the film, so it is mapped back through the current transform.
+    let pen = c.pen
+    c.clip(r, radius)
+    c.pen.m = IDENTITY
+    let full = rect(0.0, 0.0, c.w * c.scale, c.h * c.scale)
+    c.rect(full, c.picture(Image { texture: slot, w: full.w, h: full.h }, full))
+    c.pen = pen
+}
+
+/// Draws onto a separate sheet of its own size and hands it back as a picture: a phone's screen to
+/// tilt, a window to put on a laptop.
+pub fn Canvas.surface(mut c: Canvas, w: f64, h: f64, draw: (mut Canvas) -> () fails E) -> Image fails E {
+    let slot = c.slot()
+    let pen = c.pen
+    let size = (c.w, c.h, c.scale)
+    c.cmd([CMD_SURFACE_BEGIN, slot, bits(w), bits(h)])
+    c.w = w
+    c.h = h
+    c.scale = 1.0
+    c.pen = Pen { m: IDENTITY, alpha: 1.0, clip: 0, blend: 0, smooth: pen.smooth }
+    draw(mut c)?
+    c.cmd([CMD_SURFACE_END, slot])
+    c.w = size.0
+    c.h = size.1
+    c.scale = size.2
+    c.pen = pen
+    Image { texture: slot, w, h }
+}
+
+// --- comparing lists --------------------------------------------------------------------------
+
+/// How far the fastest thing moves between two lists, in device pixels. `.None` when the lists
+/// aren't the same things in the same order, so nothing can be matched up.
+fn motion_between(a: Canvas, b: Canvas) -> Option<f64> {
+    if a.insts.len() != b.insts.len() || a.cmds.len() != b.cmds.len() || a.clips.len() != b.clips.len() { return .None }
+    let worst = 0.0
+    for i in 0..a.insts.len() {
+        let (p, q) = (a.insts[i], b.insts[i])
+        // Another outline is a path that bends, or a digit that changed.
+        if std.simd.u32x4.lane(p.refs, 2) != std.simd.u32x4.lane(q.refs, 2) { worst = std.f64.max(worst, BENDS) }
+        worst = std.f64.max(worst, gap(rows(p.m0, p.m1, p.m2), p.box(), rows(q.m0, q.m1, q.m2), q.box()))
+    }
+    for i in 1..a.clips.len() {
+        let (p, q) = (a.clips[i], b.clips[i])
+        worst = std.f64.max(worst, gap(rows(p.n0, p.n1, p.n2).inverse(), box_of(p.rect), rows(q.n0, q.n1, q.n2).inverse(), box_of(q.rect)))
+    }
+    .Some(worst)
+}
+
+/// How far an outline that changes shape is taken to move, in device pixels.
+priv const BENDS: f64 = 12.0
+
+priv fn rows(a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>) -> Mat {
+    let (a, b, c) = (std.simd.f32x4.to_array(a), std.simd.f32x4.to_array(b), std.simd.f32x4.to_array(c))
+    Mat {
+        a: a[0].to_f64(), b: a[1].to_f64(), c: a[2].to_f64(), d: b[0].to_f64(), e: b[1].to_f64(), f: b[2].to_f64()
+        g: c[0].to_f64(), h: c[1].to_f64(), i: c[2].to_f64()
+    }
+}
+
+priv fn box_of(v: simd<f32, 4>) -> Rect {
+    let r = std.simd.f32x4.to_array(v)
+    rect(r[0].to_f64(), r[1].to_f64(), r[2].to_f64(), r[3].to_f64())
+}
+
+/// What an instance covers in its own space. A glyph's ink isn't known here, so a one-em square
+/// stands for it.
+priv fn Inst.box(i: Inst) -> Rect {
+    let r = box_of(i.rect)
+    if r.w > 0.0 || (std.simd.u32x4.lane(i.refs, 0) & 255) != KIND_SHAPE { return r }
+    let o = box_of(i.radii)
+    rect(o.x, o.y - o.w, o.w, o.w)
+}
+
+/// The farthest any corner of a box is from its twin.
+priv fn gap(m: Mat, a: Rect, n: Mat, b: Rect) -> f64 {
+    let worst = 0.0
+    for k in 0..4i64 {
+        let (u, v) = ((k % 2).to_f64(), (k / 2).to_f64())
+        let p = m.at(a.x + a.w * u, a.y + a.h * v)
+        let q = n.at(b.x + b.w * u, b.y + b.h * v)
+        worst = std.f64.max(worst, std.f64.hypot(p.0 - q.0, p.1 - q.1))
+    }
+    worst
+}

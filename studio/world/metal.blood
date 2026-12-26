@@ -1,0 +1,239 @@
+/// The native half's C functions (`host/world.m`), and the layer that flattens a scene for them.
+namespace world
+
+/// Mirrors `struct Item` in `host/world_abi.h`: refs, then `struct Matter`.
+@repr(C) @derive(Copy)
+struct GpuItem { refs: [u32; 4], f: [f32; 36], maps: [u32; 4], more: [u32; 4] }
+@repr(C) @derive(Copy)
+struct GpuLamp { at: [f32; 4], ex: [f32; 4], ey: [f32; 4], color: [f32; 4], more: [u32; 4] }
+@repr(C) @derive(Copy)
+struct GpuEye { at: [f32; 4], right: [f32; 4], up: [f32; 4], back: [f32; 4] }
+@repr(C) @derive(Copy)
+struct GpuFrame { size: [f32; 4], count: [u32; 4], seed: [u32; 4], sky: [f32; 4], horizon: [f32; 4], ground: [f32; 4], back: [f32; 4], pace: [u32; 4] }
+
+extern service Native {
+    fn mesh(key: u64) -> u32 = "studio_world_mesh"
+    fn mesh_add(key: u64, verts: [Vertex], tris: [u32]) -> u32 = "studio_world_mesh_add"
+    fn recipe(key: u64) -> u32 = "studio_world_recipe"
+    fn recipe_add(key: u64, n: u32, texels: [f32]) -> u32 = "studio_world_recipe_add"
+    fn held(name: [u8], frame: i64, w: u32, h: u32, mut picture: u32, mut stamp: u32) -> u32 = "studio_world_held"
+    fn render(name: [u8], frame: i64, items: [GpuItem], moves: [f32], lamps: [GpuLamp], eyes: [GpuEye], f: GpuFrame, strength: f32, mut picture: u32, mut stamp: u32) = "studio_world_render"
+    fn paint(name: [u8], w: u32, h: u32, cmds: [u32], insts: [draw.Inst], fills: [draw.Fill], clips: [draw.Clip], mut stamp: u32) -> u32 = "studio_world_paint"
+    fn letters(spec: [u8], text: [u8], size: f32, tolerance: f32, mut points: u32, mut ends: u32) = "studio_world_letters"
+    fn trace(verbs: [u8], points: [f32], even_odd: u32, tolerance: f32, mut points_out: u32, mut ends: u32) = "studio_world_trace"
+    fn loops(mut points: [f32], mut ends: [u32]) = "studio_world_loops"
+    fn read(path: [u8], from: u64, mut out: [u8]) -> u64 = "studio_world_read"
+    fn file(key: u64, bytes: [u8]) -> u32 = "studio_world_file"
+    fn fail_(message: [u8]) = "studio_world_fail"
+    fn rough(set: u32) -> u32 = "studio_world_rough"
+    fn blank() = "studio_world_blank"
+    fn shutter(set: f64) -> f64 = "studio_world_shutter"
+    fn cost(mut seconds: f64, mut bytes: f64) = "studio_world_cost"
+}
+
+/// GPU seconds since the last call and bytes held, for the people tuning this package.
+pub fn cost() -> (f64, f64) needs { Native } {
+    let s = 0.0
+    let b = 0.0
+    Native.cost(mut s, mut b)
+    (s, b)
+}
+
+pub layer World.Metal: World needs { Native } {
+    fn held(name: str, frame: i64, w: u32, h: u32) -> Option<draw.Image> {
+        let part: u32 = if Native.rough(0) != 0 { 2 } else { 1 }
+        native_held(name, frame, w / part, h / part, w, h)
+    }
+    fn render(name: str, frame: i64, w: u32, h: u32, keys: [Scene], how: Shot) -> draw.Image {
+        if Native.rough(0) == 0 { return native_render(name, frame, w, h, w, h, keys, how) }
+        native_render(name, frame, w / 2, h / 2, w, h, keys, Shot { quality: .Draft, samples: 0, ..how })
+    }
+    fn rough() { let _ = Native.rough(1) }
+    fn blank() { Native.blank() }
+    fn shutter(share: f64) { let _ = Native.shutter(share) }
+    fn film_shutter() -> f64 { Native.shutter(-1.0) }
+    fn paint(name: str, c: draw.Canvas) -> draw.Image { native_paint(name, c) }
+    fn letters(text: str, face: draw.Type) -> Outline { native_letters(text, face) }
+    fn trace(verbs: [u8], points: [f32], even_odd: bool, tolerance: f64) -> Outline { native_trace(verbs, points, even_odd, tolerance) }
+    fn model(path: str) -> Model { native_model(path) }
+}
+
+priv fn native_held(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h: u32) -> Option<draw.Image> needs { Native } {
+    let picture: u32 = 0
+    let stamp: u32 = 0
+    if Native.held(name, frame, w, h, mut picture, mut stamp) == 0 { return .None }
+    .Some(draw.Image.native(picture, full_w.to_f64(), full_h.to_f64(), stamp))
+}
+
+/// The texture behind a picture, and the number that changes with its pixels.
+priv fn picture_of(p: Option<draw.Image>) -> (u32, u32) {
+    let .Some(image) = p else { return (0, 0) }
+    let c = draw.Canvas.new(1.0, 1.0)
+    let _ = c.picture(image, draw.rect(0.0, 0.0, 1.0, 1.0))
+    let m = std.simd.u32x4.to_array(c.fills[1].meta)
+    (m[2], m[1])
+}
+
+priv fn f3(v: math.Vec3, w: f64) -> [f32; 4] { [v.x, v.y, v.z, w.to_f32()] }
+priv fn linear(c: draw.Color, k: f64) -> math.Vec3 { v3(to_linear(c.r) * k, to_linear(c.g) * k, to_linear(c.b) * k) }
+
+priv fn baked(g: Grain) -> u32 needs { Native } {
+    if g is .None { return 0 }
+    if g is .Unknown { Native.fail_("a shot asks for a material that isn't in the catalogue; materials.all_slugs() lists them"); return 0 }
+    let key = g.key()
+    let id = Native.recipe(key)
+    if id != 0 { return id }
+    Native.recipe_add(key, 1024, g.bake(1024))
+}
+
+const SEE_CAMERA: u32 = 1
+const SEE_LIGHT: u32 = 2
+const SEE_SHADOW: u32 = 4
+const SEE_GLASS: u32 = 8
+
+priv const NOTHING: [f32; 36] = [
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+]
+
+priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h: u32, keys: [Scene], how: Shot) -> draw.Image needs { Native } {
+    let s = keys[0]
+    let items: Vec<GpuItem> = []
+    let moves: Vec<f32> = []
+    let flags: u32 = 0
+    for i in 0..s.things.len() {
+        let t = s.things[i]
+        let mesh = Native.mesh(t.shape.key)
+        if mesh == 0 {
+            let built_ = t.shape.mesh()
+            mesh = Native.mesh_add(t.shape.key, built_.verts, built_.tris)
+            if mesh == 0 { continue }
+        }
+        let m = t.matter
+        let clear = m.clear > 0.5
+        let see = if t.catcher { SEE_CAMERA | SEE_LIGHT } else if clear { SEE_CAMERA | SEE_GLASS } else { SEE_CAMERA | SEE_LIGHT | (if t.casts { SEE_SHADOW } else { 0 }) }
+        let bits: u32 = (if t.catcher { 1u32 } else { 0u32 }) | (if m.thin { 2u32 } else { 0u32 })
+        if t.catcher { flags = flags | 4 }
+        if clear { flags = flags | 8 }
+        let laid = m.picture.is_some() && m.tile.x > 0.0
+        if laid && t.shape.is_cut() { bits = bits | 4 }
+        let size = m.grain.size()
+        let grain = if laid { 0 } else { baked(m.grain) }
+        let recipe = grain != 0
+        let glow = linear(m.glow_color, m.glow)
+        let color = picture_of(m.picture)
+        let screen_ = picture_of(m.screen)
+        // Grains repeat from the thing's middle. A picture's middle sits there, and its top is up.
+        let sx = if recipe { 1.0 / (size.0 * m.grain_scale) } else if laid { 1.0 / m.tile.x.to_f64() } else { 1.0 }
+        let sy = if recipe { 1.0 / (size.1 * m.grain_scale) } else if laid { -1.0 / m.tile.y.to_f64() } else { 1.0 }
+        let mid = if laid { 0.5 } else { 0.0 }
+        let base = linear(m.color, 1.0)
+        let st = linear(m.shine_color, 1.0)
+        let fz = linear(m.fuzz_color, 1.0)
+        let catalog = m.grain is .Catalog { .. }
+        items.push(GpuItem {
+            // Only compared, never drawn from: new pixels in these two are a new picture
+            refs: [mesh, picture_of(m.surface).1 + picture_of(m.normals).1, see, bits]
+            f: [
+                base.x, base.y, base.z, m.metal.to_f32()
+                // Catalogue grains carry their own roughness; ours vary the material's.
+                (if catalog { 0.5 } else { m.rough }).to_f32(), m.chalk.to_f32(), m.ior.to_f32(), m.shine.to_f32()
+                st.x, st.y, st.z, m.brushed.to_f32()
+                m.coat.to_f32(), (if catalog { 0.5 } else { m.coat_rough }).to_f32(), m.coat_ior.to_f32(), m.coat_bump.to_f32()
+                fz.x, fz.y, fz.z, m.fuzz.to_f32()
+                m.fuzz_rough.to_f32(), m.soft.to_f32(), m.clear.to_f32(), m.wear.to_f32()
+                glow.x, glow.y, glow.z, m.screen_level.to_f32()
+                m.absorb.x, m.absorb.y, m.absorb.z, m.bump.to_f32()
+                sx.to_f32(), sy.to_f32(), (m.offset.x.to_f64() * sx + mid).to_f32(), (m.offset.y.to_f64() * sy + mid).to_f32()
+            ]
+            maps: [color.0, grain, picture_of(m.surface).0, picture_of(m.normals).0]
+            more: [screen_.0, color.1, t.lamp, screen_.1]
+        })
+        for k in keys {
+            let q = k.things[i].m
+            for a in [q.x_axis, q.y_axis, q.z_axis, q.translation] { moves.push(a.x); moves.push(a.y); moves.push(a.z) }
+        }
+    }
+    // The GPU wants something to trace, even when all there is to see is the background
+    if items.is_empty() {
+        let speck = ball(0.001)
+        let mesh = Native.mesh(speck.key)
+        if mesh == 0 { let m = speck.mesh(); mesh = Native.mesh_add(speck.key, m.verts, m.tris) }
+        items.push(GpuItem { refs: [mesh, 0, 0, 0], f: NOTHING, maps: [0, 0, 0, 0], more: [0, 0, 0, 0] })
+        for _ in keys { for x in [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] { moves.push(x) } }
+    }
+    let lamps: Vec<GpuLamp> = []
+    for key in keys { for l in key.lamps {
+        let p = picture_of(l.screen)
+        lamps.push(GpuLamp { at: f3(l.at, l.kind.to_f64()), ex: f3(l.ex, l.extra), ey: f3(l.ey, 0.0), color: f3(l.color, l.level), more: [p.0, l.thing, if l.seen { 1 } else { 0 }, p.1] })
+    } }
+    let eyes: Vec<GpuEye> = []
+    let wide = full_w.to_f64()
+    let tall = full_h.to_f64()
+    for k in keys {
+        let e = k.camera.eye(wide, tall)
+        eyes.push(GpuEye { at: f3(e.p, e.tan), right: f3(e.x, e.aperture), up: f3(e.y, e.focus), back: f3(e.z, 0.0) })
+    }
+    let back = match s.behind {
+        .Clear => math.Vec3.ZERO
+        .Flat { color } => { flags = flags | 1; v3(color.r, color.g, color.b) }
+        .Sky => { flags = flags | 2; math.Vec3.ZERO }
+    }
+    // Many samples look, for clean outlines and type; a few of them gather light, which the denoiser
+    // can finish. Powers of two spread evenest.
+    let samples: u32 = if how.samples > 0 { how.samples } else { match how.quality { .Draft => 8, .Final => 32 } }
+    let stride: u32 = if samples < 4 { 1 } else { 4 }
+    let bounces = if how.quality == .Draft { 2 } else { how.bounces }
+    let k = s.sky.level
+    let f = GpuFrame {
+        size: [w.to_f32(), h.to_f32(), (wide / tall).to_f32(), std.f64.exp2(s.camera.exposure).to_f32()]
+        count: [s.lamps.len().to_u32(), keys.len().to_u32(), samples, bounces]
+        seed: [1, 0, 16, flags]
+        sky: f3(linear(s.sky.top, k), 6.0)
+        horizon: f3(linear(s.sky.horizon, k), s.sky.band)
+        ground: f3(linear(s.sky.ground, k), 0.0)
+        back: f3(back, 0.0)
+        pace: [stride, (samples + stride - 1) / stride, 0, 0]
+    }
+    let picture: u32 = 0
+    let stamp: u32 = 0
+    Native.render(name, frame, items, moves, lamps, eyes, f, how.denoise.to_f32(), mut picture, mut stamp)
+    draw.Image.native(picture, wide, tall, stamp)
+}
+
+priv fn native_paint(name: str, c: draw.Canvas) -> draw.Image needs { Native } {
+    let stamp: u32 = 0
+    let id = Native.paint(name, c.w.to_u32(), c.h.to_u32(), c.cmds, c.insts, c.fills, c.clips, mut stamp)
+    draw.Image.native(id, c.w, c.h, stamp)
+}
+
+priv fn native_loops(np: u32, ne: u32) -> Outline needs { Native } {
+    let pts = Vec.filled<f32>(np.to_u64(), 0.0)
+    let ends = Vec.filled<u32>(ne.to_u64(), 0)
+    Native.loops(mut pts, mut ends)
+    let loops: Vec<Vec<(f64, f64)>> = []
+    let from: u64 = 0
+    for e in ends {
+        let l: Vec<(f64, f64)> = []
+        for i in from..e.to_u64() { l.push((pts[i * 2].to_f64(), pts[i * 2 + 1].to_f64())) }
+        from = e.to_u64()
+        let clean = tidy(l)
+        if clean.len() >= 3 { loops.push(move clean) }
+    }
+    Outline { loops: move loops }
+}
+
+priv fn native_letters(text: str, face: draw.Type) -> Outline needs { Native } {
+    let np: u32 = 0
+    let ne: u32 = 0
+    let italic = if face.how.italic { "1" } else { "0" }
+    Native.letters("${face.family}|${face.how.weight}|$italic|${face.how.tracking}", text, face.size.to_f32(), (face.size / 2500.0).to_f32(), mut np, mut ne)
+    native_loops(np, ne)
+}
+priv fn native_trace(verbs: [u8], points: [f32], even_odd: bool, tolerance: f64) -> Outline needs { Native } {
+    let np: u32 = 0
+    let ne: u32 = 0
+    Native.trace(verbs, points, if even_odd { 1 } else { 0 }, tolerance.to_f32(), mut np, mut ne)
+    native_loops(np, ne)
+}

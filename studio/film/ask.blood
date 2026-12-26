@@ -1,0 +1,105 @@
+/// The commands a film's program understands.
+namespace film
+
+@derive(Copy)
+enum Job { Render, Still, Sheet, Check }
+
+struct Ask {
+    job: Job
+    out: str
+    times: Vec<str>
+    from: str
+    to: str
+    cols: u32
+    tile: u32
+    how: draw.Options
+    /// Rough 3D too
+    draft: bool
+}
+
+priv const SOUND: str = "assets/soundtrack.wav"
+priv const USAGE: str = "usage:
+  render <out.mp4> [--from T] [--to T] [--draft] [--quality 0.78] [--codec h264|hevc|prores] [--alpha] [--shutter 0.5]
+  still  <out.png> <T> [--scale 1]
+  check  -
+  sheet  <out.png> <T or T..T/n>... [--cols 6] [--tile 320]
+T is an event id (win.1, win.1+0.4, win.1-6f), 3:1, 2.5s, 90f or end"
+
+pub fn Ask.read(args: Vec<str>) -> Ask fails { Wrong } {
+    if args.len() < 2 { fail oops(USAGE) }
+    let job: Job = match args[0] { "render" => .Render, "still" => .Still, "sheet" => .Sheet, "check" => .Check, _ => fail oops(USAGE) }
+    let ask = Ask { job, out: args[1].clone(), times: [], from: "", to: "", cols: 6, tile: 320, how: draw.Options {}, draft: false }
+    let i: u64 = 2
+    while i < args.len() {
+        let flag = args[i].clone()
+        i += 1
+        if !flag.starts_with("--") { ask.times.push(flag); continue }
+        if flag == "--alpha" { ask.how.alpha = true; continue }
+        // Half size, no motion blur, grainy 3D: for judging timing, not looks.
+        if flag == "--draft" { ask.how.scale = 0.5; ask.how.shutter = 0.0; ask.draft = true; continue }
+        if i >= args.len() { fail oops("$flag needs a value") }
+        let v = args[i].clone()
+        i += 1
+        match flag {
+            "--from" => ask.from = v,
+            "--to" => ask.to = v,
+            "--quality" => ask.how.quality = number(v)?,
+            "--scale" => ask.how.scale = std.num.clamp(number(v)?, 0.05, 4.0),
+            "--shutter" => ask.how.shutter = std.num.clamp(number(v)?, 0.0, 1.0),
+            "--cols" => ask.cols = std.num.clamp(number(v)?, 1.0, 40.0).to_u32(),
+            "--tile" => ask.tile = std.num.clamp(number(v)?, 32.0, 2160.0).to_u32(),
+            "--codec" => ask.how.codec = match v { "h264" => .H264, "hevc" => .Hevc, "prores" => .ProRes, _ => fail oops("--codec is h264, hevc or prores") },
+            _ => fail oops("$flag is not an option\n$USAGE"),
+        }
+    }
+    if (ask.job is .Still || ask.job is .Sheet) && ask.times.is_empty() { fail oops(USAGE) }
+    ask
+}
+
+pub fn Ask.run<S>(a: Ask, f: draw.Format, m: Marks, s: S, paint: (S, cues.Time, mut draw.Canvas) -> ())
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, draw.Host, draw.Stage, world.World } fails { Wrong, draw.Error, std.sys.IoError } {
+    match a.job {
+        .Render => {
+            let how = a.how.clone()
+            if std.sys.Fs.exists(SOUND)? { how.sound = SOUND.clone() }
+            if a.from != "" { how.from = m.frame(a.from)? }
+            if a.to != "" && a.to != "end" { how.to = m.frame(a.to)? }
+            let end = if a.to == "" || a.to == "end" { f.frames } else { how.to }
+            if end <= how.from { fail oops("nothing to render: --from is frame ${how.from} and the end is frame $end") }
+            let began = std.sys.Clock.now()
+            // A render that fails or is stopped leaves the last good film alone.
+            let part = "${a.out}.part"
+            let got = f.record(part, { at, mut c => paint(s, at, mut c) }, how)?
+            std.sys.Fs.rename(part, a.out)?
+            let ms = (std.sys.Clock.now() - began) / 1000000
+            std.sys.Stdio.write_out("${a.out}: ${got.frames} frames (${got.held} held, ${got.instants} drawn) in ${fixed(ms.to_f64() / 1000.0, 2)} s\n")?
+        }
+        .Check => {
+            world.World.blank()
+            let got = f.walk() { at, mut c => paint(s, at, mut c) }?
+            std.sys.Stdio.write_out("scene OK: ${got.frames} frames, ${got.held} of them the same as the one before\n")?
+        }
+        .Still => {
+            if a.times.len() > 1 { fail oops("still draws one moment; use sheet for several") }
+            let n = m.frame(a.times[0])?
+            f.still(n, a.out, { at, mut c => paint(s, at, mut c) }, a.how)?
+            std.sys.Stdio.write_out("${a.out}: ${m.name(n)}\n")?
+        }
+        .Sheet => {
+            let frames: Vec<i64> = []
+            for t in a.times { for n in m.frames(t)? { frames.push(n) } }
+            let unit = f.w.to_f64() / a.tile.to_f64()
+            f.sheet(frames, a.out, { at, mut c => paint(s, at, mut c); label(mut c, m.name(at.frame), unit) }, cols: a.cols, tile: a.tile, shutter: a.how.shutter)?
+            std.sys.Stdio.write_out("${a.out}: ${frames.len()} frames\n")?
+        }
+    }
+}
+
+/// Names the tile's moment in its corner. `unit` is one sheet pixel in canvas units.
+priv fn label(mut c: draw.Canvas, name: str, unit: f64) needs { draw.Stage } {
+    let face = draw.font("mono", 11.0 * unit, weight: 500.0)
+    let w = draw.Stage.layout(name, face, 0.0, .Left).width()
+    let y = c.h - 18.0 * unit
+    c.rect(draw.rect(0.0, y, w + 10.0 * unit, 18.0 * unit), draw.ink(draw.BLACK.fade(0.75)))
+    let _ = c.text(name, 5.0 * unit, y + 13.0 * unit, face, draw.ink(draw.WHITE))
+}

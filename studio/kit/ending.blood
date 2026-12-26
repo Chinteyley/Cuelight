@@ -1,0 +1,73 @@
+/// The last thing people see: what it is called and where to get it. Hold it at least 2 seconds
+/// after it lands.
+///
+/// ```blood
+/// end_card(mut c, stage, t, name: "Pomelo", line: "Rice, sent by 2:14", url: "pomelo.app") { c, r => c.image(logo, r) }
+/// ```
+namespace kit
+
+pub struct Ending {
+    pub name: str = ""
+    /// One short promise under the name.
+    pub line: str = ""
+    pub url: str = ""
+    pub text: draw.Color = draw.Color { r: 0.09, g: 0.09, b: 0.10, a: 1.0 }
+    pub family: str = "system"
+    /// Seconds between the logo and the address.
+    pub over: f64 = 0.5
+}
+
+/// Logo, name, line and address stacked in the middle of the safe area, each as large as it should
+/// be on a phone. `logo` draws into a square. It draws no background.
+pub fn end_card(mut c: draw.Canvas, stage: draw.Rect, t: f64, move how: Ending = Ending {}, logo: (mut draw.Canvas, draw.Rect) -> () fails E) needs { draw.Stage } fails E {
+    if t <= 0.0 { return }
+    let free = safe(stage.w, stage.h).shift(stage.x, stage.y)
+    // The safe area of a tall film leans left. Centred copy uses the part that is the same on both sides.
+    let half = std.f64.min(stage.cx() - free.x, free.right() - stage.cx())
+    let box = rect(stage.cx() - half, free.y, half * 2.0, free.h)
+    let small = std.f64.min(stage.w, stage.h)
+    let side = small * 0.21
+    let name = lay(how.name, rect(0.0, 0.0, box.w, small * 0.2), font(how.family, small * 0.15, weight: 700.0), align: .Center)
+    let line = lay(how.line, rect(0.0, 0.0, box.w * 0.9, small * 0.2), font("system", small * 0.054, weight: 450.0), align: .Center)
+    let url = font("system", small * 0.052, weight: 650.0)
+    let nh = name.bounds.h
+    let lh = if how.line.is_empty() { 0.0 } else { line.bounds.h + small * 0.03 }
+    let uh = if how.url.is_empty() { 0.0 } else { small * 0.15 }
+    let high = side + small * 0.05 + nh + lh + uh
+    let y = box.cy() - high * 0.5
+    let step = how.over / 3.0
+    // The logo lands first and carries the most weight; the words only follow it.
+    let k = spring(t, side * 0.8)
+    c.save()
+    c.fade(t / 0.16)
+    c.zoom(lerp(0.84, 1.0, k), stage.cx(), y + side * 0.5)
+    logo(mut c, around(stage.cx(), y + side * 0.5, side, side))?
+    c.restore()
+    y += side + small * 0.05
+    rise(mut c, name, box.x, y, how.text, t - step)
+    y += nh
+    if lh > 0.0 { rise(mut c, line, box.x + box.w * 0.05, y + small * 0.015, how.text.fade(0.72), t - step * 2.0) }
+    y += lh
+    if uh > 0.0 && t > step * 3.0 {
+        let u = t - step * 3.0
+        let w = draw.Stage.layout(how.url, url, 0.0, .Left).width() + small * 0.10
+        let pill = around(stage.cx(), y + small * 0.095, w, small * 0.105)
+        c.save()
+        c.fade(u / 0.2)
+        c.shift(0.0, 22.0 * (1.0 - land_in(u)))
+        c.round(pill, pill.h * 0.5, ink(how.text))
+        let _ = c.text(how.url, pill.cx(), pill.cy() + url.size * 0.345, url, ink(if how.text.r + how.text.g + how.text.b > 1.5 { hex(0x141416) } else { WHITE }), .Center)
+        c.restore()
+    }
+}
+
+priv fn land_in(u: f64) -> f64 { 1.0 - std.f64.pow(1.0 - clamp01(u / 0.4), 3.0) }
+
+priv fn rise(mut c: draw.Canvas, l: Lines, x: f64, y: f64, color: draw.Color, t: f64) needs { draw.Stage } {
+    if t <= 0.0 { return }
+    c.save()
+    c.fade(t / 0.2)
+    c.shift(x, y + 22.0 * (1.0 - land_in(t)))
+    show(mut c, l, ink(color))
+    c.restore()
+}

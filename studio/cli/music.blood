@@ -1,0 +1,306 @@
+/// `launch gen music` and `launch gen sfx`: music composed for this film's acts, and single sounds.
+namespace studio.cli
+
+priv const GEN_USAGE: str = "launch gen music <film> [--takes 2] [--prompt \"...\"] [--seed N] [--gain 0.8] [--layer] [--fresh]
+       launch gen sfx \"<what it sounds like>\" --out <file.wav> [--dur 1.2] [--influence 0.5] [--loop]"
+
+pub fn gen(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let w = Words { list: args }
+    match w.word() ?? "" {
+        "music" => gen_music(move w)?,
+        "sfx" => gen_sfx(move w)?,
+        "" => fail misused("say what to make: music or sfx", GEN_USAGE),
+        other => fail misused("I can't make \"$other\"", GEN_USAGE),
+    }
+}
+
+/// What each palette sounds like as produced music, for a film whose treatment has no brief.
+priv fn genre(style: str) -> str {
+    match style {
+        "lofi-warm" => "lofi hip-hop, dusty swung drums, Rhodes piano, warm tape, intimate",
+        "glass-minimal" => "minimal ambient electronica, glassy mallets, soft pulses, spacious and calm",
+        "cinematic" => "cinematic hybrid orchestral, strings, felt piano, big low percussion, emotional build",
+        "pop-bright" => "upbeat indie pop, claps, bright plucked synths, punchy bass, feel-good",
+        "organic" => "warm acoustic world-pop, marimba, hand percussion, nylon guitar, sunny",
+        "synthwave" => "80s synthwave, analog pads, gated snare, driving bass, retro neon",
+        "soul-paper" => "intimate solo piano and soft strings, hand-made, tender, quiet",
+        _ => "modern electronic, crisp tight drums, clean synth arpeggios, confident and precise",
+    }
+}
+
+/// How the music treats the payoff: `treatment.payoffShape`.
+@derive(Copy, Eq)
+enum Shape { Lift, Release, Hold }
+
+/// A stretch of the film that becomes one section of the music.
+struct Span { label: str, from: f64, ms: i64, energy: f64 }
+
+/// The music's structure, taken from the film's.
+struct Plan { spans: Vec<Span>, payoff: Option<f64>, shape: Shape }
+
+fn Plan.of(sheet: cues.Sheet) -> Plan {
+    let spans: Vec<Span> = []
+    // An act under 3 s, the shortest section there is, takes in the one after it
+    for a in sheet.acts {
+        let ms = round(a.dur_sec * 1000.0).to_i64()
+        if !spans.is_empty() {
+            let k = spans.len() - 1
+            if spans[k].ms < 3000 {
+                spans[k].ms += ms
+                spans[k].energy = std.num.max(spans[k].energy, a.energy)
+                spans[k].label.push(" / ${a.label}")
+                continue
+            }
+        }
+        spans.push(Span { label: a.label.clone(), from: a.from_sec, ms, energy: a.energy })
+    }
+    if spans.is_empty() { spans.push(Span { label: "Main", from: 0.0, ms: round(sheet.duration_sec * 1000.0).to_i64(), energy: 0.7 }) }
+    if spans.len() > 1 && spans[spans.len() - 1].ms < 3000 {
+        let k = spans.len() - 2
+        spans[k].ms += spans[k + 1].ms
+        spans.truncate(k + 1)
+    }
+    // Room to ring out; fitting it trims to the film
+    let last = spans.len() - 1
+    spans[last].ms += 1500
+
+    let id = text_at(sheet.treatment, "payoff")
+    let payoff: Option<f64> = .None
+    for e in sheet.events { if e.id == id { payoff = .Some(e.sec) } }
+    let shape = match text_at(sheet.treatment, "payoffShape") { "release" => Shape.Release, "hold" => Shape.Hold, _ => Shape.Lift }
+    Plan { spans, payoff, shape }
+}
+
+/// Directions for one section, so the music turns with the story instead of looping.
+priv fn Plan.direction(p: Plan, i: u64) -> str {
+    let span = p.spans[i]
+    let parts: Vec<str> = []
+    if i == 0 { parts.push("starts immediately on the first beat, no fade-in, states the main motif") }
+    if p.payoff is .Some(hit) {
+        let into = fixed(hit - span.from, 1)
+        if std.f64.abs(hit - span.from) < 0.05 {
+            parts.push(match p.shape {
+                .Lift => "big arrival on the very first beat, the main theme at full strength",
+                .Release => "drops away on the very first beat: the build lets go into soft, sparse, quiet relief",
+                .Hold => "holds steady through the first beat, no new energy, the picture carries the moment",
+            })
+        } else if hit > span.from && hit < span.from + span.ms.to_f64() / 1000.0 {
+            if p.shape == .Release { parts.push("lets go into quiet relief $into seconds into this section") }
+            if p.shape == .Lift { parts.push("a big hit $into seconds into this section") }
+        }
+    }
+    if i + 1 < p.spans.len() {
+        let next = p.spans[i + 1]
+        if p.payoff.is_some() && std.f64.abs((p.payoff ?? 0.0) - next.from) < 0.05 {
+            parts.push(match p.shape {
+                .Lift => "builds, then pulls back to near silence on the last beat, holding the breath before the drop",
+                .Release => "builds to its fullest at the very end, so the next section can let go",
+                .Hold => "settles into a steady level",
+            })
+        } else if next.energy > span.energy + 0.1 {
+            parts.push("builds steadily into the next section")
+        } else if next.energy < span.energy - 0.2 {
+            parts.push("eases off at the end")
+        }
+    } else {
+        parts.push("resolves to the home chord, one warm final chord that rings out, no fade")
+    }
+    std.text.join(parts, "; ")
+}
+
+/// One chunk a section. `key` is like "in D minor", or empty.
+fn Plan.chunks(p: Plan, brief: str, bpm: f64, key: str) -> Vec<Chunk> {
+    let out: Vec<Chunk> = []
+    for i in 0..p.spans.len() {
+        let s = p.spans[i]
+        let pace = if s.energy >= 0.8 { "full energy, driving" } else if s.energy >= 0.55 { "building, steady pulse" } else { "sparse, low energy" }
+        let wanted: Vec<str> = []
+        for x in [brief.clone(), "${plain(bpm)} BPM", key.clone(), "instrumental", "great production quality", "develops, never loops", pace] { if x != "" { wanted.push(x.clone()) } }
+        out.push(Chunk {
+            text: "[${s.label}]\n{${p.direction(i)}}"
+            ms: std.num.clamp(s.ms, 3000, 120000)
+            wanted
+            unwanted: ["vocals", "lyrics", "spoken word", "repetitive loop", "stock corporate music"]
+        })
+    }
+    out
+}
+
+/// How a take's loudness moves where the acts change.
+@derive(Copy)
+struct Turns {
+    /// Mean dB it turns the story's way at an act change.
+    at_acts: f64
+    /// What it does anywhere else.
+    typical: f64
+    wrong_way: u64
+}
+
+/// Listens for the turns in interleaved 48 kHz stereo.
+fn Plan.turns(p: Plan, samples: [f32]) -> Turns {
+    let window: u64 = 4800
+    let db: Vec<f64> = []
+    let top = -1000.0
+    for w in 0..samples.len / 2 / window {
+        let sum = 0.0
+        for i in w * window * 2..(w + 1) * window * 2 { sum += 0.5 * samples[i].to_f64() * samples[i].to_f64() }
+        let level = 10.0 * std.f64.log10(sum / window.to_f64() + 1.0e-12)
+        top = std.num.max(top, level)
+        db.push(level)
+    }
+    // Near-silence isn't a turn: nothing counts below 30 dB under the peak, nor across a silent intro
+    let floor = top - 30.0
+    for x in mut db { x = std.num.max(x, floor) }
+    let start: u64 = 0
+    for i in 0..db.len() { if db[i] > floor + 6.0 { start = i; break } }
+
+    let all: Vec<f64> = []
+    for k in 0..db.len() {
+        let x = std.f64.abs(turn_at(db, start, k))
+        if x > 0.0 { all.push(x) }
+    }
+    all.sort_by_key { x => x }
+    let typical = if all.is_empty() { 0.0 } else { all[all.len() / 2] }
+
+    let sum = 0.0
+    let wrong_way: u64 = 0
+    for i in 1..p.spans.len() {
+        let turn = turn_at(db, start, tenth(p.spans[i].from))
+        let change = p.spans[i].energy - p.spans[i - 1].energy
+        // Up in energy should be louder, down softer
+        let good = if change > 0.0 { turn } else if change < 0.0 { -turn } else { std.f64.abs(turn) * 0.5 }
+        if good < -1.0 { wrong_way += 1 }
+        sum += good
+    }
+    // A lift can't sag, and a release can't swell
+    if p.payoff is .Some(hit) {
+        let turn = turn_at(db, start, tenth(hit))
+        if (p.shape == .Lift && turn < -1.0) || (p.shape == .Release && turn > 1.0) { wrong_way += 1 }
+    }
+    // A silent intro doesn't start on the first beat, as directed
+    if start > 3 { wrong_way += 1 }
+    Turns { at_acts: if p.spans.len() > 1 { sum / (p.spans.len() - 1).to_f64() } else { 0.0 }, typical, wrong_way }
+}
+
+priv fn tenth(sec: f64) -> u64 { std.num.max(round(sec * 10.0), 0.0).to_u64() }
+
+/// How much louder the 0.6 s after window `k` is than the 0.6 s before it.
+priv fn turn_at(db: [f64], start: u64, k: u64) -> f64 {
+    if k < start + 6 || k >= db.len { return 0.0 }
+    mean(db[k..std.num.min(k + 6, db.len)]) - mean(db[k - 6..k])
+}
+
+priv fn mean(xs: [f64]) -> f64 {
+    let sum = 0.0
+    for x in xs { sum += x }
+    sum / xs.len.to_f64()
+}
+
+/// A finished take.
+struct Tried { file: str, seed: f64, turns: Turns }
+
+priv fn gen_music(move w: Words) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let prompt = w.value("--prompt", GEN_USAGE)? ?? ""
+    let seed = w.number("--seed", GEN_USAGE)?
+    let takes = std.num.clamp(w.number("--takes", GEN_USAGE)? ?? 2.0, 1.0, 4.0).to_u64()
+    let gain = w.number("--gain", GEN_USAGE)? ?? 0.8
+    let layer = w.has("--layer")
+    let fresh = w.has("--fresh")
+    let dir = w.film()?
+    w.done(GEN_USAGE)?
+
+    let sheet = compile_script(dir)?.sheet
+    let p = Plan.of(sheet)
+    let brief = if prompt != "" { prompt } else { text_at(sheet.treatment, "musicBrief").trim() }
+    if brief == "" { brief = genre(sheet.score.style) }
+    let key = text_at(sheet.treatment, "key")
+    if key != "" { key = "in $key" }
+    let chunks = p.chunks(brief, sheet.bpm, key)
+    let sections = ["${c.text.split("\n")[0]} ${fixed(c.ms.to_f64() / 1000.0, 1)}s" for c in chunks]
+    say("composing $takes take(s): ${chunks.len()} sections (${std.text.join(sections, ", ")}) at ${plain(sheet.bpm)} BPM $key\n  brief: $brief")?
+
+    std.sys.Fs.make_dir_all("$dir/assets/music")?
+    let tried: Vec<Tried> = []
+    for k in 0..takes {
+        let n = (seed ?? sheet.seed) + k.to_f64()
+        // Named by the whole plan (brief, sections, timings, directions) and the seed: change any of
+        // it and it's a new take
+        let plan = std.enc.hex_str(std.crypto.sha256(plan_json(chunks, n)))
+        let file = "$dir/assets/music/gen-${plain(n)}-${plan[0..8]}.mp3"
+        if fresh || !std.sys.Fs.exists(file)? { std.sys.Fs.write_atomic(file, compose(chunks, n)?)? }
+        let t = p.turns(samples_of(file)?)
+        let wrong = if t.wrong_way > 0 { ", ${t.wrong_way} turn(s) the wrong way" } else { "" }
+        say("  take seed ${plain(n)}: turns ${fixed(t.at_acts, 1)} dB the story's way at act changes vs ${fixed(t.typical, 1)} dB typical$wrong -> $file")?
+        tried.push(Tried { file, seed: n, turns: t })
+    }
+
+    let best = best_take(tried)
+    let turned = [t.seed for t in tried if t.turns.wrong_way > 0].len()
+    let why = if turned > 0 { " ($turned take(s) rejected for turning against the story)" } else { "" }
+    say("keeping seed ${plain(tried[best].seed)}$why. The pick is mechanical: after the render, `launch audition $dir` and let the owner (or a model that listens) choose.")?
+    let stretch = place_track(dir, tried[best].file, Wish { gain: .Some(gain), trim: .Onset, layer })?
+
+    // Stretching to the grid moves the composed section changes: say how far from their acts
+    if std.f64.abs(stretch - 1.0) > 0.0001 {
+        let frames = round(drift_sec(chunks, stretch) * sheet.fps.to_f64()).to_i64()
+        say("section drift after stretch: up to $frames frames from their acts${if frames > 4 { " — MUSIC WARN: try another --seed for a take nearer the BPM" } else { "" }}")?
+    }
+}
+
+/// The take to keep, by position. The score rejects, it doesn't judge taste: a take that turns
+/// against the story only wins when they all do.
+fn best_take(tried: [Tried]) -> u64 {
+    let any_good = false
+    for t in tried { if t.turns.wrong_way == 0 { any_good = true } }
+    let best: Option<u64> = .None
+    let top = 0.0
+    for i in 0..tried.len {
+        let t = tried[i].turns
+        if any_good && t.wrong_way > 0 { continue }
+        let score = t.at_acts - t.typical
+        if best.is_none() || score > top { best = .Some(i); top = score }
+    }
+    best ?? 0
+}
+
+/// The furthest any section change ends up from its act.
+fn drift_sec(chunks: [Chunk], stretch: f64) -> f64 {
+    let at = 0.0
+    let worst = 0.0
+    for i in 1..chunks.len {
+        at += chunks[i - 1].ms.to_f64() / 1000.0
+        worst = std.num.max(worst, std.f64.abs(at / stretch - at))
+    }
+    worst
+}
+
+priv fn gen_sfx(move w: Words) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let out = w.value("--out", GEN_USAGE)?
+    let sec = w.number("--dur", GEN_USAGE)?
+    let influence = w.number("--influence", GEN_USAGE)? ?? 0.5
+    let loops = w.has("--loop")
+    let .Some(what) = w.word() else { fail misused("say what it sounds like", GEN_USAGE) }
+    let .Some(named) = out else { fail misused("--out is missing: where to save it", GEN_USAGE) }
+    w.done(GEN_USAGE)?
+    let file = absolute(named)?
+
+    let made = sound_effect(what, sec, influence, loops)?
+    let dir = private_dir()?
+    defer delete_tree(dir)
+    std.sys.Fs.write("$dir/sound", made.bytes)?
+    std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?
+    // Starts on its attack (5 ms of the lead-in kept) and peaks at -3 dBFS, so every generated sound
+    // sits at a predictable level
+    let trim = "silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.005"
+    let read = quiet("ffmpeg", ["-nostdin", "-i", "$dir/sound", "-af", "$trim,volumedetect", "-f", "null", "-"])
+    ffmpeg("level the sound", ["-i", "$dir/sound", "-af", "$trim,volume=${fixed(-3.0 - loudest_db(read.err), 2)}dB", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", file.clone()])?
+    say("sfx -> $file (use it as an event's \"audio\": { \"file\": \"$named\" })")?
+}
+
+/// `max_volume` in what ffmpeg's `volumedetect` prints.
+fn loudest_db(log: str) -> f64 {
+    let name = "max_volume:"
+    let from = log.find(name) catch { NotFound {} => { return 0.0 } }
+    let words = log[from + name.len()..log.len()].trim().split(" ")
+    std.num.parse_f64(words[0]) ?? 0.0
+}

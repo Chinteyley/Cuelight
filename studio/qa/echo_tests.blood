@@ -1,0 +1,24 @@
+namespace studio.qa
+
+test "spoken numbers, prices and possessives compare as they are written on screen" {
+    assert(comparable_words("One hundred and twenty-five dollars") == comparable_words("$$125"))
+    assert(std.text.join(comparable_words("It costs $$1,250.50, 20% off"), " ") == "it costs 1250.50 dollars 20 percent off")
+    assert(std.text.join(comparable_words("[whispers] Don’t the dog's a hundred"), " ") == "dont dog 100")
+    assert(std.text.join(comparable_words("Bún chả twenty five thousand"), " ") == "bún chả 25000")
+}
+
+test "a line is an echo only while its copy is up, and never of its own caption" {
+    let film = Film.parse("""
+{"bpm": 120, "durationSec": 10, "events": [
+ {"id": "shop", "frame": 60, "t": 1, "visual": {"text": "A shop in your pocket", "holdBeats": 4}},
+ {"id": "vo.shop", "frame": 90, "t": 1.5, "audio": {"voice": "A shop in your pocket."}, "voiceDurSec": 1},
+ {"id": "vo.late", "frame": 300, "t": 5, "audio": {"voice": "A shop in your pocket."}, "voiceDurSec": 1},
+ {"id": "vo.own", "frame": 420, "t": 7, "audio": {"voice": "Doors all over town."}, "visual": {"text": "Doors all over town.", "kind": "caption"}, "voiceDurSec": 1}
+]}
+""")?
+    let found = echoes(film)
+    assert(found.len() == 1)
+    assert(found[0].id == "vo.shop")
+    assert(found[0].at_frame == 90)
+    assert(found[0].shown_by.contains("shop"))
+}

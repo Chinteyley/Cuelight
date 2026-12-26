@@ -1,0 +1,133 @@
+/// The studio kit. Every voice is at unit gain; the plan scales and pans it.
+namespace studio.audio
+
+priv fn kick(n: u64, k: Kick, punch: f64, pool: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let phase = 0.0
+    let sweep = Decay.new(k.sweep)
+    let body = Decay.new(k.decay)
+    let beater = Decay.new(0.0038)
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        phase += (k.lo + (k.hi * punch - k.lo) * sweep.tick()) / SR
+        // Saturated body so the kick reads on a phone speaker, then a 4 ms beater click
+        let sat = soft(sine(phase) * body.tick() * k.sat) * 0.78
+        let click = (sine(1950.0 * t) * 0.4 + hiss(pool, i * 7) * 0.6) * beater.tick() * k.click * punch
+        out.push((sat + click).to_f32())
+    }
+    out
+}
+
+priv fn snare(n: u64, brush: bool, pool: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let lp = 0.0
+    let hp = 0.0
+    let open = if brush { 0.28 } else { 0.45 }
+    let low = Decay.new(0.042)
+    let high = Decay.new(0.028)
+    let snap = Decay.new(if brush { 0.085 } else { 0.068 })
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        lp += open * (hiss(pool, i * 13 + 71) - lp)
+        hp += 0.08 * (lp - hp)
+        let body = sine(185.0 * t) * low.tick() * 0.65 + sine(338.0 * t) * high.tick() * 0.35
+        let env = if brush && t < 0.015 { t / 0.015 } else { snap.tick() }
+        out.push((body * (if brush { 0.35 } else { 0.75 }) + (lp - hp) * env * (if brush { 1.15 } else { 1.45 })).to_f32())
+    }
+    out
+}
+
+priv fn hat(n: u64, decay: f64, pool: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let hz: [f64; 6] = [205.3, 304.4, 369.6, 522.7, 540.0, 800.0]
+    let hp1 = 0.0
+    let hp2 = 0.0
+    let env = Decay.new(decay)
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        let sq: f64 = 0.0
+        for k in 0..6u64 {
+            let ph = hz[k] * t
+            if ph - std.f64.floor(ph) < 0.5 { sq += 1.0 } else { sq -= 1.0 }
+        }
+        let raw = (sq / 6.0) * 0.65 + hiss(pool, i * 19) * 0.35
+        hp1 += 0.38 * (raw - hp1)
+        let h1 = raw - hp1
+        hp2 += 0.38 * (h1 - hp2)
+        out.push(((h1 - hp2) * env.tick()).to_f32())
+    }
+    out
+}
+
+priv fn shaker(n: u64, pool: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let hp = 0.0
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        let x = hiss(pool, i * 23 + 5)
+        hp += 0.6 * (x - hp)
+        out.push(((x - hp) * lo(1.0, t / 0.008) * expo(-hi(0.0, t - 0.008) / 0.035) * 1.3).to_f32())
+    }
+    out
+}
+
+priv fn clap(n: u64, pool: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let lp = 0.0
+    let hp = 0.0
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        lp += 0.5 * (hiss(pool, i * 29 + 11) - lp)
+        hp += 0.12 * (lp - hp)
+        // Three hand slaps 11 ms apart, then the room
+        let env = if t < 0.03 {
+            let slaps = expo(-t / 0.0045)
+            if t >= 0.011 { slaps += expo(-(t - 0.011) / 0.0045) }
+            if t >= 0.022 { slaps += expo(-(t - 0.022) / 0.0045) }
+            slaps * 0.6
+        } else {
+            expo(-(t - 0.03) / 0.09)
+        }
+        out.push(((lp - hp) * env * 2.0).to_f32())
+    }
+    out
+}
+
+priv fn rim(n: u64, pool: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let ring = Decay.new(0.012)
+    let tick = Decay.new(0.004)
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        let tone = sine(1720.0 * t) * 0.6 + sine(820.0 * t) * 0.4
+        out.push((tone * ring.tick() + hiss(pool, i * 31) * tick.tick() * 0.5).to_f32())
+    }
+    out
+}
+
+/// The 80s gated snare: a dense noise room that stops dead at 240 ms.
+priv fn gated(n: u64, pool: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let lp = 0.0
+    let body = Decay.new(0.05)
+    let crack = Decay.new(0.02)
+    for i in 0..n {
+        let t = i.to_f64() / SR
+        lp += 0.55 * (hiss(pool, i * 37 + 3) - lp)
+        let gate = if t < 0.23 { 1.0 } else { hi(0.0, 1.0 - (t - 0.23) / 0.012) }
+        out.push(((sine(200.0 * t) * body.tick() * 0.7 + lp * (0.55 + 0.45 * crack.tick())) * gate * 1.2).to_f32())
+    }
+    out
+}
+
+priv fn tom(n: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let phase = 0.0
+    let drop = Decay.new(0.06)
+    let body = Decay.new(0.22)
+    for _ in 0..n {
+        phase += (72.0 + 60.0 * drop.tick()) / SR
+        out.push((soft(sine(phase) * body.tick() * 1.6) * 1.3).to_f32())
+    }
+    out
+}

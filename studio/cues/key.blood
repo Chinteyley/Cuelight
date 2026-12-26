@@ -1,0 +1,134 @@
+/// Musical keys and roman-numeral chords.
+namespace cues
+
+@derive(Copy, Eq)
+pub enum Mode { Major, Minor, Dorian, Lydian, Mixolydian }
+
+@derive(Copy)
+pub struct Key {
+    /// Pitch class, C = 0.
+    priv tonic: i64
+    priv mode: Mode
+}
+
+pub fn Mode.scale(m: Mode) -> [i64; 7] {
+    match m {
+        .Major => [0, 2, 4, 5, 7, 9, 11],
+        .Minor => [0, 2, 3, 5, 7, 8, 10],
+        .Dorian => [0, 2, 3, 5, 7, 9, 10],
+        .Lydian => [0, 2, 4, 6, 7, 9, 11],
+        .Mixolydian => [0, 2, 4, 5, 7, 9, 10],
+    }
+}
+
+/// The dominant always leads into the payoff and the tonic lands on it, whichever one is picked.
+pub fn Mode.progressions(m: Mode) -> Vec<Vec<str>> {
+    match m {
+        .Major => [["I", "V", "vi", "IV"], ["I", "IV", "vi", "V"], ["vi", "IV", "I", "V"], ["I", "iii", "IV", "V"]],
+        .Minor => [["i", "VI", "III", "VII"], ["i", "iv", "VI", "V"], ["i", "VII", "VI", "VII"], ["i", "III", "VII", "iv"]],
+        .Dorian => [["i", "IV", "i", "IV"], ["i", "ii", "IV", "i"]],
+        .Lydian => [["I", "II", "I", "II"], ["I", "II", "vii", "I"]],
+        .Mixolydian => [["I", "VII", "IV", "I"], ["I", "v", "IV", "I"]],
+    }
+}
+
+pub fn Mode.tonic_chord(m: Mode) -> str { if m is .Minor | .Dorian { "i" } else { "I" } }
+
+priv fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+priv fn is_lower(b: u8) -> bool { b >= 'a' && b <= 'z' }
+priv fn is_word(b: u8) -> bool { is_letter(b) || (b >= '0' && b <= '9') || b == '_' }
+
+/// Byte `i`, or 0 past the end.
+priv fn peek(s: str, i: u64) -> u8 { if i < s.len() { s.byte(i) } else { 0 } }
+
+/// Accidentals spelled one way: "F♯", "F-sharp" and "F sharp" become "F#".
+priv fn plain_accidentals(s: str) -> str {
+    let t = s.replace("♯", "#").replace("♭", "b")
+    let lower = std.text.ascii_lower_str(t)
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let gap: u64 = if t.byte(i) == ' ' || t.byte(i) == '-' { 1 } else { 0 }
+        let flat = word_at(lower, i + gap, "flat")
+        if flat || word_at(lower, i + gap, "sharp") {
+            out.push(t[from..i])
+            out.push(if flat { "b" } else { "#" })
+            i += gap + (if flat { 4 } else { 5 })
+            from = i
+        } else {
+            i += 1
+        }
+    }
+    out.push(t[from..t.len()])
+    out
+}
+
+/// Whether `word` is at `i` and ends there.
+priv fn word_at(s: str, i: u64, word: str) -> bool {
+    for k in 0..word.len() { if peek(s, i + k) != word.byte(k) { return false } }
+    !is_word(peek(s, i + word.len()))
+}
+
+/// Reads "F# minor", "D-flat major", "Db" or "warm F major, add9 voicings".
+pub fn Key.read(written: str) -> Option<Key> {
+    let s = plain_accidentals(written)
+    for i in 0..s.len() {
+        let note = s.byte(i)
+        if note < 'A' || note > 'G' || (i > 0 && is_letter(s.byte(i - 1))) { continue }
+        let sign = peek(s, i + 1)
+        let marked = (sign == '#' || sign == 'b') && !is_lower(peek(s, i + 2))
+        if !marked && is_lower(sign) { continue }
+        let end = i + (if marked { 2 } else { 1 })
+        return .Some(Key { tonic: pitch_class(note, if marked { sign } else { 0 }), mode: read_mode(s, end) })
+    }
+    .None
+}
+
+/// The TypeScript has no entry for E#, Fb, B# or Cb and reads them as C; so does this.
+priv fn pitch_class(note: u8, sign: u8) -> i64 {
+    let natural: i64 = match note { 'C' => 0, 'D' => 2, 'E' => 4, 'F' => 5, 'G' => 7, 'A' => 9, _ => 11 }
+    if sign == '#' { return if note == 'E' || note == 'B' { 0 } else { natural + 1 } }
+    if sign == 'b' { return if note == 'F' || note == 'C' { 0 } else { natural - 1 } }
+    natural
+}
+
+priv fn read_mode(s: str, from: u64) -> Mode {
+    let i = from
+    while std.json.is_ws(peek(s, i)) { i += 1 }
+    let rest = s[i..s.len()].clone()
+    if rest.starts_with("minor") || rest.starts_with("min") { return .Minor }
+    if rest.starts_with("dorian") { return .Dorian }
+    if rest.starts_with("lydian") { return .Lydian }
+    if rest.starts_with("mixolydian") { return .Mixolydian }
+    if rest.starts_with("m") && !rest.starts_with("maj") && !is_lower(peek(s, i + 1)) { return .Minor }
+    .Major
+}
+
+/// A chord's root, third, fifth and seventh in the key's scale, as MIDI around C3.
+pub fn Key.chord(k: Key, numeral: str) -> [i64; 4] {
+    let scale = k.mode.scale()
+    let degree = numeral_degree(numeral) ?? 0
+    let tones: [i64; 4] = [0, 0, 0, 0]
+    for n in 0..4 {
+        let step = degree + n * 2
+        tones[n] = 48 + k.tonic + scale[step % 7] + 12 * (step / 7).to_i64()
+    }
+    // An upper-case numeral is a major chord: a minor key's V borrows the raised leading tone, so
+    // the dominant really pulls into the tonic
+    let upper = numeral == std.text.upper(numeral)
+    if upper && wrap(tones[1] - tones[0], 12) == 3 { tones[1] += 1 }
+    tones
+}
+
+/// 0 for I or i to 6 for VII, ignoring anything that isn't a numeral ("bVII7").
+priv fn numeral_degree(numeral: str) -> Option<u64> {
+    let roman = ""
+    for i in 0..numeral.len() {
+        let c = numeral.byte(i)
+        if c == 'i' || c == 'I' { roman.push("I") } else if c == 'v' || c == 'V' { roman.push("V") }
+    }
+    let names: [str; 7] = ["I", "II", "III", "IV", "V", "VI", "VII"]
+    for d in 0..7 { if names[d] == roman { return .Some(d) } }
+    .None
+}

@@ -1,0 +1,24 @@
+#!/bin/sh
+# The `launch` command. Builds the native program when its sources changed, then runs it.
+export PATH="$HOME/.blood/bin:$PATH"
+self=$0
+while [ -h "$self" ]; do
+    link=$(readlink "$self")
+    case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+studio=$(cd "$(dirname "$self")" && pwd -P)
+export LAUNCH_HOME="${LAUNCH_HOME:-$(dirname "$studio")}"
+bin=$studio/.build/launch
+# Names and contents, not dates: a checkout or a copy can change a file and keep its date
+sum=$(cd "$studio" && find cues audio qa cli package.lock workspace.blood -type f \( -name '*.blood' -o -name '*.[mh]' -o -name package.lock \) -print0 | LC_ALL=C sort -z | xargs -0 shasum | shasum)
+if [ ! -x "$bin" ] || [ "$sum" != "$(cat "$bin.sum" 2>/dev/null)" ]; then
+    command -v blood >/dev/null || { echo "launch needs Blood 0.0.23: https://github.com/anomalyco/blood" >&2; exit 1; }
+    mkdir -p "$studio/.build"
+    # Built aside and moved into place, so a `launch` that is running keeps its own program
+    if ! log=$(cd "$studio" && blood pkg fetch 2>&1 && blood --db .build/db build studio.cli.main -o "$bin.$$" 2>&1); then
+        printf '%s\nlaunch: the engine in %s does not build\n' "$log" "$studio" >&2
+        exit 1
+    fi
+    mv "$bin.$$" "$bin" && printf '%s\n' "$sum" > "$bin.sum"
+fi
+exec "$bin" "$@"

@@ -1,0 +1,351 @@
+/// Windows and devices drawn from vectors, so they stay sharp at any zoom. The content is a closure
+/// that gets the screen as a rectangle in points: draw UI at its real sizes, or put a picture or a
+/// frame of footage there with `c.image(shot, r)`.
+///
+/// ```blood
+/// window(mut c, rect(90.0, 300.0, 900.0, 700.0), title: "Orders", dark: true) { c, r => orders(mut c, r) }
+/// browser(mut c, rect(60.0, 300.0, 960.0, 800.0), url: "pomelo.app") { c, r => c.image(shot, r) }
+/// phone(mut c, rect(240.0, 200.0, 600.0, 1500.0)) { c, r => c.image(draw.Stage.footage("app.mov", t), r) }
+/// let button = phone_screen(rect(240.0, 200.0, 600.0, 1500.0)).rect(rect(24.0, 780.0, 354.0, 50.0))
+/// ```
+namespace kit
+
+/// Where a screen lies on the film: turns a place on the screen into a place to point the cursor or
+/// the camera at.
+@derive(Copy)
+pub struct Screen {
+    /// The screen on the film.
+    pub area: draw.Rect
+    /// Film units per point.
+    pub scale: f64
+}
+
+pub fn Screen.at(s: Screen, x: f64, y: f64) -> (f64, f64) { (s.area.x + x * s.scale, s.area.y + y * s.scale) }
+pub fn Screen.rect(s: Screen, r: draw.Rect) -> draw.Rect { rect(s.area.x + r.x * s.scale, s.area.y + r.y * s.scale, r.w * s.scale, r.h * s.scale) }
+/// The screen in points, from its own corner.
+pub fn Screen.points(s: Screen) -> draw.Rect { rect(0.0, 0.0, s.area.w / s.scale, s.area.h / s.scale) }
+
+priv fn enter_screen(mut c: draw.Canvas, s: Screen) {
+    c.smooth_corners(false)
+    c.shift(s.area.x, s.area.y)
+    c.scale(s.scale)
+}
+
+// --- windows ----------------------------------------------------------------------------------
+
+pub struct Window {
+    pub title: str = ""
+    pub dark: bool = false
+    /// Film units per point. 2.4 keeps the system's 13-point text readable on a phone.
+    pub scale: f64 = 2.4
+    /// The window's own background; transparent uses the system's.
+    pub ground: draw.Color = draw.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    /// The front window has coloured buttons and a deeper shadow.
+    pub front: bool = true
+}
+
+priv const TITLE_BAR: f64 = 32.0
+priv const TOOLBAR: f64 = 52.0
+
+pub fn window_screen(r: draw.Rect, how: Window = Window {}) -> Screen {
+    let bar = TITLE_BAR * how.scale
+    Screen { area: rect(r.x, r.y + bar, r.w, r.h - bar), scale: how.scale }
+}
+
+/// A Mac window filling `r`.
+pub fn window(mut c: draw.Canvas, r: draw.Rect, move how: Window = Window {}, content: (mut draw.Canvas, draw.Rect) -> () fails E) needs { draw.Stage } fails E {
+    let k = skin(how.dark)
+    let s = window_screen(r, scale: how.scale)
+    let radius = 16.0
+    c.save()
+    let box = frame(mut c, r, radius, how.scale, how.dark, how.front, if how.ground.a > 0.0 { how.ground } else { k.ground })
+    lights(mut c, 18.0, TITLE_BAR * 0.5, how.front, how.dark)
+    let _ = c.text(how.title, box.cx(), TITLE_BAR * 0.5 + 4.6, font("system", 13.0, weight: 650.0), ink(if how.front { k.text.fade(0.86) } else { k.dim }), .Center)
+    c.rect(rect(0.0, TITLE_BAR - 0.5, box.w, 0.5), ink(k.line))
+    c.restore()
+    c.save()
+    c.smooth_corners()
+    c.clip(r, radius * how.scale)
+    enter_screen(mut c, s)
+    c.clip(s.points())
+    content(mut c, s.points())?
+    c.restore()
+    edge(mut c, r, radius * how.scale, how.scale, how.dark)
+}
+
+/// Shadow and body; leaves the canvas in the window's points and returns its box there.
+priv fn frame(mut c: draw.Canvas, r: draw.Rect, radius: f64, scale: f64, dark: bool, front: bool, ground: draw.Color) -> draw.Rect {
+    lift(mut c, r, radius * scale, (if front { 26.0 } else { 12.0 }) * scale, if dark { 1.35 } else { 1.0 })
+    c.smooth_corners()
+    c.round(r, radius * scale, ink(ground))
+    c.smooth_corners(false)
+    c.shift(r.x, r.y)
+    c.scale(scale)
+    rect(0.0, 0.0, r.w / scale, r.h / scale)
+}
+
+/// The hairline that keeps a window apart from a ground of its own colour.
+priv fn edge(mut c: draw.Canvas, r: draw.Rect, radius: f64, scale: f64, dark: bool) {
+    c.save()
+    c.smooth_corners()
+    if dark {
+        c.border(r.inset(-scale * 0.5), radius + scale * 0.5, scale * 0.5, ink(hex(0x000000, 0.6)))
+        c.border(r, radius, scale * 0.5, ink(hex(0xFFFFFF, 0.16)))
+    } else { c.border(r.inset(-scale * 0.5), radius + scale * 0.5, scale * 0.5, ink(hex(0x000000, 0.16))) }
+    c.restore()
+}
+
+priv fn lights(mut c: draw.Canvas, x: f64, y: f64, front: bool, dark: bool) {
+    let off = if dark { hex(0x4A4A4D) } else { hex(0xD3D3D6) }
+    let on = [hex(0xFF5F57), hex(0xFEBC2E), hex(0x28C840)]
+    for i in 0..on.len() {
+        let cx = x + 21.0 * i.to_f64()
+        c.circle(cx, y, 6.5, ink(if front { on[i] } else { off }))
+        c.ring(cx, y, 6.5, 0.5, ink(hex(0x000000, 0.13)))
+    }
+}
+
+pub struct Browser {
+    pub url: str = ""
+    pub dark: bool = false
+    pub scale: f64 = 2.4
+    /// 0 to 1: the page's loading line under the address. 1 hides it.
+    pub loaded: f64 = 1.0
+    pub front: bool = true
+}
+
+pub fn browser_screen(r: draw.Rect, how: Browser = Browser {}) -> Screen {
+    let bar = TOOLBAR * how.scale
+    Screen { area: rect(r.x, r.y + bar, r.w, r.h - bar), scale: how.scale }
+}
+
+/// A browser window filling `r`.
+pub fn browser(mut c: draw.Canvas, r: draw.Rect, move how: Browser = Browser {}, content: (mut draw.Canvas, draw.Rect) -> () fails E) needs { draw.Stage } fails E {
+    let k = skin(how.dark)
+    let s = browser_screen(r, scale: how.scale)
+    let radius = 22.0
+    c.save()
+    let bar = if how.dark { hex(0x29292C) } else { hex(0xF7F7F9) }
+    let box = frame(mut c, r, radius, how.scale, how.dark, how.front, bar)
+    let mid = TOOLBAR * 0.5
+    lights(mut c, 26.0, mid, how.front, how.dark)
+    let soft = ink(k.text.fade(0.72))
+    let left = 98.0
+    icon(mut c, .Back, left + 8.0, mid, 15.0, soft)
+    icon(mut c, .Forward, left + 34.0, mid, 15.0, ink(k.text.fade(0.28)))
+    icon(mut c, .Share, box.w - 54.0, mid, 17.0, soft)
+    icon(mut c, .Plus, box.w - 25.0, mid, 15.0, soft)
+    // Centred on the window when there is room, else in the space between the buttons.
+    let from = left + 52.0
+    let to = box.w - 74.0
+    let wide = std.f64.max(std.f64.min(to - from, 420.0), 0.0)
+    let cx = std.f64.max(from + wide * 0.5, std.f64.min(to - wide * 0.5, box.cx()))
+    let field = around(cx, mid, wide, 32.0)
+    c.round(field, 16.0, ink(k.fill))
+    let face = font("system", 14.0, weight: 450.0)
+    // Less the lock and the field's round ends.
+    let url = shortened(how.url, face, wide - 28.0)
+    let tw = draw.Stage.layout(url, face, 0.0, .Left).width()
+    c.save()
+    c.clip(field, 16.0)
+    icon(mut c, .Lock, cx - tw * 0.5 - 2.0, mid - 0.3, 11.0, ink(k.dim))
+    let _ = c.text(url, cx + 7.0, mid + 5.0, face, ink(k.text), .Center)
+    c.restore()
+    if how.loaded < 1.0 {
+        c.save()
+        c.clip(field, 16.0)
+        c.rect(rect(field.x, field.bottom() - 2.0, field.w * clamp01(how.loaded), 2.0), ink(k.accent))
+        c.restore()
+    }
+    c.rect(rect(0.0, TOOLBAR - 0.5, box.w, 0.5), ink(k.line))
+    c.restore()
+    c.save()
+    c.smooth_corners()
+    c.clip(r, radius * how.scale)
+    enter_screen(mut c, s)
+    c.clip(s.points())
+    c.rect(s.points(), ink(k.ground))
+    content(mut c, s.points())?
+    c.restore()
+    edge(mut c, r, radius * how.scale, how.scale, how.dark)
+}
+
+/// The start of `text` that fits in `wide`, with an ellipsis when some of it had to go.
+priv fn shortened(text: str, face: draw.Type, wide: f64) -> str needs { draw.Stage } {
+    if draw.Stage.layout(text, face, 0.0, .Left).width() <= wide { return text.clone() }
+    let n = text.len()
+    while n > 0 {
+        n = text.floor_char_boundary(n - 1)
+        if text[0..n].ends_with(".") { continue }
+        let s = "${text[0..n]}…"
+        if draw.Stage.layout(s, face, 0.0, .Left).width() <= wide { return s }
+    }
+    ""
+}
+
+// --- devices ----------------------------------------------------------------------------------
+
+pub struct Phone {
+    /// The status bar's clock. Move it when the story skips time.
+    pub time: str = "9:41"
+    /// White status bar and home line, for dark content.
+    pub dark: bool = false
+    /// Battery left, 0 to 1.
+    pub battery: f64 = 0.86
+    pub status: bool = true
+    pub body: draw.Color = draw.Color { r: 0.36, g: 0.37, b: 0.39, a: 1.0 }
+}
+
+/// An iPhone 17 Pro: a screen of 402 by 874 points in a body of 434 by 906.
+pub const PHONE_W: f64 = 402.0
+pub const PHONE_H: f64 = 874.0
+priv const PHONE_RIM: f64 = 16.0
+
+pub fn phone_screen(r: draw.Rect) -> Screen {
+    let b = r.fit(PHONE_W + PHONE_RIM * 2.0, PHONE_H + PHONE_RIM * 2.0)
+    let k = b.w / (PHONE_W + PHONE_RIM * 2.0)
+    Screen { area: b.inset(PHONE_RIM * k), scale: k }
+}
+
+/// A phone, as large as fits in `r`. Content starts under the status bar: keep it between 62 points
+/// from the top and 34 from the bottom unless it should run to the edge.
+pub fn phone(mut c: draw.Canvas, r: draw.Rect, move how: Phone = Phone {}, content: (mut draw.Canvas, draw.Rect) -> () fails E) needs { draw.Stage } fails E {
+    let s = phone_screen(r)
+    c.save()
+    c.smooth_corners(false)
+    c.shift(s.area.x, s.area.y)
+    c.scale(s.scale)
+    let screen = s.points()
+    let out = screen.inset(-PHONE_RIM)
+    lift(mut c, out, 74.0, 34.0, 1.15)
+    let dim = how.body.mix(BLACK, 0.34)
+    for b in [rect(out.x - 2.2, 158.0, 6.0, 32.0), rect(out.x - 2.2, 220.0, 6.0, 60.0), rect(out.x - 2.2, 296.0, 6.0, 60.0), rect(out.right() - 3.8, 250.0, 6.0, 98.0)] {
+        c.round(b, 1.6, ink(dim))
+    }
+    device(mut c, out, 78.0, 5.0, how.body)
+    c.smooth_corners()
+    c.clip(screen, 62.0)
+    c.smooth_corners(false)
+    c.rect(screen, ink(if how.dark { BLACK } else { WHITE }))
+    c.save()
+    content(mut c, screen)?
+    c.restore()
+    c.round(around(screen.cx(), 32.5, 125.0, 37.0), 18.5, ink(BLACK))
+    if how.status {
+        let p = if how.dark { WHITE } else { BLACK }
+        let _ = c.text(how.time, 72.0, 38.6, tabular(font("system", 17.0, weight: 650.0)), ink(p), .Center)
+        status(mut c, 330.0, 32.5, how.battery, p)
+        c.round(around(screen.cx(), PHONE_H - 10.5, 139.0, 5.0), 2.5, ink(p))
+    }
+    c.restore()
+}
+
+/// The metal band seen edge on, then the black glass. The band catches one soft light from above
+/// and nothing on the glass shines.
+priv fn device(mut c: draw.Canvas, out: draw.Rect, radius: f64, band: f64, body: draw.Color) {
+    c.save()
+    c.smooth_corners()
+    c.round(out, radius, c.linear(out.x, out.y, out.x, out.bottom(), [draw.stop(0.0, body.mix(WHITE, 0.20)), draw.stop(0.12, body), draw.stop(0.9, body.mix(BLACK, 0.12)), draw.stop(1.0, body.mix(BLACK, 0.3))]))
+    c.border(out, radius, 0.8, ink(body.mix(BLACK, 0.45).fade(0.8)))
+    c.round(out.inset(band - 1.0), radius - band + 1.0, ink(body.mix(BLACK, 0.62)))
+    c.round(out.inset(band), radius - band, ink(hex(0x050506)))
+    c.restore()
+}
+
+/// Signal, wifi and battery, centred at `cx`.
+priv fn status(mut c: draw.Canvas, cx: f64, cy: f64, battery: f64, color: draw.Color) needs { draw.Stage } {
+    let p = ink(color)
+    for i in 0..4 {
+        let h = 4.6 + 2.6 * i.to_f64()
+        c.round(rect(cx - 39.0 + 5.0 * i.to_f64(), cy + 6.2 - h, 3.2, h), 0.9, p)
+    }
+    let wx = cx - 5.0
+    let wy = cy + 5.8
+    for i in 0..3 {
+        let r = 3.6 + 4.1 * i.to_f64()
+        let q = draw.Path.new()
+        let g = 0.77
+        if i == 0 { q.to(wx, wy) }
+        q.to(wx - r * std.f64.sin(g), wy - r * std.f64.cos(g))
+        q.quad(wx, wy - r * 1.32, wx + r * std.f64.sin(g), wy - r * std.f64.cos(g))
+        if i == 0 { q.close(); c.path(q, p) } else { c.stroke(q, 2.5, p, cap: .Butt) }
+    }
+    let b = rect(cx + 11.5, cy - 6.2, 24.5, 12.6)
+    c.border(b, 3.9, 1.0, p.fade(0.38))
+    c.round(rect(b.right() + 1.0, cy - 2.0, 1.5, 4.2), 0.75, p.fade(0.42))
+    c.round(rect(b.x + 2.0, b.y + 2.0, (b.w - 4.0) * clamp01(battery), b.h - 4.0), 2.3, p)
+}
+
+@derive(Copy)
+pub struct Tablet {
+    /// On its side.
+    pub wide: bool = false
+    pub body: draw.Color = draw.Color { r: 0.62, g: 0.63, b: 0.65, a: 1.0 }
+}
+
+pub fn tablet_screen(r: draw.Rect, how: Tablet = Tablet {}) -> Screen {
+    let w = if how.wide { 1210.0 } else { 834.0 }
+    let h = if how.wide { 834.0 } else { 1210.0 }
+    let b = r.fit(w + 88.0, h + 88.0)
+    let k = b.w / (w + 88.0)
+    Screen { area: b.inset(44.0 * k), scale: k }
+}
+
+/// An 11-inch iPad Pro: a screen of 834 by 1210 points.
+pub fn tablet(mut c: draw.Canvas, r: draw.Rect, how: Tablet = Tablet {}, content: (mut draw.Canvas, draw.Rect) -> () fails E) fails E {
+    let s = tablet_screen(r, how)
+    c.save()
+    c.smooth_corners(false)
+    c.shift(s.area.x, s.area.y)
+    c.scale(s.scale)
+    let screen = s.points()
+    let out = screen.inset(-44.0)
+    lift(mut c, out, 62.0, 40.0, 1.1)
+    device(mut c, out, 64.0, 6.0, how.body)
+    // The camera sits in the long edge.
+    if how.wide { c.circle(screen.cx(), -22.0, 4.0, ink(hex(0x16181D))) } else { c.circle(-22.0, screen.cy(), 4.0, ink(hex(0x16181D))) }
+    c.smooth_corners()
+    c.clip(screen, 30.0)
+    c.smooth_corners(false)
+    c.rect(screen, ink(WHITE))
+    c.save()
+    content(mut c, screen)?
+    c.restore()
+    c.restore()
+}
+
+// --- small drawings ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub enum Icon { Back, Forward, Lock, Share, Plus, Search, Tick, Close, Send, Bell }
+
+/// A small line drawing in the weight of system text of the same size, centred at `cx`, `cy`.
+pub fn icon(mut c: draw.Canvas, which: Icon, cx: f64, cy: f64, size: f64, p: draw.Paint) needs { draw.Stage } {
+    c.save()
+    c.shift(cx, cy)
+    c.scale(size / 20.0)
+    let q = draw.Path.new()
+    match which {
+        .Back => { q.to(3.5, -8.0); q.to(-4.5, 0.0); q.to(3.5, 8.0) }
+        .Forward => { q.to(-3.5, -8.0); q.to(4.5, 0.0); q.to(-3.5, 8.0) }
+        .Plus => { q.to(0.0, -8.0); q.to(0.0, 8.0); q.jump(-8.0, 0.0); q.to(8.0, 0.0) }
+        .Close => { q.to(-6.5, -6.5); q.to(6.5, 6.5); q.jump(6.5, -6.5); q.to(-6.5, 6.5) }
+        .Tick => { q.to(-7.5, 0.8); q.to(-2.4, 6.2); q.to(7.5, -6.2) }
+        .Send => { q.to(0.0, 8.0); q.to(0.0, -7.5); q.jump(-6.5, -1.2); q.to(0.0, -7.8); q.to(6.5, -1.2) }
+        .Share => {
+            q.to(-3.0, -2.6); q.to(-7.0, -2.6); q.to(-7.0, 9.0); q.to(7.0, 9.0); q.to(7.0, -2.6); q.to(3.0, -2.6)
+            q.jump(0.0, 4.0); q.to(0.0, -9.5); q.jump(-3.9, -5.7); q.to(0.0, -9.6); q.to(3.9, -5.7)
+        }
+        .Search => { c.ring(-1.6, -1.6, 7.4, 2.0, p); q.to(3.9, 3.9); q.to(8.6, 8.6) }
+        .Bell => {
+            q.to(-8.0, 5.0); q.quad(-5.4, 2.4, -5.4, -2.0); q.cubic(-5.4, -10.6, 5.4, -10.6, 5.4, -2.0); q.quad(5.4, 2.4, 8.0, 5.0); q.close()
+            q.jump(-2.2, 8.4); q.quad(0.0, 10.4, 2.2, 8.4)
+        }
+        .Lock => {
+            c.round(rect(-6.8, -1.4, 13.6, 11.0), 2.4, p)
+            q.to(-4.3, -1.0); q.to(-4.3, -4.6); q.cubic(-4.3, -10.2, 4.3, -10.2, 4.3, -4.6); q.to(4.3, -1.0)
+        }
+    }
+    c.stroke(q, 2.0, p)
+    c.restore()
+}

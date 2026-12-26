@@ -1,0 +1,56 @@
+namespace studio.cli
+
+/// 60 BPM, so a beat is a second. 10 seconds.
+priv fn sheet_of(events: str) -> cues.Sheet fails { cues.Error } {
+    cues.compile("{\"title\": \"T\", \"bpm\": 60, \"durationSec\": 10, \"events\": [$events]}")?
+}
+
+test "spoken numbers read as the figures on screen" {
+    assert comparable_words("One hundred and twenty people")? == ["120", "people"]
+    assert comparable_words("a hundred thousand")? == ["100000"]
+    assert comparable_words("$1,200 vs forty-two percent")? == ["1200", "dollars", "vs", "42", "percent"]
+    assert comparable_words("twenty six seven")? == ["26", "7"]
+}
+
+test "tags, possessives and glue words aren't compared" {
+    assert comparable_words("[whispers] The bear’s café, and it's open")? == ["bear", "café", "it", "open"]
+}
+
+test "copy holds for its own beats, else until the next line" {
+    let holds = copy_holds(sheet_of("""
+        { "id": "a", "at": "0s", "visual": { "text": "one" } },
+        { "id": "b", "at": "2s", "visual": { "text": "two", "holdBeats": 3 } },
+        { "id": "c", "at": "7s", "visual": { "text": "three" } }
+        """)?)
+    assert holds.map({ c => c.hold }) == [2.0, 3.0, 3.0]
+}
+
+test "a line that repeats the screen is an echo; its own caption isn't" {
+    let said = "{ \"id\": \"vo\", \"at\": \"1s\", \"audio\": { \"voice\": \"Pay with M Super\" } }"
+    let echoes = voice_echoes(sheet_of("{ \"id\": \"title\", \"at\": \"0s\", \"visual\": { \"text\": \"Pay with MSuper\" } }, $said")?)?
+    assert echoes.map({ e => e.id.clone() }) == ["vo"]
+    assert echoes[0].shown_by == ["title"]
+    let caption = "{ \"id\": \"cap\", \"at\": \"0s\", \"visual\": { \"text\": \"Pay with MSuper\", \"kind\": \"caption\" } }"
+    assert voice_echoes(sheet_of("$caption, $said")?)?.is_empty()
+}
+
+test "only a film introducing itself is an announcer" {
+    assert announcer_opener("[warm] Introducing Hum.")? == .Some("Introducing")
+    assert announcer_opener("Meet Hum")? == .Some("Meet")
+    assert announcer_opener("Meet me outside")?.is_none()
+    assert announcer_opener("Meeting notes, done")?.is_none()
+}
+
+test "bloom past a limit is found in settings and on raw glare nodes, not in comments" {
+    let found = bloom_over_limits("""
+        stage({ bloomThreshold: 1.0, bloomSize: 0.3, bloomStrength: .9 })
+        // bloomSize: 0.9
+        const g = nodes.new('CompositorNodeGlare')
+        g.inputs['Size'].default_value = 0.8
+        other.inputs['Size'].default_value = 0.8
+        """)?
+    assert found.map({ h => "${h.line} ${h.issues}" }) == [
+        "1 threshold 1.0 (keep 2.2 or more), strength .9 (keep 0.5 or less)"
+        "4 size 0.8 (keep 0.4 or less)"
+    ]
+}

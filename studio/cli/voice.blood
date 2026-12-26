@@ -1,0 +1,101 @@
+/// `launch voice`: one take for every `audio.voice` line, bought once and kept.
+namespace studio.cli
+
+priv const TAKES: str = "assets/voice"
+
+pub fn voice(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let w = Words { list: args }
+    let force = w.has("--force")
+    let dir = w.film()?
+    w.done("launch voice <film> [--force]")?
+    // Compiled first: a mistake in the sheet should stop here, not after the takes are paid for
+    let s = load_script(dir)?
+    let lines = [i for i in 0..s.sheet.events.len() if s.sheet.events[i].voice.is_some()]
+    if lines.is_empty() { say("no audio.voice lines in cues.json")?; return }
+    std.sys.Fs.make_dir_all("$dir/$TAKES")?
+    let path = "$dir/$TAKES/manifest.json"
+    let old = text_or_empty(path)?
+    let manifest = if old == "" { std.json.Value.Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() } } else { json(old, path)? }
+
+    let delivery = Delivery.read(s.raw)
+    let film_voice = if at(s.raw, "voice.voiceId") is .Some(v) { v.as_str() ?? "" } else { "JBFqnCBsd6RMkjVDRZzb" }
+    for i in lines {
+        let e = s.sheet.events[i]
+        let .Some(v) = e.voice else { continue }
+        if v.take is .Some(take) && !force { say("voice ${e.id}: cached (${fixed(take.lead_sec + take.dur_sec, 2)}s)")?; continue }
+        let line = text_at(e.audio, "voice")
+        let id = if at(e.audio, "voiceId") is .Some(own) { own.as_str() ?? "" } else { film_voice.clone() }
+        let reading = speak(line, id, delivery)?
+        let file = take_file(e.id, v.key)
+        save_take(reading.audio, "$dir/$file")?
+        let heard = samples_of("$dir/$file")?
+        let sec = rounded((heard.len() / 2).to_f64() / 48000.0, 4)
+        // Where speech starts: about 30 dB under its peak
+        let entry = take_entry(v.key, file, line, id, delivery.model, sec, rounded(onset(heard, 0.03), 4), reading.words)?
+        let was = if manifest.get_view(e.id) is .Some(old) { text_at(old, "file") } else { "" }
+        manifest = put(move manifest, e.id, move entry)
+        // Saved after every line, so stopping halfway doesn't lose what was bought
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(json_text(manifest)))?
+        if was != file { delete_take(dir, was) }
+        say("voice ${e.id}: ${fixed(sec, 2)}s, ${reading.words.len()} words (${reading.audio.format})")?
+    }
+
+    // Takes whose line is gone
+    let kept = manifest.clone()
+    if manifest is .Object { keys, values } {
+        for k in 0..keys.len() {
+            if lines.any({ i => s.sheet.events[i].id == keys[k] }) { continue }
+            delete_take(dir, text_at(values[k], "file"))
+            kept = without(kept, keys[k])
+        }
+    }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(json_text(kept)))?
+    let _ = compile_script(dir)?
+}
+
+/// `assets/voice/hook.1-1a2b3c4d.wav`
+fn take_file(id: str, key: str) -> str {
+    let name = ""
+    let gap = false
+    for c in id.chars() {
+        let kept = c < 128 && (is_word_byte(c.to_u8()) || c == '.' || c == '-')
+        if kept { name.push_char(c) } else if !gap { name.push("_") }
+        gap = !kept
+    }
+    "$TAKES/$name-${key[0..8]}.wav"
+}
+
+/// Every take at one speech loudness, so lines and voices sit the same against the music.
+priv fn save_take(audio: Spoken, to: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let dir = private_dir()?
+    defer delete_tree(dir)
+    std.sys.Fs.write("$dir/take", audio.bytes)?
+    // Beside the old take until it's whole: a full disk must not cost a take that was paid for
+    let next = "$to.part.wav"
+    defer delete(next)
+    ffmpeg("level the take", ["-i", "$dir/take", "-af", "loudnorm=I=-18:TP=-2:LRA=7", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", next.clone()])?
+    std.sys.Fs.rename(next, to)?
+}
+
+/// Deletes a take the manifest names, which only ever means a file in the takes' own folder.
+priv fn delete_take(dir: str, file: str) needs { std.sys.Fs } {
+    if file.starts_with("$TAKES/") && !file.contains("..") { delete("$dir/$file") }
+}
+
+fn take_entry(key: str, file: str, line: str, voice_id: str, model: str, sec: f64, lead_sec: f64, words: [cues.Word]) -> std.json.Value fails { Stop } {
+    let o = cues.Out.new(false)
+    o.open('{')
+    o.str("key", key)
+    o.str("file", file)
+    o.str("text", line)
+    o.str("voiceId", voice_id)
+    o.str("model", model)
+    o.num("durSec", sec)
+    o.num("leadSec", lead_sec)
+    o.key("words")
+    o.open('[')
+    for w in words { o.open('{'); o.str("w", w.text); o.num("start", w.sec); o.num("end", w.end_sec); o.close('}') }
+    o.close(']')
+    o.close('}')
+    json(o.finish(), "the take's entry")?
+}
