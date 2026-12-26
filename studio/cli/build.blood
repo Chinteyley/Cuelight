@@ -170,7 +170,11 @@ pub fn render(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proc
         if !whole { fail Stop { why: "$dir was made for the browser, which has no --draft, --from or --to", code: 2 } }
         return legacy("render", dir, w)?
     }
-    let words: Vec<str> = ["render", std.path.normalize(std.path.join(dir, w.take("--out")? ?? (if whole { "out.mp4" } else { ".build/preview.mp4" })))]
+    // A master has a name of its own, so the film for posting stays
+    let codec = w.take("--codec")? ?? ""
+    let named = if !whole { ".build/preview" } else if one_of(["", "h264"], codec) { "out" } else { "master" }
+    let words: Vec<str> = ["render", std.path.normalize(std.path.join(dir, w.take("--out")? ?? "$named.${if codec.starts_with("prores") { "mov" } else { "mp4" }}"))]
+    if codec != "" { words.push("--codec"); words.push(codec.clone()) }
     // A draft or a part never lands on the finished film
     if !whole && words[1] == "$dir/out.mp4" { fail Stop { why: "a draft or a part can't replace out.mp4, the finished film; give --out another name", code: 2 } }
     for x in w.list { words.push(x.clone()) }
@@ -207,7 +211,7 @@ priv fn draw_checked(program: str, dir: str, words: [str]) needs { std.sys.Fs, s
     let c = std.sys.command(program)
     for w in words { std.sys.arg(mut c, w) }
     let (pid, nonce) = std.sys.Fs.temp_seed("render")
-    let half = "${words[1]}.part-$pid-$nonce"
+    let half = "${words[1]}.cuelight-$pid-$nonce"
     std.sys.arg(mut c, "--hold")
     std.sys.arg(mut c, half)
     std.sys.in_dir(mut c, dir)

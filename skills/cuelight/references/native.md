@@ -16,7 +16,7 @@ cue render <film>
 
 A still takes under a second after an edit, so look at every change. Use `sheet` over the start and end of a move to judge motion; a single still can't show it. Read each picture before going on.
 
-A second render draws the frames that changed, plus the unchanged ones after them up to the next key frame (about half a second of film), and takes the rest from the last one. A new sound redraws nothing, a new word only its own stretch; the last line says how many it reused. It compares what is really in a frame (pictures, footage, fonts, shaders, models, settings, the engine) and draws whatever it isn't sure of. `--fresh` draws everything.
+A second render draws the frames that changed, plus the unchanged ones after them up to the next key frame (about half a second of film), and takes the rest from the last one. A new sound redraws nothing unless the picture follows the music, a new word only its own stretch; the last line says how many it reused. It compares what is really in a frame (pictures, footage, fonts, shaders, models, settings, the engine) and draws whatever it isn't sure of. `--fresh` draws everything.
 
 A moment is an event id (`win.1`, `win.1+0.4`, `win.1-6f`), a bar and beat (`3:1`), `0`, `2.5s`, `90f` or `end`. `--out` is relative to the film. `<film>` is a folder, or the name of one in `films/`.
 
@@ -146,7 +146,7 @@ The rest of the parts, for building your own:
 - A LUT from another tool: `lut: .Some(draw.Stage.lut("assets/film.cube"))`, 3D `.cube` files for Rec.709 pictures. It changes white and brand colours if its maker did, so look at them.
 - `grain: 0.015` is film grain that moves. It is off unless asked for, and makes files bigger. Post the film without it if the site compresses hard.
 - One grade and one lens for the whole film. If you can name the effect in a still, halve it.
-- `cue render <film>` is H.264, 8 bits, for posting. Masters, each with its own `--out master.mov` so the posting file stays (`.mp4` for HEVC): `--codec hevc` (10 bits), `--codec prores-hq` (4:2:2, 10 bits), `--codec prores` (4444, 12 bits, `--alpha` keeps transparency). Dark gradients have no steps in them.
+- `cue render <film>` is H.264, 8 bits, for posting. Masters go to `master.mov` (`master.mp4` for HEVC), so the posting file stays: `--codec hevc` (10 bits), `--codec prores-hq` (4:2:2, 10 bits), `--codec prores` (4444, 12 bits, `--alpha` keeps transparency). Dark gradients have no steps in them.
 - `--hdr hlg` or `--hdr pq` with a master codec keeps the light above white in 3D shots, up to 1000 nits. White paper, text and interface stay at ordinary white, 203 nits. HLG also plays on ordinary screens; PQ is what HDR10 delivery asks for. Nothing in a scene changes. The `kit.effects` that repaint a picture stop at white, so keep a lamp that should glow out of them.
 - `--scale 2` draws everything again at twice the size (2160x2700), type, sheets and 3D included; it isn't enlarged. It takes about four times as long. Photos and footage need the pixels themselves.
 

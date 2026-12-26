@@ -26,10 +26,13 @@ static inline Print print_of(const void *bytes, size_t n) { Hash h = hash_new();
 #ifdef __OBJC__
 #import <Foundation/Foundation.h>
 // A film's own shader. What it takes from another file, or from the clock, can't be told from its text; only
-// Apple's own headers can, as they come with the system.
+// Apple's own headers can, as they come with the system. A line the preprocessor acts on and that isn't known
+// to be harmless counts as one of those.
 static inline Print shader_print(NSString *source, NSString *path) {
     NSString *outside = @"#\\s*+(include|import|embed)\\b\\s*+(?!<(metal_\\w+|simd/simd\\.h)>)|__has_(include|embed)|__(DATE|TIME|TIMESTAMP)__";
-    if ([source rangeOfString:outside options:NSRegularExpressionSearch].location != NSNotFound) return (Print){0, 0};
+    NSString *unknown = @"(?ms)^(?:\\s|/\\*.*?\\*/)*+(?:#|%:|\\?\\?=)(?!\\s*+(?:define|undef|if|ifdef|ifndef|elif|else|endif|pragma|error|warning|line)\\b|\\s*+include\\s*+<)";
+    NSString *joined = [source stringByReplacingOccurrencesOfString:@"(\\\\|\\?\\?/)[ \\t]*\\r?\\n" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, source.length)];
+    for (NSString *what in @[ outside, unknown ]) if ([joined rangeOfString:what options:NSRegularExpressionSearch].location != NSNotFound) return (Print){0, 0};
     NSData *both = [[NSString stringWithFormat:@"%@\n%@", path, source] dataUsingEncoding:NSUTF8StringEncoding];
     return print_of(both.bytes, both.length);
 }

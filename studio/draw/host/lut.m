@@ -1,9 +1,11 @@
 // Reads `.cube` files: a table of colours other grading tools write (Adobe's Cube LUT 1.0).
 #import "host.h"
 
-// The table as a 3D picture, or nil with what is wrong with the file.
-id<MTLTexture> lut_read(NSString *path, id<MTLDevice> device, NSString **wrong) {
-    NSString *all = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: [NSString stringWithContentsOfFile:path encoding:NSISOLatin1StringEncoding error:nil];
+// The table as a 3D picture, or nil with what is wrong with the file. `print` is of the very bytes it was made
+// from: read twice, the file could have changed in between.
+id<MTLTexture> lut_read(NSString *path, id<MTLDevice> device, Print *print, NSString **wrong) {
+    NSData *bytes = [NSData dataWithContentsOfFile:path];
+    NSString *all = bytes ? [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding] ?: [[NSString alloc] initWithData:bytes encoding:NSISOLatin1StringEncoding] : nil;
     if (!all) { *wrong = [NSString stringWithFormat:@"can't read the LUT %@", path]; return nil; }
     all = [all stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"]; // or every line counts twice
     long size = 0, line = 0;
@@ -16,7 +18,9 @@ id<MTLTexture> lut_read(NSString *path, id<MTLDevice> device, NSString **wrong) 
         const char *s = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].UTF8String;
         if (!*s || *s == '#') continue;
         float v[3];
-        if (sscanf(s, "LUT_3D_SIZE %ld", &size) == 1) {
+        if (!strncmp(s, "LUT_3D_SIZE", 11)) {
+            if (table) WRONG(@"a second LUT_3D_SIZE");
+            if (sscanf(s + 11, "%ld", &size) != 1) WRONG(@"no size: %s", s);
             if (size < 2 || size > 129) WRONG(@"a LUT is 2 to 129 colours a side, not %ld", size);
             want = (size_t)(size * size * size);
             table = [NSMutableData dataWithLength:want * 8];
@@ -41,5 +45,6 @@ id<MTLTexture> lut_read(NSString *path, id<MTLDevice> device, NSString **wrong) 
     d.usage = MTLTextureUsageShaderRead;
     id<MTLTexture> t = [device newTextureWithDescriptor:d];
     [t replaceRegion:MTLRegionMake3D(0, 0, 0, d.width, d.width, d.width) mipmapLevel:0 slice:0 withBytes:table.bytes bytesPerRow:d.width * 8 bytesPerImage:d.width * d.width * 8];
+    *print = print_of(bytes.bytes, bytes.length);
     return t;
 }

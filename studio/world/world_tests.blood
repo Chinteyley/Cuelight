@@ -670,10 +670,10 @@ test "a shot is taken from the last render until its picture, its shader, its le
         assert over(dir, "b.mp4", 0.02, .Some(old))?.reused == 0
         // What a shader takes from another file can change without it, so such a shot is always drawn again
         // (in a comment here: Metal's compiler may not open a file that only this user can read)
-        std.sys.write_text("$dir/own.metal", "// #include \"dim.h\"\n${dimmed("0.5")}")?
-        let leaning = over(dir, "a.mp4", 0.02, .None)?
-        let leans = draw.Former { path: "$dir/a.mp4", sum: draw.sum_of("$dir/a.mp4"), prints: leaning.prints.clone() }
-        assert over(dir, "b.mp4", 0.02, .Some(leans))?.reused == 0
+        for lean in ["// #include \"dim.h\"", "/*\n#inc\\\nlude \"dim.h\"\n*/", "#/**/define UNUSED"] {
+            std.sys.write_text("$dir/own.metal", "$lean\n${dimmed("0.5")}")?
+            assert over(dir, "a.mp4", 0.02, .None)?.prints.all({ p => p == "" })
+        }
         for x in ["a.mp4", "b.mp4", "own.metal", "p.png"] { std.sys.Fs.remove("$dir/$x")? }
     }
 }

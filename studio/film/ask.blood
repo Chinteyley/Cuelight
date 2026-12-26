@@ -69,6 +69,8 @@ pub fn Ask.run<S>(a: Ask, f: draw.Format, m: Marks, s: S, paint: (S, cues.Time, 
     match a.job {
         .Render => {
             let how = a.how.clone()
+            // ProRes comes in a QuickTime file, whatever it is called
+            if (how.codec is .ProRes || how.codec is .ProResHq) != a.out.ends_with(".mov") { fail oops("prores goes in a .mov and everything else in an .mp4, not ${a.out}") }
             if std.sys.Fs.exists(SOUND)? { how.sound = SOUND.clone() }
             if a.from != "" { how.from = m.frame(a.from)? }
             let end = m.stop(if a.to == "" { "end" } else { a.to })?

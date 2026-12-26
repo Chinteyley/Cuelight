@@ -49,6 +49,10 @@ test "a crane never starts below what the subject stands on" {
         let k = o.framed(film.0, film.1, above: above, y: y)
         // A framing may itself look up from lower down; then the crane has nowhere to come from
         assert k.crane(0.0, 4.0, by).camera().at.1 >= std.f64.min(0.5, k.camera().at.1) - 0.000001
+        // Nor with another move that rolls it further back, whichever is called first
+        for t in [-1.0f64, 0.0, 1.0, 2.0] { for both in [k.push(t, 4.0, 0.5).crane(t, 4.0, by), k.crane(t, 4.0, by).push(t, 4.0, 0.5)] {
+            assert both.camera().at.1 >= std.f64.min(0.5, Take { rise: 0.0, ..both }.camera().at.1) - 0.000001
+        } }
     } } } }
 }
 
@@ -69,13 +73,13 @@ priv fn each_move(i: u64, o: Subject, t: f64) -> Camera {
     let k = o.framed(1080.0, 1350.0)
     match i {
         0 => k.push(t, 4.0).camera(), 1 => k.pull(t, 4.0).camera(), 2 => k.slide(t, 4.0).camera(), 3 => k.orbit(t, 4.0).camera(), 4 => k.crane(t, 4.0).camera()
-        5 => k.rack(t, 4.0, (0.0, 0.0, -1.0)).camera(), _ => k.camera().glide(o.framed(1080.0, 1350.0, turn: -30.0, fill: 0.9).camera(), t, 4.0)
+        5 => k.rack(t, 4.0, (0.0, 0.0, -1.0)).camera(), 6 => k.push(t, 4.0, 0.5).crane(t, 4.0, 1.2).camera(), _ => k.camera().glide(o.framed(1080.0, 1350.0, turn: -30.0, fill: 0.9).camera(), t, 4.0)
     }
 }
 
 test "a move starts from rest, never jumps, and really stops" {
     let o = subject(0.2, 0.25, 0.2)
-    for i in 0..7u64 {
+    for i in 0..8u64 {
         let top = 0.0
         let last = 0.0
         for n in 0..=480u64 {

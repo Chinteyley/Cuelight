@@ -134,6 +134,7 @@ priv fn open(f: Format, scale: f64, hdr: Hdr = .Off) needs { Host } fails { Erro
 /// Renders the film to a video file.
 pub fn Format.record(f: Format, path: str, scene: (cues.Time, mut Canvas) -> () fails E, o: Options = Options {}) -> Stats needs { Host } fails { Error, E } {
     if o.hdr != .Off && o.codec == .H264 { fail Error { message: "HDR needs more bits than H.264 has: use hevc, prores or prores-hq" } }
+    if o.alpha && !(o.codec is .ProRes) { fail Error { message: "only prores keeps what is transparent" } }
     if o.former is .Some(old) {
         if f.plan(old, scene, o)? is .Some(plan) {
             // Never trust the plan further than it can be checked: any doubt, and all of it is drawn.

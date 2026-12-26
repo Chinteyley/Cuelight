@@ -279,11 +279,14 @@ test "a .cube file changes colours the way it says, and a broken one is named wi
         std.sys.Fs.write(path, std.bytes.of_str("TITLE \"swap\"\nLUT_3D_SIZE 2\n0 0 0\n0 0 1\n0 1 0\n0 1 1\n1 0 0\n1 0 1\n1 1 0\n1 1 1\n"))?
         let got = through(path)?
         assert got[0] < 3 && std.f64.abs(got[1].to_f64() - 128.0) < 3.0 && got[2] > 252
-        std.sys.Fs.write(path, std.bytes.of_str("LUT_3D_SIZE 2\n0 0 0\nblue\n"))?
-        let said = ""
-        try { let _ = through(path)? } catch { Error { message } => { said = message }, _ => ? }
+        let whole = "LUT_3D_SIZE 2\n${"1 0 0\n".repeat(8)}"
+        for (broken, why) in [("LUT_3D_SIZE 2\n0 0 0\nblue\n", "needs 8"), ("${whole}LUT_3D_SIZE 2\n", "a second LUT_3D_SIZE")] {
+            std.sys.Fs.write(path, std.bytes.of_str(broken))?
+            let said = ""
+            try { let _ = through(path)? } catch { Error { message } => { said = message }, _ => ? }
+            assert said.contains(path) && said.contains(why)
+        }
         std.sys.Fs.remove(path)?
-        assert said.contains(path) && said.contains("needs 8")
     }
 }
 
