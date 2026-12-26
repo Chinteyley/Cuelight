@@ -763,3 +763,65 @@ test "every file of the 3D engine is part of its prints" {
         for f in std.sys.Fs.list(host)? { if !named.contains("#embed \"${f.name}\"") { std.r#test.fail_msg(f.name) } }
     }
 }
+
+/// A white card under an even sky: all its light comes by way of bounces.
+priv fn overcast() -> Scene {
+    let s = Scene.new(Camera { at: (0.0, 0.0, 1.0), to: (0.0, 0.0, 0.0), lens: 36.0 }, Sky { level: 0.4, horizon: draw.WHITE, ground: draw.WHITE })
+    s.add(poster(2.0, 2.0), Material { color: draw.WHITE, shine: 0.0, wear: 0.0, chalk: 0.0 })
+    s
+}
+
+test "a card is as bright with few samples as with many, whatever their number" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let many = mean(columns(1024) { => overcast() }?)
+        assert many > 100.0 && many < 200.0
+        for n in [3u32, 10, 16, 17, 32, 64] {
+            assert std.f64.abs(mean(columns(n, 0, 1.0) { => overcast() }?) - many) < 2.0
+        }
+    }
+}
+
+/// A black wall with small lamps before it and a narrow glowing card that crosses it.
+priv fn small_and_bright(k: f64, lamps: bool) -> Scene {
+    let s = Scene.new(Camera { at: (0.0, 0.0, 1.0), to: (0.0, 0.0, 0.0), lens: 36.0 }, Sky { level: 0.0 })
+    s.add(block(4.0, 4.0, 0.1), light(0.0), at(0.0, 0.0, -0.4))
+    if lamps { for i in 0..64 { s.add(ball(0.0015), light(20.0), at((i % 8).to_f64() * 0.08 - 0.27, (i / 8).to_f64() * 0.08 - 0.29, 0.0)) } }
+    else { s.add(block(0.004, 2.0, 0.001, 0.0), light(4.0), at(0.64 * k - 0.32, 0.0, 0.0)) }
+    s
+}
+
+test "what is small and bright is seen as often as the samples meet it" {
+    provide { std.sys.Host, draw.Live, Live } {
+        for n in [32u32, 64] { for lamps in [true, false] {
+            let few = blurred(n, 0, 1.0) { k => small_and_bright(k, lamps) }?
+            let all_ = blurred(n, 0, 0.0) { k => small_and_bright(k, lamps) }?
+            assert mean(all_) > 2.0
+            assert std.f64.abs(mean(few) - mean(all_)) < mean(all_) * 0.03
+        } }
+    }
+}
+
+/// How opaque each pixel is where thin black posts and their shadow stand on nothing.
+priv fn posts_on_nothing(samples: u32) -> Vec<f64> needs { std.sys.Fs, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
+    let seen = pixels("posts-$samples") { t, mut c =>
+        let p = shot("posts", t, 64.0, 64.0, samples: samples) { _ =>
+            let s = Scene.new(Camera { at: (0.0, 0.5, 0.9), to: (0.0, 0.05, 0.0), lens: 70.0 }, Sky { level: 0.2 })
+            s.shadow_floor()
+            s.softbox(0.2, 0.2, (-0.5, 0.5, 0.2), (0.0, 0.0, 0.0))
+            for i in 0..5 { s.add(block(0.004, 0.2, 0.004, 0.0), light(0.0), at(i.to_f64() * 0.05 - 0.1, 0.1, 0.0)) }
+            s
+        }
+        c.image(p, draw.rect(0.0, 0.0, 64.0, 64.0))
+    }?
+    [seen[i * 4 + 3].to_f64() for i in 0u64..4096]
+}
+
+test "outlines and shadows on nothing are as smooth as their samples allow" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let many = posts_on_nothing(1024)?
+        let few = posts_on_nothing(64)?
+        let off = 0.0
+        for i in 0u64..4096 { off += (few[i] - many[i]) * (few[i] - many[i]) / 4096.0 }
+        assert off < 12.0
+    }
+}
