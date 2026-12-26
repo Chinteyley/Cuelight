@@ -1,0 +1,231 @@
+/// What makes a posed character alive: no two parts of a body start or stop on the same frame. The hips
+/// lead; chest, head, arms and hands follow, go a little too far and settle; ears fold back and flap.
+/// Write the acting as plain poses at a moment, wrap it once in the film's setup, and look it up:
+///
+/// ```blood
+/// // Once, in the setup: from the second it is first seen to the last
+/// let act = bear().alive(2.0, 4.0) { t => bear().idle(t).with(hop.pose(t)) }
+/// // On every frame
+/// q.model(puppet("assets/bear.glb", act.at(t)), HERE, 0.44)
+/// ```
+///
+/// The springs know what comes, so a hit stays on its beat. Hips, feet, hands that [[Pose.reach]] and faces
+/// are where the pose has them. `act.stiff()` says what still looks like a machine.
+namespace world
+
+/// How a part follows: how often it would swing in a second, how soon that dies (1 never swings), and how
+/// many sixtieths of a second it is behind.
+@derive(Copy)
+struct Feel { hz: f64, damp: f64, late: f64 }
+
+/// Something loose on the head, like an ear, a hood or an antenna. See [[flap]].
+pub struct Loose { bone: str, side: f64, hz: f64, damp: f64, long: f64 }
+
+@derive(Copy)
+pub struct Flapping {
+    /// How often it swings in a second: about 4 for a short ear, 2 for a long one.
+    pub hz: f64 = 4.2
+    /// How soon it comes to rest: 0.1 rings on, 0.5 hardly swings.
+    pub damp: f64 = 0.18
+    /// From its root to the middle of its weight, in metres of the film. Shorter turns farther.
+    pub long: f64 = 0.066
+}
+
+/// An ear for [[Actor]]'s `loose`: it lags when the head goes off and swings on when it stops. The two are
+/// never quite in time.
+pub fn flap(bone: str, side: Side, how: Flapping = Flapping {}) -> Loose {
+    let (s, quick) = match side { .Left => (1.0f64, 1.0f64), .Right => (-1.0f64, 1.07f64) }
+    Loose { bone: bone.clone(), side: s, hz: how.hz * quick, damp: how.damp, long: how.long }
+}
+
+/// One step of a spring, worked out exactly, so it never blows up.
+@derive(Copy)
+struct Spring3 { zw: f64, w2: f64, wd: f64, c: f64, s: f64, d: f64 }
+fn spring3(hz: f64, damp: f64, dt: f64) -> Spring3 {
+    let w = hz * std.f64.TAU
+    let z = std.f64.clamp(damp, 0.02, 0.98)
+    let wd = w * std.f64.sqrt(1.0 - z * z)
+    Spring3 { zw: z * w, w2: w * w, wd, c: std.f64.cos(wd * dt), s: std.f64.sin(wd * dt), d: std.f64.exp(-z * w * dt) }
+}
+/// Where it is and how fast it goes, a step on, pulled to `to`.
+fn Spring3.on(q: Spring3, at_: (f64, f64), to: f64) -> (f64, f64) {
+    let e = at_.0 - to
+    let v = at_.1
+    (to + q.d * (e * q.c + (v + q.zw * e) / q.wd * q.s), q.d * (v * q.c - (q.zw * v + q.w2 * e) / q.wd * q.s))
+}
+
+@derive(Copy)
+struct Swing3 { x: (f64, f64), y: (f64, f64), z: (f64, f64) }
+priv fn still3(v: math.Vec3) -> Swing3 { let p = xyz(v); Swing3 { x: (p.0, 0.0), y: (p.1, 0.0), z: (p.2, 0.0) } }
+priv fn Swing3.on(a: Swing3, q: Spring3, to: math.Vec3) -> Swing3 { let p = xyz(to); Swing3 { x: q.on(a.x, p.0), y: q.on(a.y, p.1), z: q.on(a.z, p.2) } }
+priv fn Swing3.now(a: Swing3) -> math.Vec3 { v3(a.x.0, a.y.0, a.z.0) }
+
+/// Steps in a second while it is worked out; every other one is kept.
+const FINE: f64 = 240.0
+
+/// A performance worked out ahead. See [[Actor.alive]].
+pub struct Alive { from: f64, poses: Vec<Pose>, arms: (str, str), chest: str, head: str, hips: str }
+
+/// Loosens what `each` poses between two seconds. It is asked for every moment from a second before `from`,
+/// so that nothing starts from rest in view.
+pub fn Actor.alive(a: Actor, from: f64, to: f64, each: f64 -> Pose) -> Alive {
+    let start = from - 1.0
+    let n = std.f64.ceil((to - start + 0.1) * FINE).to_u64() + 2
+    let said = Vec.with_capacity<Pose>(n)
+    for i in 0..n { said.push(each(start + i.to_f64() / FINE)) }
+    let feels: [(str, Feel); 8] = [
+        (a.chest.clone(), Feel { hz: 5.0, damp: 0.8, late: 2.0 }), (a.head.clone(), Feel { hz: 3.5, damp: 0.6, late: 4.0 }),
+        (a.arms.1.clone(), Feel { hz: 4.0, damp: 0.6, late: 1.0 }), (a.arms.0.clone(), Feel { hz: 3.6, damp: 0.55, late: 4.0 }),
+        (a.elbows.1.clone(), Feel { hz: 3.5, damp: 0.5, late: 4.0 }), (a.elbows.0.clone(), Feel { hz: 3.3, damp: 0.5, late: 6.0 }),
+        (a.hands.1.clone(), Feel { hz: 3.2, damp: 0.45, late: 7.0 }), (a.hands.0.clone(), Feel { hz: 3.0, damp: 0.45, late: 9.0 }),
+    ]
+    let out = [p.clone() for p in said]
+    for (bone, feel) in feels {
+        if said.any({ p => found(p.held, bone).is_some() }) { swing_turns(mut out, said, bone, feel) }
+        if said.any({ p => found(p.aimed, bone).is_some() }) { swing_aims(mut out, said, bone, feel) }
+    }
+    for l in a.loose { swing_loose(mut out, a, l) }
+    let poses = Vec.with_capacity<Pose>(n / 2 + 1)
+    for i in 0..n { if i % 2 == 0 { poses.push(out[i].clone()) } }
+    Alive { from: start, poses: move poses, arms: a.arms.clone(), chest: a.chest.clone(), head: a.head.clone(), hips: a.hips.clone() }
+}
+
+/// How it stands at a second.
+pub fn Alive.at(a: Alive, t: f64) -> Pose {
+    let u = std.f64.clamp((t - a.from) * FINE * 0.5, 0.0, (a.poses.len() - 1).to_f64())
+    let i = std.num.min(u.to_u64(), a.poses.len() - 2)
+    a.poses[i].toward(a.poses[i + 1], u - i.to_f64())
+}
+
+/// How many steps ahead to look, so that a part arrives `late` after the pose does and not later.
+priv fn Feel.ahead(f: Feel) -> f64 { (2.0 * f.damp / (f.hz * std.f64.TAU) - f.late / 60.0) * FINE }
+
+/// The sample `ahead` steps from `i`, between two.
+priv fn sampled(l: [math.Vec3], i: u64, ahead: f64) -> math.Vec3 {
+    let u = std.f64.clamp(i.to_f64() + ahead, 0.0, (l.len() - 1).to_f64())
+    let k = std.num.min(u.to_u64(), l.len() - 2)
+    l[k].lerp(l[k + 1], (u - k.to_f64()).to_f32())
+}
+
+priv fn swing_turns(mut out: Vec<Pose>, said: [Pose], bone: str, f: Feel) {
+    let turns: Vec<math.Vec3> = []
+    let shifts: Vec<math.Vec3> = []
+    for p in said {
+        let h = p.holds(bone)
+        turns.push(h.turn); shifts.push(h.shift)
+    }
+    let q = spring3(f.hz, f.damp, 1.0 / FINE)
+    let ahead = f.ahead()
+    let (turn, shift) = (still3(turns[0]), still3(shifts[0]))
+    for i in 0..said.len() {
+        turn = turn.on(q, sampled(turns, i, ahead)); shift = shift.on(q, sampled(shifts, i, ahead))
+        if found(out[i].held, bone) is .Some(k) { out[i].held[k].1.turn = turn.now(); out[i].held[k].1.shift = shift.now() }
+        else { out[i].held.push((bone.clone(), Held { turn: turn.now(), shift: shift.now() })) }
+    }
+}
+
+priv fn swing_aims(mut out: Vec<Pose>, said: [Pose], bone: str, f: Feel) {
+    // Before it is first aimed it waits where it will go
+    let to: Vec<math.Vec3> = []
+    let ks: Vec<math.Vec3> = []
+    let last = math.Vec3.ZERO
+    for p in said { if last.length() == 0.0 { if found(p.aimed, bone) is .Some(i) { if p.aimed[i].1.k > 0.0 { last = p.aimed[i].1.to } } } }
+    for p in said {
+        let k = 0.0
+        if found(p.aimed, bone) is .Some(i) { if p.aimed[i].1.k > 0.0 { last = p.aimed[i].1.to; k = p.aimed[i].1.k } }
+        to.push(last); ks.push(v3(k, 0.0, 0.0))
+    }
+    let q = spring3(f.hz, f.damp, 1.0 / FINE)
+    let ahead = f.ahead()
+    let way = still3(to[0])
+    // How strongly it is aimed eases too, but doesn't swing
+    let firm = spring3(6.0, 0.98, 1.0 / FINE)
+    let k: (f64, f64) = (ks[0].x.to_f64(), 0.0)
+    for i in 0..said.len() {
+        way = way.on(q, sampled(to, i, ahead)); k = firm.on(k, sampled(ks, i, ahead).x.to_f64())
+        let now = Aimed { to: way.now().normalize_or_zero(), k: std.f64.clamp(k.0, 0.0, 1.0) }
+        if found(out[i].aimed, bone) is .Some(j) { out[i].aimed[j].1 = now } else { out[i].aimed.push((bone.clone(), now)) }
+    }
+}
+
+fn Pose.holds(p: Pose, bone: str) -> Held { if found(p.held, bone) is .Some(i) { p.held[i].1 } else { Held {} } }
+
+/// Where an ear's root is, in metres, near enough to know how it is shaken: up on the head, out to a side.
+priv fn Actor.root_of(a: Actor, p: Pose, side: f64) -> math.Vec3 {
+    let deg = std.f64.PI / 180.0
+    let (hips, chest, head) = (p.holds(a.hips), p.holds(a.chest), p.holds(a.head))
+    // How far above each joint the ears are, as a share of its height
+    let x = (hips.turn.z.to_f64() * 0.6 + chest.turn.z.to_f64() * 0.5 + head.turn.z.to_f64() * 0.4) * deg
+    let z = (hips.turn.x.to_f64() * 0.6 + chest.turn.x.to_f64() * 0.5 + head.turn.x.to_f64() * 0.4) * deg
+    let round = (p.yaw + hips.turn.y.to_f64() + chest.turn.y.to_f64() + head.turn.y.to_f64()) * deg
+    let k = p.tall
+    v3(hips.shift.x.to_f64() / a.tall - x, k * (0.9 + hips.shift.y.to_f64() / a.tall), hips.shift.z.to_f64() / a.tall + z - side * 0.25 * round).scale(a.stands.to_f32())
+}
+
+priv fn swing_loose(mut out: Vec<Pose>, a: Actor, l: Loose) {
+    let q = spring3(l.hz, l.damp, 1.0 / FINE)
+    let places = [a.root_of(p, l.side) for p in out]
+    let n = out.len()
+    let gain = 180.0 / std.f64.PI / (l.long * q.w2)
+    let back: (f64, f64) = (0.0, 0.0)
+    let side: (f64, f64) = (0.0, 0.0)
+    let step = 3u64
+    let over = (step.to_f64() / FINE) * (step.to_f64() / FINE)
+    for i in 0..n {
+        let j = std.num.min(std.num.max(i, step), n - 1 - step)
+        let push = xyz(places[j + step].add(places[j - step]).sub(places[j].scale(2.0)))
+        back = q.on(back, -(hard(push.2 / over) + 0.7 * hard(push.1 / over)) * gain)
+        side = q.on(side, hard(push.0 / over) * gain)
+        out[i].hold(l.bone, Held { turn: v3(bend(back.0), 0.0, bend(side.0 + l.side * 0.4 * back.0)) })
+    }
+}
+
+/// No harder than about six times gravity.
+priv fn hard(x: f64) -> f64 { std.f64.clamp(x, -60.0, 60.0) }
+/// It gives less the farther it is bent.
+priv fn bend(deg: f64) -> f64 { 50.0 * std.f64.tanh(deg / 50.0) }
+
+/// What looks like a machine, for a test: `assert act.stiff() == ""`. An arm that turns farther in a
+/// sixtieth of a second than the eye can follow, arms held out like a T, a body gone dead.
+pub fn Alive.stiff(a: Alive) -> str {
+    let out: Vec<str> = []
+    let first = FINE.to_u64() / 2
+    let n = a.poses.len()
+    let tee: u64 = 0
+    let dead: u64 = 0
+    let last_snap = -100.0
+    for i in first..n - 2 {
+        if (i - first) % 2 == 1 { continue }
+        let (p, q) = (a.poses[i].clone(), a.poses[i + 2].clone())
+        let t = a.from + i.to_f64() * 2.0 / FINE
+        let moved = 0.0
+        for arm in [a.arms.0.clone(), a.arms.1.clone()] {
+            let turn = turned_by(p, q, arm)
+            moved += turn
+            if turn > 40.0 && t - last_snap > 0.25 { out.push("$arm turns ${turn.to_i64()} degrees in one frame at ${cut2(t)}s"); last_snap = t }
+        }
+        for bone in [a.chest.clone(), a.head.clone(), a.hips.clone()] { if found(p.held, bone) is .Some(k) { if found(q.held, bone) is .Some(j) {
+            moved += p.held[k].1.turn.distance(q.held[j].1.turn).to_f64() + 100.0 * p.held[k].1.shift.distance(q.held[j].1.shift).to_f64()
+        } } }
+        tee = if level(p, a.arms.0) && level(p, a.arms.1) && moved < 3.0 { tee + 1 } else { 0 }
+        if tee == 5 { out.push("arms held straight out at ${cut2(t)}s") }
+        dead = if moved < 0.004 { dead + 1 } else { 0 }
+        if dead == 20 { out.push("nothing moves from ${cut2(t - 0.33)}s") }
+    }
+    let all = ""
+    for x in out { all = "$all${if all == "" { "" } else { "; " }}$x" }
+    all
+}
+priv fn cut2(t: f64) -> f64 { std.f64.floor(t * 100.0 + 0.5) / 100.0 }
+priv fn turned_by(p: Pose, q: Pose, bone: str) -> f64 {
+    let .Some(i) = found(p.aimed, bone) else { return 0.0 }
+    let .Some(j) = found(q.aimed, bone) else { return 0.0 }
+    let (a, b) = (p.aimed[i].1, q.aimed[j].1)
+    if a.k < 0.5 || b.k < 0.5 { return 0.0 }
+    2.0 * std.f64.asin(std.f64.min(a.to.distance(b.to).to_f64() * 0.5, 1.0)) * 180.0 / std.f64.PI
+}
+priv fn level(p: Pose, arm: str) -> bool {
+    let .Some(i) = found(p.aimed, arm) else { return false }
+    let v = p.aimed[i].1
+    v.k > 0.5 && std.f32.abs(v.to.x) > 0.93 && std.f32.abs(v.to.y) < 0.17
+}
