@@ -1203,9 +1203,7 @@ static float looks(float4 albedo, float4 gloss, float4 clean, float4 normal) {
     return luma(albedo.rgb + gloss.rgb + clean.rgb) + 0.3 * clean.a + dot(normal.xyz, float3(0.2, 0.3, 0.25));
 }
 
-kernel void trace(uint2 px [[thread_position_in_grid]], constant World &w [[buffer(0)]],
-                  texture2d_array<float, access::read_write> sums [[texture(0)]], texture2d<float, access::read_write> catcher [[texture(1)]],
-                  texture2d<float, access::read_write> fog [[texture(2)]]) {
+static void add_samples(uint2 px, constant World &w, texture2d_array<float, access::read_write> sums, texture2d<float, access::read_write> catcher, texture2d<float, access::read_write> fog) {
     Sums z = {};
     float2 square = 0;
     float seen = 0;
@@ -1233,4 +1231,17 @@ kernel void trace(uint2 px [[thread_position_in_grid]], constant World &w [[buff
         float4 c = float4(z.catcher, z.catch_cover, 0);
         catcher.write(start ? c : c + catcher.read(px), px);
     }
+}
+
+kernel void trace(uint2 px [[thread_position_in_grid]], constant World &w [[buffer(0)]],
+                  texture2d_array<float, access::read_write> sums [[texture(0)]], texture2d<float, access::read_write> catcher [[texture(1)]],
+                  texture2d<float, access::read_write> fog [[texture(2)]]) {
+    add_samples(px, w, sums, catcher, fog);
+}
+
+// More samples for the pixels in a list only (`more.metal` writes it).
+kernel void trace_more(uint i [[thread_position_in_grid]], constant World &w [[buffer(0)]], const device uint *list [[buffer(1)]], constant uint &count [[buffer(2)]],
+                       texture2d_array<float, access::read_write> sums [[texture(0)]], texture2d<float, access::read_write> catcher [[texture(1)]],
+                       texture2d<float, access::read_write> fog [[texture(2)]]) {
+    if (i < count) add_samples(uint2(list[i] & 0xFFFF, list[i] >> 16), w, sums, catcher, fog);
 }
