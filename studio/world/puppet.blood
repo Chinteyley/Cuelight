@@ -164,8 +164,8 @@ pub fn Pose.toward(p: Pose, q: Pose, k: f64) -> Pose {
     for (bone, b) in q.aimed { if found(p.aimed, bone).is_none() { out = out.aim(bone, xyz(b.to), b.k * k) } }
     // In what was danced a full turn and none are the same way to stand, and nobody unwinds from one to the other
     let danced = p.kept > 0.0 || q.kept > 0.0
-    for (bone, h) in p.held { out.hold(bone, Held { turn: (if danced { near_to(h.turn, q.holds(bone).turn) } else { h.turn }).scale((1.0 - k).to_f32()), shift: h.shift.scale((1.0 - k).to_f32()), grown: h.grown.scale((1.0 - k).to_f32()) }) }
-    for (bone, h) in q.held { out.hold(bone, Held { turn: (if danced && found(p.held, bone).is_none() { near_to(h.turn, math.Vec3.ZERO) } else { h.turn }).scale(k.to_f32()), shift: h.shift.scale(k.to_f32()), grown: h.grown.scale(k.to_f32()) }) }
+    for (bone, h) in p.held { out.hold(bone, Held { turn: (if danced { near_the_last(h.turn, q.holds(bone).turn) } else { h.turn }).scale((1.0 - k).to_f32()), shift: h.shift.scale((1.0 - k).to_f32()), grown: h.grown.scale((1.0 - k).to_f32()) }) }
+    for (bone, h) in q.held { out.hold(bone, Held { turn: (if danced && found(p.held, bone).is_none() { near_the_last(h.turn, math.Vec3.ZERO) } else { h.turn }).scale(k.to_f32()), shift: h.shift.scale(k.to_f32()), grown: h.grown.scale(k.to_f32()) }) }
     for (key, by) in p.keys { out = out.show(key, by * (1.0 - shown)) }
     for (key, by) in q.keys { out = out.show(key, by * shown) }
     for (bone, a) in p.reached {

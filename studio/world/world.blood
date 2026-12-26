@@ -81,7 +81,7 @@ pub service World {
     /// What `cue act` wrote, for [[act]].
     fn performance(path: str) -> Act;
     /// The proportions of a character, none if its file lacks one of the actor's bones.
-    fn build(path: str, who: Actor) -> Option<Build>;
+    fn build(path: str, who: Actor) -> Option<ActBuild>;
 }
 
 /// One 3D shot at time `t`. `name` tells shots apart; within a frame, every call with the same name
