@@ -45,9 +45,12 @@ pub fn act(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process
     let what = std.text.lower(extension(leaf(source)))
     if what == ".bvh" { return write_act(source, out, recorded_bvh(read_text(source)?)?, from, to, from)? }
     if what != ".mov" && what != ".mp4" && what != ".m4v" { fail misused("$source is neither a .bvh nor a video", ACT_USAGE) }
-    // Beside where it goes, under a name nothing has, until all went well
-    let drawn = "$overlay.${std.sys.Process.pid()}.mp4"
-    defer delete(drawn)
+    // Beside where it goes, in a folder of this run's own, until all went well
+    let (pid, nonce) = std.sys.Fs.temp_seed("act")
+    let own = "$overlay.$pid-$nonce"
+    std.sys.Fs.create_dir_mode(own, 448)?
+    defer delete_tree(own)
+    let drawn = "$own/check.mp4"
     let (all, told) = filmed(source, drawn, from, to)?
     // A video is tracked only from `from` on
     write_act(source, out, all, from, to, 0.0)?
@@ -145,6 +148,7 @@ priv fn read_bvh(text: str) -> (Vec<Bone>, Vec<Vec<f64>>, f64) fails { Stop } {
             "CHANNELS" => {
                 if open.is_empty() || w.len() < 3 { fail Stop { why: damaged.clone() } }
                 let b = open[open.len() - 1]
+                if !all[b].ways.is_empty() { fail Stop { why: "$damaged: ${all[b].name} has its channels twice" } }
                 all[b].first = columns
                 for c in w.slice(2, w.len()) { all[b].ways.push(std.text.lower(c)); columns += 1 }
             }
@@ -166,6 +170,7 @@ priv fn read_bvh(text: str) -> (Vec<Bone>, Vec<Vec<f64>>, f64) fails { Stop } {
         frames.push(move row)
     }
     if all.is_empty() || frames.len() < 3 || !(step > 0.0) { fail Stop { why: "the .bvh has no motion in it" } }
+    if step > 1.0 { fail Stop { why: "the .bvh has a frame every ${plain(step)} seconds, which shows no motion" } }
     if said is .Some(x) { if x != frames.len().to_f64() { fail Stop { why: "$damaged: it says it has ${plain(x)} frames, and has ${frames.len()}" } } }
     (move all, move frames, 1.0 / step)
 }

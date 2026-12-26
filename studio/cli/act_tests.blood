@@ -40,7 +40,7 @@ test "a library's file is one body, whatever its names, its size and the way it 
 
 test "a file that isn't a dance says what is wrong with it" {
     let good = bvh([row(0.0, 0.0), row(0.0, 1.0), row(0.0, 2.0)])
-    for (text, why) in [("hello", "no motion"), (good.replace("LeftArm", "Left"), "no left arm; it has Hips"), (good.replace(" 95 ", " x "), "damaged"), ("$good 1 2 3\n", "a frame has 3 numbers"), (good.replace("Frames: 3", "Frames: 61"), "it has 61 frames, and has 3")] {
+    for (text, why) in [("hello", "no motion"), (good.replace("LeftArm", "Left"), "no left arm; it has Hips"), (good.replace(" 95 ", " x "), "damaged"), ("$good 1 2 3\n", "a frame has 3 numbers"), (good.replace("Frames: 3", "Frames: 61"), "it has 61 frames, and has 3"), (good.replace("0.0333333", "1000000"), "no motion"), (good.replace("OFFSET -15 -6 0\nCHANNELS 3 Zrotation Xrotation Yrotation", "OFFSET -15 -6 0\nCHANNELS 3 Zrotation Xrotation Yrotation\nCHANNELS 3 Zrotation Xrotation Yrotation"), "LeftToeBase has its channels twice")] {
         let said = try { let _ = recorded_bvh(text)?; "" } catch { Stop { why, .. } => why }
         assert said.contains(why)
     }
