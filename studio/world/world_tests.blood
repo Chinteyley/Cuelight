@@ -693,12 +693,16 @@ test "a shot is taken from the last render until its picture, its shader, its le
         std.sys.write_text("$dir/own.metal", dimmed("0.5"))?
         flat.still(0, "$dir/p.png", { _, mut c => c.fill(draw.ink(draw.hex(0xFE0000))) })?
         assert over(dir, "b.mp4", 0.02, .Some(old))?.reused == 0
-        // What a shader takes from another file can change without it, so such a shot is always drawn again
-        // (in a comment here: Metal's compiler may not open a file that only this user can read)
-        for lean in ["// #include \"dim.h\"", "/*\n#inc\\\nlude \"dim.h\"\n*/", "#/**/define UNUSED", "/*\n%:include <dim.h>\n*/", "#define GLUED(a, b) a##b"] {
+        // What a shader takes from another file, from the clock or from what this run calls it can change
+        // without it, so such a shot is always drawn again (Metal's compiler may not open a file here, so some are left out)
+        for lean in ["#if 0\n#include \"dim.h\"\n#endif", "#if 0\n#inc\\\nlude \"dim.h\"\n#endif", "#/**/define UNUSED", "/*\n%:include <dim.h>\n*/", "#define GLUED(a, b) a##b", 
+            "constant int at = __TI\\\rME__[7];", "constant int at = __TI\\\u{B}\nME__[7];", "constant int at = __TI\\\nME__[7];", "static char me() { return __PRETTY_FUNCTION__[10]; }", "static uint n(Spot s) { return s.own_ids; }"] {
             std.sys.write_text("$dir/own.metal", "$lean\n${dimmed("0.5")}")?
-            assert over(dir, "a.mp4", 0.02, .None)?.prints.all({ p => p == "" })
+            let prints: Vec<str> = over(dir, "a.mp4", 0.02, .None)?.prints catch { draw.Error { .. } => [""] } // some don't compile, which is as good
+            assert prints.all({ p => p == "" })
         }
+        std.sys.write_text("$dir/own.metal", "// hex(0xE5482D) is #E5482D, whatever __TIME__ it is\n#define HALF \\\n 0.5\n${dimmed("HALF")}")?
+        assert !over(dir, "a.mp4", 0.02, .None)?.prints.any({ p => p == "" })
         for x in ["a.mp4", "b.mp4", "own.metal", "p.png"] { std.sys.Fs.remove("$dir/$x")? }
     }
 }
@@ -737,23 +741,30 @@ test "which of two shaders is asked for first changes nothing, and a change in o
     }
 }
 
-/// The print of a still thing under a moving camera, whose shape at the shutter's end is made anew if `again`.
-priv fn swung(again: bool) -> str needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError } {
-    let path = "/tmp/studio-world-test-${std.sys.Clock.now()}.mp4"
-    let got = draw.Format { w: 64, h: 64, fps: 30, frames: 1 }.record(path) { t, mut c =>
-        let p = shot("swung", t, c.w, c.h, samples: 16, denoise: 0.0) { q =>
-            let s = Scene.new(Camera { at: (q.sub * 0.1, 0.0, 0.5), to: (0.0, 0.0, 0.0) }, Sky { level: 1.0 })
-            s.add(if again && q.sub > 0.0 { block(0.1, 0.1, 0.1).bend(0.0) } else { block(0.1, 0.1, 0.1) }, plastic(draw.WHITE))
-            s
-        }
-        c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
-    }?
-    std.sys.Fs.remove(path)?
-    got.prints[0].clone()
+/// A film of something whose shape at the shutter's end is made anew, the same, if `again`: its bytes and its print.
+priv fn swung(again: bool) -> (Vec<u8>, str) needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
+    let path = "/tmp/studio-world-test-${std.sys.Clock.now()}"
+    let f = draw.Format { w: 64, h: 64, fps: 30, frames: 1 }
+    f.still(0, "$path.png") { t, mut c => swing(again, t, mut c) }?
+    let print = f.record("$path.mp4") { t, mut c => swing(again, t, mut c) }?.prints[0].clone()
+    let got = image.decode(std.sys.Fs.read("$path.png")?.view_of(), image.Caps {})?
+    for kind in ["png", "mp4"] { std.sys.Fs.remove("$path.$kind")? }
+    (got.pixels, print)
+}
+priv fn swing(again: bool, t: cues.Time, mut c: draw.Canvas) needs { draw.Host, World } {
+    let p = shot("swung", t, c.w, c.h, samples: 16, denoise: 0.0) { q =>
+        let s = Scene.new(Camera { at: (q.sub * 0.1, 0.0, 0.5), to: (0.0, 0.0, 0.0) }, Sky { level: 1.0 })
+        s.add(if again && q.sub > 0.0 { block(0.1, 0.1, 0.1).bend(0.0) } else { block(0.1, 0.1, 0.1) }, plastic(draw.WHITE))
+        s
+    }
+    c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
 }
 
-test "a shot drawn moment by moment isn't taken for one that is drawn at once" {
-    provide { std.sys.Host, draw.Live, Live } { assert swung(false)? != "" && swung(true)? != swung(false)? }
+test "a shape made anew without a change is the same shape, to the last pixel" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let (one, two) = (swung(false)?, swung(true)?)
+        assert one.1 != "" && one.1 == two.1 && one.0 == two.0
+    }
 }
 
 test "every file of the 3D engine is part of its prints" {

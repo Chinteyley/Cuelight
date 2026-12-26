@@ -79,6 +79,7 @@ static NSMutableDictionary<NSNumber *, Mesh3 *> *meshes; // numbers are never us
 static NSMutableArray<Limb3 *> *limbs;
 static uint32_t mesh_count, renders;
 static NSMutableDictionary<NSNumber *, NSNumber *> *mesh_by_key;
+static NSMutableDictionary<NSData *, NSNumber *> *mesh_by_print;
 static NSMutableArray<Baked *> *recipes;
 static NSMutableDictionary<NSNumber *, NSNumber *> *recipe_by_key;
 static NSMutableDictionary<NSString *, NSMutableArray<Shot3 *> *> *shots; // one for each size a name is drawn at in a frame
@@ -133,11 +134,12 @@ static NSString *film_source(NSIndexSet *ids) {
     NSString *abi = [@(shader_abi) stringByReplacingOccurrencesOfString:@"#pragma once" withString:@""];
     NSMutableString *all = [NSMutableString stringWithFormat:@"%@\n#line 1 \"look.metal\"\n%s\n#line 1 \"film.metal\"\n%s\n", abi, shader_look, shader_film];
     NSMutableString *looks = [NSMutableString new], *bumps = [NSMutableString new];
+    int k = 0; // its place in that order: the number it goes by is only this run's
     for (Film3 *f in film_order(ids)) {
-        unsigned long k = [films indexOfObjectIdenticalTo:f] + 1;
-        [all appendFormat:@"namespace film_%lu {\n#line 1 \"%@\"\n%@\n}\n", k, f->path, f->source];
-        if (f->looks) [looks appendFormat:@"    if (id == %lu) film_%lu::surface(s, p);\n", k, k];
-        if (f->bumps) [bumps appendFormat:@"    if (id == %lu) return film_%lu::bump(p);\n", k, k];
+        unsigned long id = [films indexOfObjectIdenticalTo:f] + 1;
+        [all appendFormat:@"namespace film_%d {\n#line 1 \"%@\"\n%@\n}\n", ++k, f->path, f->source];
+        if (f->looks) [looks appendFormat:@"    if (id == %lu) film_%d::surface(s, p);\n", id, k];
+        if (f->bumps) [bumps appendFormat:@"    if (id == %lu) return film_%d::bump(p);\n", id, k];
     }
     [all appendFormat:@"#line 1 \"films\"\nstatic void film_surface(uint id, thread Look &s, Spot p) {\n%@}\nstatic float film_bump(uint id, Spot p) {\n%@    return 0;\n}\n", looks, bumps];
     return all;
@@ -178,6 +180,7 @@ static bool wake(void) {
     meshes = [NSMutableDictionary new];
     limbs = [NSMutableArray new];
     mesh_by_key = [NSMutableDictionary new];
+    mesh_by_print = [NSMutableDictionary new];
     recipes = [NSMutableArray arrayWithObject:[Baked new]];
     recipe_by_key = [NSMutableDictionary new];
     scratch = [NSMutableDictionary new];
@@ -274,9 +277,20 @@ uint32_t studio_world_mesh(uint64_t key) {
     }
 }
 
+// Two that are the same get one number, so a thing whose shape has two numbers really changes.
 static uint32_t enter(uint64_t key, Mesh3 *m) {
-    m->seen = renders;
     m->print = mesh_print(m->v, m->t);
+    NSData *print = [NSData dataWithBytes:&m->print length:sizeof m->print];
+    NSNumber *same = mesh_by_print[print];
+    if (same) {
+        Mesh3 *known = meshes[same];
+        known->seen = renders;
+        known->kept = known->kept || m->kept;
+        mesh_by_key[@(key)] = same;
+        return same.unsignedIntValue;
+    }
+    m->seen = renders;
+    mesh_by_print[print] = @(mesh_count + 1);
     meshes[@(++mesh_count)] = m;
     mesh_by_key[@(key)] = @(mesh_count);
     return mesh_count;
@@ -370,6 +384,7 @@ static void tidy_meshes(void) {
         [meshes removeObjectForKey:id];
         [gone addObject:id];
     }
+    for (NSData *print in mesh_by_print.allKeys) if ([gone containsObject:mesh_by_print[print]]) [mesh_by_print removeObjectForKey:print];
     for (NSNumber *key in mesh_by_key.allKeys) if ([gone containsObject:mesh_by_key[key]]) [mesh_by_key removeObjectForKey:key];
 }
 
@@ -763,8 +778,8 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         [drawn appendBytes:f length:sizeof *f];
         [drawn appendBytes:&strength length:sizeof strength];
         const char *whose = getenv("LAUNCH_DENOISER");
-        // Not worth its time on a draft's few samples.
-        bool trained = !blank && strength > 0 && f->count.z >= 16 && !(whose && !strcmp(whose, "own")) && oidn_ready(device, queue);
+        // Not worth its time on a draft's few samples, and lost in a picture of a few pixels.
+        bool trained = !blank && strength > 0 && f->count.z >= 16 && MIN(w, h) >= 16 && !(whose && !strcmp(whose, "own")) && oidn_ready(device, queue);
         if (strength > 0) denoiser = trained ? oidn_name() : @"Cuelight's own denoiser";
         bool moving = false;
         for (size_t i = 0; i < ns && !moving; i++) moving = shapes[i] != shapes[i / keys * keys];
@@ -778,7 +793,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         for (uint32_t k = 1; k < keys && !moving; k++) moving = uneven && memcmp(eyes, eyes + k, sizeof *eyes) != 0;
         NSMutableIndexSet *shading = [NSMutableIndexSet new];
         for (size_t i = 0; i < ni; i++) if (items[i].matter.live.x) [shading addIndex:items[i].matter.live.x];
-        Print print = shot_print(drawn, ni, nb, ns, nm, nd, all, ne, shading, moving, trained ? oidn_print() : print_of("own", 3));
+        Print print = shot_print(drawn, ni, nb, ns, nm, nd, all, ne, shading, trained ? oidn_print() : print_of("own", 3));
         bool empty = blank || studio_dry();
         if (s->ready && [s->drawn isEqualToData:drawn]) { s->frame = frame; *picture = s->picture; *stamp = s->stamp; return; }
 

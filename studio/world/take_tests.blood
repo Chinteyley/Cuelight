@@ -64,6 +64,31 @@ test "a move ends on the framing it was given, however much room it needed on th
     } }
 }
 
+test "moves called one after another keep the subject whole, and so does one that slides along something long" {
+    for o in [subject(0.32, 0.22, 0.24), subject(0.8, 0.02, 0.12), subject(0.1, 0.5, 0.1)] { for film in FILMS { for above in [8.0f64, 40.0, 90.0] {
+        let k = o.framed(film.0, film.1, above: above, fill: 0.8)
+        for n in 0..=40u64 {
+            let t = n.to_f64() * 0.1
+            for m in [k.slide(t, 4.0, 0.6), k.slide(t, 4.0).slide(t - 1.0, 3.0), k.slide(t, 4.0, -0.4).orbit(t - 1.0, 3.0, 60.0), k.orbit(t, 4.0, 80.0).crane(t, 3.0, 0.8).push(t - 1.0, 3.0), k.slide(t, 2.0).crane(t, 4.0, -0.5)] {
+                assert outermost(o, m.camera(), film.0, film.1) < 1.0
+            }
+        }
+    } } }
+}
+
+test "a crane that passes straight above doesn't turn the picture" {
+    let o = subject(0.8, 0.02, 0.12)
+    for turn in [0.0f64, 90.0] {
+        let k = o.framed(1920.0, 1080.0, turn: turn, above: 90.0, fill: 0.8)
+        let was = k.crane(0.0, 4.0, -0.5).camera().eye(1920.0, 1080.0).x
+        for n in 1..=120u64 {
+            let now = k.crane(n.to_f64() / 30.0, 4.0, -0.5).camera().eye(1920.0, 1080.0).x
+            assert now.dot(was) > 0.999f32
+            was = now
+        }
+    }
+}
+
 /// How fast the picture moves at `t`, in frames a second: the quickest of points on and around the subject.
 priv fn pace(t: f64, o: Subject, film: f64 -> Camera) -> f64 {
     let (a, b) = (film(t - 0.0005), film(t + 0.0005))
@@ -81,13 +106,13 @@ priv fn each_move(i: u64, o: Subject, t: f64) -> Camera {
     let k = o.framed(1080.0, 1350.0)
     match i {
         0 => k.push(t, 4.0).camera(), 1 => k.pull(t, 4.0).camera(), 2 => k.slide(t, 4.0).camera(), 3 => k.orbit(t, 4.0).camera(), 4 => k.crane(t, 4.0).camera()
-        5 => k.rack(t, 4.0, (0.0, 0.0, -1.0)).camera(), 6 => k.push(t, 4.0, 0.5).crane(t, 4.0, 1.2).camera(), _ => k.camera().glide(o.framed(1080.0, 1350.0, turn: -30.0, fill: 0.9).camera(), t, 4.0)
+        8 => k.slide(t, 4.0).slide(t, 4.0).camera(), 9 => k.slide(t, 4.0, -0.6).orbit(t, 4.0, 60.0).camera(), 5 => k.rack(t, 4.0, (0.0, 0.0, -1.0)).camera(), 6 => k.push(t, 4.0, 0.5).crane(t, 4.0, 1.2).camera(), _ => k.camera().glide(o.framed(1080.0, 1350.0, turn: -30.0, fill: 0.9).camera(), t, 4.0)
     }
 }
 
 test "a move starts from rest, never jumps, and really stops" {
     let o = subject(0.2, 0.25, 0.2)
-    for i in 0..8u64 {
+    for i in 0..10u64 {
         let top = 0.0
         let last = 0.0
         for n in 0..=480u64 {
