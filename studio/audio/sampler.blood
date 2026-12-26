@@ -1,0 +1,261 @@
+/// Plays recordings: at another pitch, for as long as a note lasts, let go like a player would.
+namespace studio.audio
+
+/// How take `id` is played.
+@derive(Copy, Eq)
+pub struct Played {
+    pub id: u64
+    /// Source frames per output sample: the pitch.
+    pub step: f64
+    /// Seconds from the attack until it's let go. `0` lets it ring out.
+    pub hold: f64 = 0.0
+    pub release: f64 = 0.05
+    /// Level at its start, rising to full when it's let go, or at its attack if it rings.
+    pub swell: f64 = 1.0
+    /// Seconds cut from before the attack, when the recording takes longer to arrive than there's time for.
+    pub reach: f64 = 100.0
+    /// Semitones it slides up by over its first third of a second.
+    pub glide: f64 = 0.0
+    /// dB above 2 kHz: where a stick lands changes a note's colour a little every time.
+    pub tone: f64 = 0.0
+}
+
+/// Neighbours either side of a point the interpolation reads, before pitching up widens it.
+priv const HALF: u64 = 16
+/// Points between two samples the filter is worked out at; between those it's interpolated.
+priv const PHASES: u64 = 512
+
+/// The windowed sinc that reads `step` source frames per sample without folding what won't fit.
+priv struct Reader { half: u64, taps: Vec<f32> }
+
+fn Reader.new(step: f64) -> Reader {
+    let wide = hi(1.0, step)
+    let half = std.f64.ceil(HALF.to_f64() * wide / 2.0).to_u64() * 2
+    let cut = 0.97 / wide
+    let taps: Vec<f32> = Vec.filled((PHASES + 1) * half * 2, 0.0)
+    for p in 0..(PHASES + 1) {
+        let sum = 0.0
+        let row = p * half * 2
+        for k in 0..(half * 2) {
+            let x = k.to_f64() - (half - 1).to_f64() - p.to_f64() / PHASES.to_f64()
+            let u = x / half.to_f64()
+            if std.f64.abs(u) >= 1.0 { continue }
+            // Blackman-Harris: what's left outside the band is under -90 dB
+            let w = 0.35875 + 0.48829 * std.f64.cos(std.f64.PI * u) + 0.14128 * std.f64.cos(2.0 * std.f64.PI * u) + 0.01168 * std.f64.cos(3.0 * std.f64.PI * u)
+            let y = std.f64.PI * x * cut
+            let h = (if std.f64.abs(y) < 1.0e-9 { 1.0 } else { std.f64.sin(y) / y }) * w
+            taps[row + k] = h.to_f32()
+            sum += h
+        }
+        for k in 0..(half * 2) { taps[row + k] = (taps[row + k].to_f64() / sum).to_f32() }
+    }
+    Reader { half, taps: move taps }
+}
+
+/// Stereo `xs` at frame `pos`. The caller keeps `half` frames of room on both sides.
+@inline
+fn Reader.at(r: Reader, xs: [f32], pos: f64) -> (f32, f32) {
+    let whole = pos.to_u64()
+    let p = (pos - whole.to_f64()) * PHASES.to_f64()
+    let row = p.to_u64()
+    let mix = (p - row.to_f64()).to_f32()
+    let n = r.half * 2
+    let h = r.taps.view_of()
+    let from = (whole + 1 - r.half) * 2
+    let t = std.simd.f32x4.splat(mix)
+    let a = std.simd.f32x4.splat(0.0)
+    let b = std.simd.f32x4.splat(0.0)
+    let k: u64 = 0
+    while k < n {
+        let c0 = std.simd.f32x4.load_slice(h, row * n + k)
+        let c = std.simd.f32x4.fma(std.simd.f32x4.load_slice(h, (row + 1) * n + k) - c0, t, c0)
+        let x0 = std.simd.f32x4.load_slice(xs, from + k * 2)
+        let x1 = std.simd.f32x4.load_slice(xs, from + k * 2 + 4)
+        let w = std.simd.f32x4.to_array(c)
+        a = std.simd.f32x4.fma(x0, std.simd.f32x4.from_array([w[0], w[0], w[1], w[1]]), a)
+        b = std.simd.f32x4.fma(x1, std.simd.f32x4.from_array([w[2], w[2], w[3], w[3]]), b)
+        k += 4
+    }
+    let s = std.simd.f32x4.to_array(a + b)
+    (s[0] + s[2], s[1] + s[3])
+}
+
+/// `xs` repeated between its loop points until it lasts `want` frames. The seam is a fade between
+/// two moments of the same note, levelled by how alike they are, so it neither dips nor bumps.
+priv fn lengthened(xs: [f32], t: Recording, want: u64) -> Vec<f32> {
+    let out = xs.to_vec()
+    if t.loop_to <= t.loop_from || want * 2 <= xs.len { return out }
+    let span = t.loop_to - t.loop_from
+    let fade = std.num.min(span / 3, std.num.min(t.loop_from, 11025u64))
+    let both = 0.0
+    let first = 1.0e-12
+    let second = 1.0e-12
+    for i in ((t.loop_to - fade) * 2)..(t.loop_to * 2) {
+        let a = xs[i].to_f64()
+        let b = xs[i - span * 2].to_f64()
+        both += a * b
+        first += a * a
+        second += b * b
+    }
+    let alike = std.f64.clamp(both / std.f64.sqrt(first * second), 0.0, 1.0)
+    out.truncate(t.loop_to * 2)
+    // One turn of the loop, its end faded into what comes before its start
+    for i in 0..fade {
+        let u = (i.to_f64() + 0.5) / fade.to_f64()
+        let level = 1.0 / std.f64.sqrt(u * u + (1.0 - u) * (1.0 - u) + 2.0 * u * (1.0 - u) * alike)
+        for c in 0..2u64 {
+            let at = (t.loop_to - fade + i) * 2 + c
+            out[at] = ((xs[at].to_f64() * (1.0 - u) + xs[at - span * 2].to_f64() * u) * level).to_f32()
+        }
+    }
+    let from = t.loop_from * 2
+    let i: u64 = 0
+    while out.len() < want * 2 {
+        out.push(out[from + i % (span * 2)])
+        i += 1
+    }
+    out
+}
+
+/// Source frames per sample up to the attack: a note that slides starts where the slide does.
+fn Played.first_step(p: Played) -> f64 { p.step * std.f64.exp2(-p.glide / 12.0) }
+
+/// How long `p` lasts before and after its attack, in samples.
+fn Played.span(p: Played, t: Recording) -> (u64, u64) {
+    let before = lo(t.lead.to_f64() / p.first_step(), p.reach * SR)
+    let rest = (t.frames - std.num.min(t.lead, t.frames)).to_f64() / p.step
+    let loops = t.loop_to > t.loop_from
+    let after = if p.hold > 0.0 {
+        let want = (p.hold + p.release) * SR
+        if loops { want } else { lo(want, rest) }
+    } else { rest }
+    (std.f64.floor(before).to_u64(), std.f64.floor(hi(1.0, after)).to_u64())
+}
+
+pub fn Played.frames(p: Played, t: Recording) -> u64 { p.span(t).0 + p.span(t).1 }
+
+/// Samples from the start of the clip to its attack.
+fn Played.lead(p: Played, t: Recording) -> i64 { p.span(t).0.to_i64() }
+
+priv fn played(xs: [f32], t: Recording, p: Played) -> Vec<f32> {
+    let (before, after) = p.span(t)
+    let n = before + after
+    let out: Vec<f32> = Vec.filled(n * 2, 0.0)
+    let frames = xs.len / 2
+    if frames == 0 { return out }
+    let top = std.f64.exp2(std.f64.abs(p.glide) / 12.0)
+    let reader = Reader.new(p.step * top)
+    let pad = reader.half + 1
+    let need = ((n.to_f64() * p.step * top).to_u64() + t.lead + 2)
+    let long = lengthened(xs, t, if p.hold > 0.0 { need } else { 0 })
+    let have = long.len() / 2
+    // Silence on both sides, for the taps that reach past the ends
+    let src: Vec<f32> = Vec.filled((have + pad * 2 + 2) * 2, 0.0)
+    for i in 0..long.len() { src[pad * 2 + i] = long[i] }
+    let start = t.lead.to_f64() - before.to_f64() * p.first_step()
+    let let_go = if p.hold > 0.0 { before.to_f64() + p.hold * SR } else { n.to_f64() * 2.0 }
+    let fall = hi(1.0, p.release * SR)
+    let arrive = hi(1.0, if p.hold > 0.0 { let_go } else { before.to_f64() })
+    // A take that ends before the player lets go fades over its last quarter of a second
+    let ends = p.hold <= 0.0 || let_go + fall > n.to_f64() + 1.0
+    let out_fade = lo(if ends { 12000.0 } else { 48.0 }, after.to_f64() / 3.0)
+    // Cutting into a recording that was already sounding needs a softer start
+    let in_fade = if start > 1.0 { hi(48.0, before.to_f64() * 0.6) } else { 24.0 }
+    // Nothing a pitched instrument says is an octave under its note; what's there is the building
+    let floor_hz = if t.key > 1 { midi_hz(t.key.to_f64()) * 0.5 } else { 12.0 }
+    let low: [audio.sfx.Biquad; 2] = [audio.sfx.biquad_highpass(SR, floor_hz, 0.707), audio.sfx.biquad_highpass(SR, floor_hz, 0.707)]
+    let lift = db(p.tone) - 1.0
+    let dark = 1.0 - std.f64.exp(-std.f64.TAU * 2000.0 / SR)
+    let under: [f64; 2] = [0.0, 0.0]
+    let plain = p.step == 1.0 && p.glide == 0.0 && start == std.f64.floor(start)
+    let pos = start
+    for i in 0..n {
+        let k = i.to_f64()
+        let whole = pos.to_u64()
+        if whole >= have { break }
+        let (l, r) = if plain { (src[(whole + pad) * 2], src[(whole + pad) * 2 + 1]) } else { reader.at(src, pos + pad.to_f64()) }
+        let g = 1.0
+        if k < in_fade { g = k / in_fade }
+        if k + out_fade > n.to_f64() {
+            let u = (n.to_f64() - k) / out_fade
+            g *= u * u
+        }
+        if k > let_go {
+            let u = lo(1.0, (k - let_go) / fall)
+            g *= (1.0 - u) * (1.0 - u)
+        }
+        if p.swell < 1.0 {
+            let u = lo(1.0, k / arrive)
+            g *= p.swell + (1.0 - p.swell) * u * u
+        }
+        let both: [f32; 2] = [l, r]
+        for c in 0..2u64 {
+            let x = low[c].step(both[c].to_f64())
+            under[c] += dark * (x - under[c])
+            out[i * 2 + c] = ((x + (x - under[c]) * lift) * g).to_f32()
+        }
+        pos += if p.glide == 0.0 { p.step } else {
+            let u = std.f64.clamp((k - before.to_f64()) / (0.3 * SR), 0.0, 1.0)
+            p.step * std.f64.exp2(p.glide * (u - 1.0 + std.f64.sin(u * std.f64.PI) * 0.2) / 12.0)
+        }
+    }
+    out
+}
+
+/// A rush of air: recorded noise through a band that opens and closes as it passes, loudest a
+/// little after its middle, crossing from one side to the other.
+@derive(Copy, Eq)
+pub struct Rush { pub id: u64, pub from: f64, pub sec: f64, pub hz: f64, pub sweep: f64 }
+
+/// How far into a rush it is loudest, `0..1`.
+priv const RUSH_PEAK: f64 = 0.55
+
+priv fn rush(xs: [f32], r: Rush) -> Vec<f32> {
+    let n = span(r.sec)
+    let out: Vec<f32> = Vec.filled(n * 2, 0.0)
+    let frames = xs.len / 2
+    if frames < 8 { return out }
+    let first = (r.from * frames.to_f64()).to_u64()
+    let low: [f64; 4] = [0.0; 4]
+    let band: [f64; 4] = [0.0; 4]
+    let gl = 0.0
+    let gr = 0.0
+    let f = 0.0
+    let power: Vec<f64> = Vec.filled(n + 1, 0.0)
+    for i in 0..n {
+        let u = i.to_f64() / n.to_f64()
+        let v = if u < RUSH_PEAK { u / RUSH_PEAK } else { (1.0 - u) / (1.0 - RUSH_PEAK) }
+        if i % 32 == 0 {
+            // Two bands in a row, wide open at the peak
+            let hz = r.hz * std.f64.exp2(3.2 * v * v)
+            f = 2.0 * sine(lo(0.16, hz / SR) / 2.0)
+            let across = r.sweep * (u - RUSH_PEAK) * 1.6
+            let (l, q) = pan_gains(across)
+            gl = l * 1.414
+            gr = q * 1.414
+        }
+        let level = v * v * std.f64.sqrt(v)
+        let at = (first + i) % frames
+        for c in 0..2u64 {
+            let x = xs[at * 2 + c].to_f64()
+            for q in 0..2u64 {
+                let s = q * 2 + c
+                low[s] += f * band[s]
+                let high = x - low[s] - 1.1 * band[s]
+                band[s] += f * high
+                x = band[s]
+            }
+            power[i + 1] += x * x
+            out[i * 2 + c] = (x * level * (if c == 0 { gl } else { gr })).to_f32()
+        }
+        power[i + 1] += power[i]
+    }
+    // The sea swells on its own. Divided by its own loudness it only does what the rush asks
+    for i in 0..n {
+        let a = if i > 700 { i - 700 } else { 0 }
+        let b = std.num.min(n, i + 700)
+        let g = 0.085 / std.f64.sqrt((power[b] - power[a]) / (b - a).to_f64() + 1.0e-9)
+        for c in 0..2u64 { out[i * 2 + c] = (out[i * 2 + c].to_f64() * g).to_f32() }
+    }
+    out
+}

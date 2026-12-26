@@ -56,6 +56,7 @@ cue study ref.mp4 [--bpm 120] [--crop 0,0,1,0.5]
 
 # Sound: palettes, fitted/generated music, signature SFX, voiceover (ElevenLabs needs ELEVENLABS_API_KEY)
 cue palettes
+cue instruments          # once: the recordings the live- palettes play
 cue track <dir> song.mp3
 cue gen music <dir> --prompt "warm lofi, Rhodes"
 cue gen sfx "soft cardboard thud" --out <dir>/assets/sfx/thud.wav
