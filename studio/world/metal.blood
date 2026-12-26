@@ -34,6 +34,7 @@ extern service Native {
     fn file(key: u64, bytes: [u8]) -> u32 = "studio_world_file"
     fn fail_(message: [u8]) = "studio_world_fail"
     fn rough(set: u32) -> u32 = "studio_world_rough"
+    fn samples(asked: u32) -> u32 = "studio_world_samples"
     fn blank() = "studio_world_blank"
     fn shutter(set: f64) -> f64 = "studio_world_shutter"
     fn denoiser(mut out: [u8]) -> u64 = "studio_world_denoiser"
@@ -265,7 +266,7 @@ priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h
     }
     // Many samples look, for clean outlines and type; a few of them gather light, which the denoiser
     // can finish. Powers of two spread evenest.
-    let samples: u32 = if how.samples > 0 { how.samples } else { match how.quality { .Draft => 8, .Final => 32 } }
+    let samples = Native.samples(if how.samples > 0 { how.samples } else { match how.quality { .Draft => 8, .Final => 32 } })
     let stride: u32 = if samples < 4 { 1 } else { 4 }
     let bounces = if how.quality == .Draft { 2 } else { how.bounces }
     let k = s.sky.level
