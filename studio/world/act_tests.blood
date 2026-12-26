@@ -22,10 +22,10 @@ struct NoBuild { why: str }
 /// How big its head and belly are.
 priv fn round_one(g: std.json.Value) -> Build fails { NoBuild } {
     let b = match build_of(g, teddy(), []) { .Ok(b) => b, .Err(why) => fail NoBuild { why } }
-    Build { skull: Egg { c: v3(0.0, 1.5, 0.0), r: v3(0.5, 0.45, 0.42) }, belly: Egg { c: v3(0.0, 0.72, 0.02), r: v3(0.3, 0.32, 0.26) }, palm: 0.1, grip: 0.08, ..b }
+    Build { skull: Egg { c: v3(0.0, 1.5, 0.0), r: v3(0.5, 0.45, 0.42) }, belly: Egg { c: v3(0.0, 0.72, 0.02), r: v3(0.3, 0.32, 0.26) }, lap: Egg { c: v3(0.0, 0.74, 0.02), r: v3(0.3, 0.3, 0.26) }, thick: 0.05, palm: 0.1, grip: 0.08, ..b }
 }
 
-/// Side to side on the half second, stepping, one hand down across the belly and the other up across the face.
+/// Side to side on the half second, stepping on the right and kicking with the left, one hand down across the belly and the other up across the face.
 priv fn dancer(t: f64) -> Vec<math.Vec3> {
     let (x, y) = (0.08 * sin(t), 0.95 - 0.05 * dip(t * 2.0))
     let k = 0.5 - 0.5 * std.f64.cos(t * std.f64.TAU)
@@ -35,7 +35,8 @@ priv fn dancer(t: f64) -> Vec<math.Vec3> {
         // In the air for the other half of every second, and not quite still while it stands, as recordings are
         let u = t + 0.5 * s.to_f64() - std.f64.floor(t + 0.5 * s.to_f64())
         let up = if u > 0.5 { std.f64.sin((u - 0.5) * std.f64.TAU) } else { 0.0 }
-        let foot = v3(side * 0.12 + 0.03 * u + 0.05 * up, 0.09 + 0.12 * up, 0.02 * u)
+        let kick = if s == 0 { up } else { 0.0 }
+        let foot = v3(side * 0.12 + 0.03 * u + 0.05 * up, 0.09 + 0.12 * up + 0.4 * kick, 0.02 * u + 0.5 * kick)
         out[HIP + s] = v3(x + side * 0.1, y - 0.02, 0.0)
         out[ANKLE + s] = foot; out[TOE + s] = foot.add(v3(0.0, -0.06, 0.15))
         out[KNEE + s] = out[HIP + s].lerp(foot, 0.5).add(v3(0.0, 0.0, 0.1))
@@ -59,7 +60,7 @@ priv fn danced_for(seconds: f64) -> Act {
 
 const LOUD: Playing = Playing { bpm: 120.0, big: 1.3, snappy: 0.4 }
 
-test "hands go round the head and the belly, and standing feet stand, in the pose that is drawn" {
+test "hands and a kick go round the head and the belly, and standing feet stand, in the pose that is drawn" {
     let g = mascot()?
     let b = round_one(g)?
     let act = danced_for(4.0)
@@ -68,6 +69,7 @@ test "hands go round the head and the belly, and standing feet stand, in the pos
     let clock = act.clock(LOUD)
     let (inside, slid, stood_) = (0u64, 0.0f64, 0u64)
     let was = [math.Vec3.ZERO, math.Vec3.ZERO]
+    let highest = 0.0f32
     let n = (p.seconds * PLAYED).to_u64()
     for i in 0..n {
         let all = resting(g)
@@ -82,9 +84,10 @@ test "hands go round the head and the belly, and standing feet stand, in the pos
             if deep < -0.01 { inside += 1 }
             let on = { let t = clock.at(i.to_f64() / PLAYED); let u = clock.at((i.to_f64() - 1.0) / PLAYED); i > 0 && act.down[s].any({ r => u >= r.0 && t <= r.1 }) }
             if on { slid += foot.distance(was[s]).to_f64(); stood_ += 1 }
-            was[s] = foot
+            was[s] = foot; highest = std.f32.max(highest, foot.y)
         }
     }
+    assert highest > b.foot[0].y + 0.1
     // Under one frame in a hundred, and under 2 cm a second
     assert inside * 100 < n * 2
     assert stood_ > n / 2 && slid / stood_.to_f64() * PLAYED < 0.02

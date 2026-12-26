@@ -98,10 +98,14 @@ struct Build {
     shoulder: [math.Vec3; 2], elbow: [math.Vec3; 2], wrist: [math.Vec3; 2]
     thigh: [math.Vec3; 2], shin: [math.Vec3; 2], foot: [math.Vec3; 2]
     skull: Egg, belly: Egg
+    /// The belly without the thighs, which is what a raised foot meets.
+    lap: Egg
     /// The middle of a hand past its wrist, and how big it is.
     palm: f64, grip: f64
     /// How near two feet can stand.
     apart: f64
+    /// The middle of a foot from its ankle, and how thick it is.
+    instep: math.Vec3, thick: f64
 }
 
 /// Which part of a body a node belongs to: 1 head, 2 trunk, 3 hand, 4 foot, 0 none of them.
@@ -173,14 +177,18 @@ fn build_of(g: std.json.Value, who: Actor, bin: [u8]) -> Result<Build, str> {
     // A file with no flesh on a part still has bones to go by
     let head_ = if flesh[1].is_empty() { Egg { c: spots[2].add(v3(0.0, 0.07 * who.tall, 0.0)), r: math.Vec3.splat((0.07 * who.tall).to_f32()) } } else { egg_of(flesh[1]) }
     let trunk = if flesh[2].is_empty() { Egg { c: spots[0].add(spots[1]).scale(0.5), r: v3(0.08 * who.tall, 0.18 * who.tall, 0.06 * who.tall) } } else { egg_of(flesh[2]) }
+    let round_ = [p for p in flesh[2] if p.y > spots[10].y]
+    let lap = if round_.is_empty() { Egg { c: trunk.c, r: trunk.r.scale(0.8) } } else { egg_of(round_) }
     .Ok(Build {
         hips: spots[0], chest: spots[1], head: spots[2]
         shoulder: [spots[3], spots[4]], elbow: [spots[5], spots[6]], wrist: [spots[7], spots[8]]
         foot: [spots[9], spots[12]], shin: [spots[10], spots[13]], thigh: [spots[11], spots[14]]
-        skull: head_, belly: trunk
+        skull: head_, belly: trunk, lap
         palm: if hands.is_empty() { limb * 0.3 } else { std.f64.clamp(hand.c.sub(spots[7]).dot(along).to_f64(), 0.0, limb) }
         grip: if hands.is_empty() { limb * 0.2 } else { (hand.r.x + hand.r.y + hand.r.z).to_f64() / 3.0 }
         apart: if feet.is_empty() { limb * 0.4 } else { foot.r.x.to_f64() * 1.9 }
+        instep: if feet.is_empty() { v3(0.0, 0.0, limb * 0.4) } else { math.Vec3.new(0.0, foot.c.y - spots[9].y, foot.c.z - spots[9].z) }
+        thick: if feet.is_empty() { limb * 0.15 } else { foot.r.y.to_f64() }
     })
 }
 
@@ -233,6 +241,8 @@ pub struct Played {
     poses: Vec<Pose>
     /// For [[Played.faults]]: how deep each hand is in the body on every frame, and how fast each planted foot slides.
     deep: Vec<f64>
+    /// The same for each raised foot in the belly.
+    kicked: Vec<f64>
     slide: Vec<f64>
 }
 
@@ -240,7 +250,7 @@ pub struct Played {
 /// a second of the film, best on a bar. The rest is [[Playing]]: `bear().play(steps, BEAR, 8.0, bpm: 120.0, big: 1.3)`.
 /// The performer faces the lens. Faces and eyes are yours to add, on top of [[Played.pose]].
 pub fn Actor.play(a: Actor, act: Act, model: str, starts: f64, how: Playing = Playing {}) -> Played needs { World } {
-    let .Some(b) = World.build(model, a) else { return Played { starts, seconds: 0.0, hits: [], poses: [Pose.new(), Pose.new()], deep: [], slide: [] } }
+    let .Some(b) = World.build(model, a) else { return Played { starts, seconds: 0.0, hits: [], poses: [Pose.new(), Pose.new()], deep: [], kicked: [], slide: [] } }
     a.fit(act, b, starts, how)
 }
 
@@ -252,11 +262,13 @@ pub fn Played.pose(p: Played, t: f64) -> Pose {
 }
 
 /// What a viewer would see go wrong, for a test: `assert steps.faults() == ""`. Hands in the head or the belly,
-/// feet that slide where they stand.
+/// feet in the belly, feet that slide where they stand.
 pub fn Played.faults(p: Played) -> str {
     let out = ""
     let inside = p.deep.filter({ d => d > 0.01 }).len()
     if inside * 100 > p.deep.len() { out = "hands are inside the body for ${(inside * 100 / p.deep.len()).to_i64()}% of it" }
+    let through = p.kicked.filter({ d => d > 0.03 }).len()
+    if through * 50 > p.kicked.len() { out = "$out${if out == "" { "" } else { "; " }}feet are inside the belly for ${(through * 100 / p.kicked.len()).to_i64()}% of it" }
     let sum = p.slide.fold(0.0, { s, x => s + x })
     let mean = if p.slide.is_empty() { 0.0 } else { sum / p.slide.len().to_f64() }
     if mean > 0.02 { out = "$out${if out == "" { "" } else { "; " }}planted feet slide ${cut2(mean * 100.0)} hundredths of the file's metre a second" }
@@ -528,7 +540,10 @@ fn Danced.ground(d: Danced, act: Act, clock: ActClock, b: Build, v: Loud) -> Foo
             // On the ground one of them always stands, or a small body seems to hover
             let up = b.foot[s].y.to_f64() + air[i] * whole * more + (act.lift(d.shown[i], s) - off[i]) * small * 1.3 * more
             feet[s].push(level_of(ankle.lerp(toe, 0.5).sub(home)).scale(small.to_f32()).add(d.way[i].mul_vec3(wider)).add(v3(0.0, up, 0.0)))
-            toes[s].push(level_of(toe.sub(ankle)).normalize_or_zero())
+            // On the tips of his toes his heel comes over them, and what is level of the foot points back: it still
+            // faces the front. Upright, it faces as he does
+            let (v, front) = (level_of(toe.sub(ankle)), d.way[i].mul_vec3(math.Vec3.Z))
+            toes[s].push(v.add(front.scale(0.04 + 2.0 * std.f32.max(-v.dot(front), 0.0))).normalize_or_zero())
             let t = clock.at(i.to_f64() / PLAYED)
             planted[s].push(act.down[s].any({ r => t >= r.0 && t <= r.1 }))
         }
@@ -543,10 +558,11 @@ fn Danced.ground(d: Danced, act: Act, clock: ActClock, b: Build, v: Loud) -> Foo
     // The hips over the feet, no lower than the legs fold; what they can't do the whole body does, by squashing
     let hip: Vec<math.Vec3> = []
     let tall: Vec<f64> = []
-    let crouch = b.leg(0) * 0.42
+    // Legs this short tear at the ankle when they fold up: about a quarter, and squashing says the rest
+    let crouch = b.leg(0) * 0.26
     for i in 0..n {
         let (down, rise) = (std.f64.max(-moves[i].y.to_f64(), 0.0), air[i] * whole * more)
-        tall.push(1.0 + std.f64.clamp((0.2 * rise - 0.25 * down) / b.skull.c.y.to_f64(), -0.12, 0.08))
+        tall.push(1.0 + std.f64.clamp((0.2 * rise - 0.4 * down) / b.skull.c.y.to_f64(), -0.14, 0.08))
         hip.push(level_of(path[i].sub(home).scale(small.to_f32()).add(moves[i])).add(v3(0.0, b.hips.y.to_f64() - crouch * std.f64.tanh(down / crouch) + rise, 0.0)))
     }
     let pull = Vec.filled(n, math.Vec3.ZERO)
@@ -555,13 +571,72 @@ fn Danced.ground(d: Danced, act: Act, clock: ActClock, b: Build, v: Loud) -> Foo
             if !planted[s][i] { continue }
             let to = feet[s][i].sub(hip[i].add(pull[i]).add(d.hips[i].mul_vec3(b.thigh[s].sub(b.hips))))
             let far = to.length().to_f64()
-            let off = far - std.f64.clamp(far, b.leg(s) * 0.5, b.leg(s) * 0.985)
+            let off = far - std.f64.clamp(far, b.leg(s) * 0.7, b.leg(s) * 0.985)
             pull[i] = pull[i].add(to.normalize_or_zero().scale(off.to_f32()))
         } }
         if round_ < 12 { pull = eased(pull, if round_ < 8 { 3.0 } else { 1.2 }) }
     }
     for i in 0..n { hip[i] = hip[i].add(pull[i]) }
     Footing { hip: move hip, feet: move feet, toes: move toes, planted: move planted, tall: move tall }
+}
+
+/// How far a foot is from the belly, and the way out.
+fn ActTrunk.lap(t: ActTrunk, i: u64, p: math.Vec3) -> (f64, math.Vec3) {
+    let (c, q) = t.belly[i]
+    t.b.lap.clear(c.add(q.mul_vec3(t.b.lap.c.sub(t.b.belly.c))), q, p, t.b.thick * 0.4)
+}
+
+/// A leg on one sample: the hip end, the knee and the ankle.
+priv fn Footing.shank(g: Footing, d: Danced, b: Build, s: u64, i: u64) -> (math.Vec3, math.Vec3, math.Vec3) {
+    let shown = d.shown[i].view_of()
+    let knee = shown[KNEE + s].sub(shown[HIP + s].lerp(shown[ANKLE + s], 0.5)).add(d.way[i].mul_vec3(math.Vec3.Z).scale(0.1))
+    let top = g.hip[i].add(d.hips[i].mul_vec3(b.thigh[s].sub(b.hips)))
+    let (mid, end) = bent_to(top, g.feet[s][i], b.thigh[s].distance(b.shin[s]).to_f64(), b.shin[s].distance(b.foot[s]).to_f64(), knee)
+    (top, mid, end)
+}
+
+/// The middle of a foot.
+fn Footing.instep(g: Footing, b: Build, s: u64, i: u64) -> math.Vec3 { g.feet[s][i].add(stand_of(math.Vec3.Y.cross(g.toes[s][i]), math.Vec3.Y).mul_vec3(b.instep)) }
+
+/// Feet that kick go round the belly, as far as the legs reach. One that stands stays.
+fn Footing.around(mut g: Footing, d: Danced, t: ActTrunk) {
+    let b = t.b
+    for s in 0..2u64 {
+        let first = g.feet[s].clone()
+        let by = Vec.filled(d.n, math.Vec3.ZERO)
+        for round_ in 0..24u64 {
+            for i in 0..d.n {
+                if g.planted[s][i] { by[i] = math.Vec3.ZERO; continue }
+                // Out rather than down, so that a kick stays a kick; down where the leg is too short for it. A foot on the ground is under the belly, not in it
+                let high = soft((first[i].y - b.foot[s].y).to_f64() / b.thick)
+                let c = t.lap(i, g.instep(b, s, i))
+                by[i] = by[i].add((if round_ < 14 { level_of(c.1).add(g.toes[s][i].scale(0.3)) } else { c.1.normalize_or_zero().sub(math.Vec3.Y.scale(0.7)) }).normalize_or_zero().scale((high * std.f64.max(0.02 - c.0, 0.0)).to_f32()))
+            }
+            by = eased(by, if round_ < 12 { 3.0 } else { 1.2 })
+            for i in 0..d.n {
+                if g.planted[s][i] { continue }
+                let top = g.hip[i].add(d.hips[i].mul_vec3(b.thigh[s].sub(b.hips)))
+                let to = first[i].add(by[i]).sub(top)
+                g.feet[s][i] = top.add(to.normalize_or_zero().scale(std.f64.clamp(to.length().to_f64(), b.leg(s) * 0.62, b.leg(s) * 0.985).to_f32()))
+                g.feet[s][i].y = std.f32.max(g.feet[s][i].y, b.foot[s].y)
+            }
+        }
+    }
+}
+
+/// How far each foot tips, in degrees, toes down above 0. One in the air goes with its shin, or the ankle folds
+/// over, but never into the ground.
+fn Footing.tips(g: Footing, d: Danced, b: Build, s: u64) -> Vec<f64> {
+    let deg = 180.0 / std.f64.PI
+    let long = std.f64.max(b.instep.z.to_f64() * 2.0, 1e-3)
+    let all = [{
+        let (_, mid, end) = g.shank(d, b, s, i)
+        let up = mid.sub(end)
+        let lean = std.f64.atan2(up.dot(g.toes[s][i]).to_f64(), std.f64.max(up.y.to_f64(), 1e-3)) * deg
+        let room = std.f64.asin(std.f64.clamp((g.feet[s][i].y - b.foot[s].y).to_f64() / long, 0.0, 1.0)) * deg
+        v3(std.f64.clamp(lean - std.f64.clamp(lean, -20.0, 20.0), -std.f64.min(room, 50.0), room), 0.0, 0.0)
+    } for i in 0..d.n]
+    [v.x.to_f64() for v in eased(all, 1.5)]
 }
 
 /// The body a hand must not go through, on every sample: its eggs, their middles and turns, and the chest that carries the arms.
@@ -647,9 +722,11 @@ fn Actor.fit(a: Actor, act: Act, b: Build, starts: f64, how: Playing) -> Played 
     let d = act.danced(clock, n, v)
     let g = d.ground(act, clock, b, v)
     let t = d.trunk(g, b)
+    g.around(d, t)
+    let tips = [g.tips(d, b, 0), g.tips(d, b, 1)]
     let arms = [d.arm(t, 0).around(t), d.arm(t, 1).around(t)]
 
-    let p = Played { starts, seconds, hits: [starts + h for h in hits], poses: [], deep: [], slide: [] }
+    let p = Played { starts, seconds, hits: [starts + h for h in hits], poses: [], deep: [], kicked: [], slide: [] }
     // Turns as the last sample said them
     let last = Vec.filled(5, math.Vec3.ZERO)
     let stood = [math.Vec3.ZERO, math.Vec3.ZERO]
@@ -665,13 +742,12 @@ fn Actor.fit(a: Actor, act: Act, b: Build, starts: f64, how: Playing) -> Played 
             pose = pose.aim(arm, xyz(back.mul_vec3(arms[s].mid[i].sub(arms[s].from[i])))).aim(elbow, xyz(back.mul_vec3(arms[s].tip[i].sub(arms[s].mid[i]))))
             let toe = act.rest[TOE + s].sub(act.rest[ANKLE + s])
             let turn = std.f64.atan2(g.toes[s][i].x.to_f64(), g.toes[s][i].z.to_f64()) - std.f64.atan2(toe.x.to_f64(), toe.z.to_f64())
-            last[3 + s] = near_to(v3(0.0, turn * 180.0 / std.f64.PI, 0.0), last[3 + s])
-            let shown = d.shown[i].view_of()
-            let knee = shown[KNEE + s].sub(shown[HIP + s].lerp(shown[ANKLE + s], 0.5)).add(d.way[i].mul_vec3(math.Vec3.Z).scale(0.1))
-            pose = pose.goes(foot, Reached { by: g.feet[s][i].sub(b.foot[s]), knee, flat: true, k: 1.0 })
+            last[3 + s] = near_to(v3(tips[s][i], turn * 180.0 / std.f64.PI, 0.0), last[3 + s])
+            let (top, mid, sole) = g.shank(d, b, s, i)
+            pose = pose.goes(foot, Reached { by: g.feet[s][i].sub(b.foot[s]), knee: mid.sub(top.lerp(sole, 0.5)).add(d.way[i].mul_vec3(math.Vec3.Z).scale(0.01)), flat: true, k: 1.0 })
             pose.hold(foot, Held { turn: last[3 + s] })
             p.deep.push(std.f64.max(-t.clear(i, arms[s].palm(b, i), b.grip).0, 0.0))
-            let sole = bent_to(g.hip[i].add(d.hips[i].mul_vec3(b.thigh[s].sub(b.hips))), g.feet[s][i], b.thigh[s].distance(b.shin[s]).to_f64(), b.shin[s].distance(b.foot[s]).to_f64(), knee).1
+            p.kicked.push(if (g.feet[s][i].y - b.foot[s].y).to_f64() < b.thick * 1.5 { 0.0 } else { std.f64.max(-t.lap(i, g.instep(b, s, i)).0, 0.0) })
             if i > 0 && g.planted[s][i] && g.planted[s][i - 1] { p.slide.push(sole.distance(stood[s]).to_f64() * PLAYED) }
             stood[s] = sole
         }
