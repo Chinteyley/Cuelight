@@ -17,8 +17,15 @@ impl std.Show for Error {
 @derive(Copy, Eq)
 pub struct Format { pub w: u32, pub h: u32, pub fps: u64, pub frames: i64 }
 
+/// H.264 is for posting: 8 bits, plays everywhere. The others are masters with ten bits or more, so a
+/// slow dark gradient has no steps: HEVC Main10, ProRes 4444 (12 bits, can keep alpha), ProRes 422 HQ.
 @derive(Copy, Eq)
-pub enum Codec { H264, Hevc, ProRes }
+pub enum Codec { H264, Hevc, ProRes, ProResHq }
+
+/// The curve of an HDR file. HLG also looks right on an ordinary screen; PQ (HDR10) states exact
+/// brightness. Either way the 2D stays at ordinary white, and only 3D highlights go past it.
+@derive(Copy, Eq)
+pub enum Hdr { Off, Hlg, Pq }
 
 pub struct Options {
     pub codec: Codec = .H264
@@ -36,13 +43,17 @@ pub struct Options {
     pub to: i64 = 0
     /// The film's soundtrack. A stretch of the film gets the same stretch of sound.
     pub sound: str = ""
-    /// Keep transparency (ProRes only).
+    /// Needs a master codec.
+    pub hdr: Hdr = .Off
+    /// Keep transparency (ProRes 4444 only).
     pub alpha: bool = false
+    /// The film as it was last rendered. Frames that would come out the same are taken from it.
+    pub former: Option<Former> = .None
 }
 
-/// What a render did: how many frames were new pictures, and how many instants they took.
-@derive(Copy, Show)
-pub struct Stats { pub frames: i64, pub held: i64, pub instants: i64 }
+/// What a render did: how many frames came from the film before, how many of the others were new
+/// pictures, and how many instants those took. `prints` is what the next render needs to know.
+pub struct Stats { pub frames: i64, pub reused: i64, pub held: i64, pub instants: i64, pub prints: Vec<str> }
 
 priv fn check() needs { Host } fails { Error } {
     let buf = Vec.filled<u8>(2048, 0)
@@ -113,34 +124,101 @@ priv fn draw(mut d: Desk, o: Options, frame: i64, reuse: bool, scene: (cues.Time
     instants
 }
 
-priv fn open(f: Format, scale: f64) needs { Host } fails { Error } {
-    if Host.open(f.w, f.h, scale.to_f32()) == 0 {
+priv fn open(f: Format, scale: f64, hdr: Hdr = .Off) needs { Host } fails { Error } {
+    if Host.open(f.w, f.h, scale.to_f32(), match hdr { .Off => 0, .Hlg => 1, .Pq => 2 }) == 0 {
         check()?
         fail Error { message: "the native host didn't start" }
     }
 }
 
-/// Renders the film to a video file with no sound.
+/// Renders the film to a video file.
 pub fn Format.record(f: Format, path: str, scene: (cues.Time, mut Canvas) -> () fails E, o: Options = Options {}) -> Stats needs { Host } fails { Error, E } {
-    open(f, o.scale)?
-    defer Host.close()
-    let codec: u32 = match o.codec { .H264 => 0, .Hevc => 1, .ProRes => 2 }
-    let to = if o.to > 0 { std.num.min(o.to, f.frames) } else { f.frames }
+    if o.hdr != .Off && o.codec == .H264 { fail Error { message: "HDR needs more bits than H.264 has: use hevc, prores or prores-hq" } }
+    if o.alpha && !(o.codec is .ProRes) { fail Error { message: "only prores keeps what is transparent" } }
+    if o.former is .Some(old) {
+        if f.plan(old, scene, o)? is .Some(plan) {
+            // Never trust the plan further than it can be checked: any doubt, and all of it is drawn.
+            if f.roll(path, scene, o, .Some(plan))? is .Some(got) { return got }
+        }
+    }
+    f.roll(path, scene, o, .None)? ?? fail Error { message: "the film can't be written" }
+}
+
+priv fn Options.end(o: Options, f: Format) -> i64 { if o.to > 0 { std.num.min(o.to, f.frames) } else { f.frames } }
+
+/// Opens the host for frames `o.from` to `o.end(f)`. Without a path it only says what they are made of.
+priv fn start(f: Format, o: Options, path: str, reuse: bool) needs { Host } fails { Error } {
+    open(f, o.scale, o.hdr)?
+    let codec: u32 = match o.codec { .H264 => 0, .Hevc => 1, .ProRes => 2, .ProResHq => 3 }
     let fps = f.fps.to_f64()
-    if Host.record(path, codec, o.quality.to_f32(), f.fps.to_u32(), 1, o.sound, o.from.to_f64() / fps, (to - o.from).to_f64() / fps) == 0 { check()? }
+    if Host.record(path, codec, o.quality.to_f32(), f.fps.to_u32(), if path == "" { "" } else { o.sound }, o.from.to_f64() / fps, (o.end(f) - o.from).to_f64() / fps, if reuse { 1 } else { 0 }) == 0 { check()? }
+}
+
+/// The print of the frame just drawn; empty when it can't be told.
+priv fn print() -> str needs { Host } {
+    let buf = Vec.filled<u8>(64, 0)
+    let n = Host.print(mut buf)
+    std.text.from_utf8_slice(buf.view_of()[0..n]) ?? ""
+}
+
+/// Describes every frame without drawing any, and finds the ones `old` has already. `.None` when
+/// there is nothing to take from it.
+priv fn Format.plan(f: Format, old: Former, scene: (cues.Time, mut Canvas) -> () fails E, o: Options) -> Option<Plan> needs { Host } fails { Error, E } {
+    let starts = Vec.filled<u8>(old.prints.len(), 0)
+    if old.prints.is_empty() || Host.former(old.path, old.sum, f.fps.to_u32(), mut starts) != old.prints.len() { return .None }
+    start(f, o, "", false)?
+    defer Host.close()
     let d = Desk.new(f, o.scale)
-    let s = Stats { frames: 0, held: 0, instants: 0 }
-    for n in o.from..to {
-        let k = draw(mut d, o, n, true, scene)?
-        if k == 0 { Host.repeat(); s.held += 1 } else { Host.encode() }
-        s.frames += 1
-        s.instants += k.to_i64()
-        // A missing font or picture shows up on the first frames; don't render a whole film of it.
+    let plan = Plan { keep: [], prints: [], drawn_at: [] }
+    for n in o.from..o.end(f) {
+        if draw(mut d, o, n, true, scene)? == 0 {
+            plan.prints.push(plan.prints[plan.prints.len() - 1].clone())
+            plan.drawn_at.push(plan.drawn_at[plan.drawn_at.len() - 1])
+        } else {
+            plan.prints.push(print())
+            plan.drawn_at.push(n)
+        }
         if n < o.from + 2 || n % 120 == 0 { check()? }
     }
-    Host.finish()
     check()?
-    s
+    plan.keep = kept(old.prints, plan.prints, starts)
+    if plan.keep.any({ k => k }) { .Some(plan) } else { .None }
+}
+
+/// Draws and encodes the frames that `plan` doesn't keep. `.None` when something isn't as planned.
+priv fn Format.roll(f: Format, path: str, scene: (cues.Time, mut Canvas) -> () fails E, o: Options, plan: Option<Plan>) -> Option<Stats> needs { Host } fails { Error, E } {
+    start(f, o, path, plan is .Some(_))?
+    defer Host.close()
+    let d = Desk.new(f, o.scale)
+    let s = Stats { frames: o.end(f) - o.from, reused: 0, held: 0, instants: 0, prints: [] }
+    let fresh = true
+    for n in o.from..o.end(f) {
+        let i = (n - o.from).to_u64()
+        let moment = n
+        if plan is .Some(p) {
+            if p.keep[i] {
+                // All of a stretch at once, when it ends.
+                if i + 1 == p.keep.len() || !p.keep[i + 1] { Host.copy(i + 1) }
+                s.prints.push(p.prints[i].clone())
+                s.reused += 1
+                fresh = true
+                continue
+            }
+            // The frame this one repeats may be among those kept: draw that one again, grain and all.
+            if fresh { moment = p.drawn_at[i]; d.has_last = false }
+        }
+        let k = draw(mut d, o, moment, true, scene)?
+        if k == 0 { Host.repeat(); s.held += 1; s.prints.push(s.prints[i - 1].clone()) } else { Host.encode(); s.prints.push(print()) }
+        s.instants += k.to_i64()
+        if plan is .Some(p) { if s.prints[i] != p.prints[i] || Host.stale() != 0 { return .None } }
+        // A missing font or picture shows up on the first frames; don't render a whole film of it.
+        if fresh || n < o.from + 2 || n % 120 == 0 { check()? }
+        fresh = false
+    }
+    Host.finish()
+    if Host.stale() != 0 { return .None }
+    check()?
+    .Some(s)
 }
 
 /// Asks the scene for every frame and draws none: finds a missing picture, font or cue, and a
@@ -149,7 +227,7 @@ pub fn Format.walk(f: Format, scene: (cues.Time, mut Canvas) -> () fails E) -> S
     open(f, 1.0)?
     defer Host.close()
     let d = Desk.new(f, 1.0)
-    let s = Stats { frames: f.frames, held: 0, instants: 0 }
+    let s = Stats { frames: f.frames, reused: 0, held: 0, instants: 0, prints: [] }
     for n in 0..f.frames {
         Host.turn()
         d.a.reset()

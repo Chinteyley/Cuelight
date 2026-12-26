@@ -46,6 +46,10 @@ static Around3 *finish(float *px, size_t w, size_t h, id<MTLCommandQueue> queue)
             s[y * AROUND_H / h * AROUND_W + x * AROUND_W / w].share += bright(p) * band;
         }
     }
+    Hash print = hash_new();
+    hash_add(&print, (size_t[2]){w, h}, 2 * sizeof w);
+    hash_add(&print, px, w * h * 16); // the light is worked out from these, finer than the picture
+    a->print = hash_end(print);
     a->mean = (float)MAX(light / area, 1e-6);
     // No cell is so dark that it is never looked at: the picture is smoothed between them.
     float least = (float)(light / (AROUND_W * AROUND_H) * 0.05);

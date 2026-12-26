@@ -2,9 +2,11 @@
 #pragma once
 #import <Metal/Metal.h>
 #include "world_abi.h"
+#include "../../draw/host/prints.h"
 
 @interface Around3 : NSObject {
 @public id<MTLTexture> picture; id<MTLBuffer> cells; float mean; // average brightness, all round
+Print print;
 } @end
 
 // The painted ones, by number.

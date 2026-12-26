@@ -17,6 +17,13 @@ static float linear_to_srgb(float c) { return c <= 0.0031308 ? c * 12.92 : 1.055
 static float3 to_linear(float3 c) { return float3(srgb_to_linear(c.r), srgb_to_linear(c.g), srgb_to_linear(c.b)); }
 static float3 to_srgb(float3 c) { return float3(linear_to_srgb(c.r), linear_to_srgb(c.g), linear_to_srgb(c.b)); }
 
+// A colour ends at white, unless the film is for an HDR screen and its 3D light goes on past it.
+#ifdef HDR
+static float3 lit(float3 c) { return max(c, 0.0); }
+#else
+static float3 lit(float3 c) { return saturate(c); }
+#endif
+
 #include "prelude.metal"
 
 static float3 project(constant Inst &i, float2 p) {
@@ -269,6 +276,10 @@ static float4 over(uint mode, float4 dst, float4 src) {
     if (mode == 13) return dst * (1 - src.a);                        // erase
     float3 b = dst.a > 0 ? dst.rgb / dst.a : 0;
     float3 c = mode == 0 ? src.rgb : mix(src.rgb, blend(mode, saturate(b), saturate(src.rgb)), dst.a);
+#ifdef HDR
+    // Blending is about 0 to 1. What lies above white below goes through as white does.
+    if (mode != 0) c += (b - saturate(b)) * blend(mode, 1, saturate(src.rgb)) * dst.a;
+#endif
     return float4(c * src.a + dst.rgb * (1 - src.a), src.a + dst.a * (1 - src.a));
 }
 
@@ -348,15 +359,15 @@ struct Spot {
     float open;                // how long the shutter is open, in seconds; 0 when nothing blurs
     int count, pictures;       // how many numbers `data` holds, how many pictures there are
     constant float *data;
-    constant Tex *tex;
-    constant float4 *ids;
+    constant Tex *own_tex;    // what is behind these two differs from run to run: see `shader_print`
+    constant float4 *own_ids;
     float2 screen, dx, dy;
 
     // Number `k` of `u`.
     float num(int k) const { return u[k >> 2][k & 3]; }
-    texture2d<float> picture(int k) const { return tex[k < pictures ? uint(ids[k].x) : 0].t; }
+    texture2d<float> picture(int k) const { return own_tex[k < pictures ? uint(own_ids[k].x) : 0].t; }
     // Its size in canvas units.
-    float2 size_of(int k) const { return k < pictures ? ids[k].zw : 1; }
+    float2 size_of(int k) const { return k < pictures ? own_ids[k].zw : 1; }
     // Outside the picture its edge goes on for ever.
     float4 at(int k, float2 uv) const { return picture(k).sample(spot_clamp, uv); }
     float4 at(int k, float2 uv, float lod) const { return picture(k).sample(spot_clamp, uv, level(lod)); }
@@ -376,8 +387,8 @@ struct Spot {
         float2 side = float2(-d.y, d.x) / len * px / room;
         return to_light(picture(k).sample(spot_along, uv, gradient2d(step * 1.6, side)));
     }
-    static float4 to_light(float4 c) { return c.a > 0 ? float4(to_linear(saturate(c.rgb / c.a)) * c.a, c.a) : 0; }
-    static float4 unlight(float4 sum) { return sum.a > 0 ? float4(to_srgb(saturate(sum.rgb / sum.a)), sum.a) : 0; }
+    static float4 to_light(float4 c) { return c.a > 0 ? float4(to_linear(lit(c.rgb / c.a)) * c.a, c.a) : 0; }
+    static float4 unlight(float4 sum) { return sum.a > 0 ? float4(to_srgb(lit(sum.rgb / sum.a)), sum.a) : 0; }
     // A picture from `c.behind()`, right here or `off` canvas units away.
     float4 behind(int k, float2 off = 0, float lod = 0) const {
         float det = dx.x * dy.y - dx.y * dy.x;
@@ -394,7 +405,7 @@ static Spot spot_of(VOut v, constant Inst &i, constant Paint *paints, constant T
     Spot s;
     s.p = p; s.size = i.rect.zw; s.u = q.col; s.image = tex[q.meta.z].t; s.uv = p / i.rect.zw;
     s.t = q.geo.x; s.px = max(foot.x, foot.y); s.pixel = v.pos.xy; s.open = g.size.w;
-    s.count = int(q.geo.z); s.pictures = pictures; s.ids = rest; s.data = (constant float *)(rest + pictures); s.tex = tex;
+    s.count = int(q.geo.z); s.pictures = pictures; s.own_ids = rest; s.data = (constant float *)(rest + pictures); s.own_tex = tex;
     s.screen = v.pos.xy / g.size.xy; s.dx = dfdx(v.p); s.dy = dfdy(v.p);
     return s;
 }
@@ -456,7 +467,7 @@ kernel void accumulate(texture2d<float> src [[texture(0)]], texture2d<float, acc
                        constant Tally &t [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
     float4 c = src.read(at);
     // Only a colour that isn't scaled by its alpha can turn into light.
-    float4 l = float4(c.a > 0 ? to_linear(saturate(c.rgb / c.a)) * c.a : 0, c.a) * t.weight;
+    float4 l = float4(c.a > 0 ? to_linear(lit(c.rgb / c.a)) * c.a : 0, c.a) * t.weight;
     sum.write(t.first ? l : sum.read(at) + l, at);
 }
 
@@ -464,7 +475,7 @@ kernel void resolve(texture2d<float> sum [[texture(0)]], texture2d<float, access
                     uint2 at [[thread_position_in_grid]]) {
     float4 c = sum.read(at);
     float a = saturate(c.a);
-    dst.write(float4(c.a > 0 ? to_srgb(saturate(c.rgb / c.a)) * a : 0, a), at);
+    dst.write(float4(c.a > 0 ? to_srgb(lit(c.rgb / c.a)) * a : 0, a), at);
 }
 
 // Triangular noise of one code value, fixed to the pixel: it hides banding in slow gradients and
@@ -521,5 +532,5 @@ kernel void grade(texture2d<float> src [[texture(0)]], texture2d<float, access::
     s = mix(float3(dot(s, float3(0.2126, 0.7152, 0.0722))), s, g.a.x);
     s = (s * g.a.y - 0.5) * g.a.z + 0.5;
     s = mix(s, g.tint.rgb, g.tint.a);
-    dst.write(float4(saturate(s) * c.a, c.a), at);
+    dst.write(float4(lit(s) * c.a, c.a), at);
 }

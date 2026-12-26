@@ -181,7 +181,7 @@ kernel void finish(uint2 px [[thread_position_in_grid]], constant Frame &f [[buf
         // Where no gathering sample landed there is no answer, which is not the same as darkness.
         dark = k.y > 1e-5 ? sums.read(px).z / N * saturate(1 - k.x / k.y) : 0;
     }
-    float3 rgb = a > 0 ? srgb_encode(view_transform(light / a * f.size.w)) : 0;
+    float3 rgb = a > 0 ? srgb_encode(f.seed.w & FRAME_HDR ? view_hdr(light / a * f.size.w) : view_transform(light / a * f.size.w)) : 0;
     float4 o = float4(rgb * a, saturate(a + dark));
     // A flat background is a screen colour, not light: it goes behind the finished picture.
     if (f.seed.w & FRAME_OPAQUE) o = float4(o.rgb + f.back.rgb * (1 - o.a), 1);
@@ -193,7 +193,8 @@ kernel void finish(uint2 px [[thread_position_in_grid]], constant Frame &f [[buf
 kernel void hand_over(uint2 px [[thread_position_in_grid]], constant Pass &p [[buffer(0)]], constant uint2 &size [[buffer(1)]],
                       device half4 *color [[buffer(2)]], device half4 *albedo [[buffer(3)]], device half4 *normal [[buffer(4)]],
                       texture2d<float> diff [[texture(0)]], texture2d<float> spec [[texture(1)]], texture2d<float> seen [[texture(2)]],
-                      texture2d<float> shine [[texture(3)]], texture2d<float> lit_albedo [[texture(4)]], texture2d<float> lit_gloss [[texture(5)]], texture2d<float> facing [[texture(6)]], texture2d<float> fog [[texture(7)]]) {
+                      texture2d<float> shine [[texture(3)]], texture2d<float> lit_albedo [[texture(4)]], texture2d<float> lit_gloss [[texture(5)]], texture2d<float> facing [[texture(6)]], texture2d<float> fog [[texture(7)]],
+                      texture2d<float, access::write> given [[texture(8)]]) {
     float3 a = seen.read(px).rgb / p.samples, g = shine.read(px).rgb / p.samples, n = facing.read(px).xyz;
     // Few samples gather light and all of them look, so the light is spread over what all of them saw.
     // A pixel none of the gathering ones landed on borrows from around it.
@@ -207,12 +208,40 @@ kernel void hand_over(uint2 px [[thread_position_in_grid]], constant Pass &p [[b
     }
     if (whole > 0) { d /= whole; s /= whole; }
     uint at = px.y * size.x + px.x;
-    color[at] = half4(half3(clamp(d * a + s * g + (p.which ? fog.read(px).rgb / p.lit : 0), 0.0, 65000.0)), 1);
+    float3 light = clamp(d * a + s * g + (p.which ? fog.read(px).rgb / p.lit : 0), 0.0, 65000.0);
+    color[at] = half4(half3(light), 1);
+    // How unsure it is, for `owed`
+    float unsure = 0, N = p.lit;
+    for (float4 k : {diff.read(px), spec.read(px), p.which ? fog.read(px) : float4(0)}) { float mean = luma(k.rgb) / N; unsure += max(k.a / N - mean * mean, 0.0) / N; }
+    given.write(float4(light, min(unsure * 100, 60000.0)), px);
     albedo[at] = half4(half3(saturate(a + g)), 0);
     normal[at] = half4(half3(n / max(length(n), 1e-3) * (any(n != 0) ? 1.0 : 0.0)), 0);
 }
-kernel void take_back(uint2 px [[thread_position_in_grid]], constant uint2 &size [[buffer(1)]], device const half4 *color [[buffer(2)]], texture2d<float, access::write> out [[texture(0)]]) {
+// The denoiser takes rare bright samples for mistakes, so a place lit mostly by them (wax, mist, a dim corner)
+// comes back too dark. Over a wide area the light that went in is right: `owed` compares the two in tiles of
+// 16 pixels, and `take_back` returns the difference, up to a quarter. Never less than there is: where few samples meet a
+// thin thing, what went in is the one that is too dark.
+kernel void owed(uint2 px [[thread_position_in_grid]], texture2d<float> given [[texture(0)]], texture2d<float> got [[texture(1)]], texture2d<float, access::write> out [[texture(2)]]) {
+    uint small = min(4u, given.get_num_mip_levels() - 1);
+    int2 most = int2(given.get_width(small), given.get_height(small)) - 1;
+    float3 a = 1e-5, b = 1e-5;
+    float unsure = 0;
+    for (int y = -5; y <= 5; y++) for (int x = -5; x <= 5; x++) {
+        uint2 q = uint2(clamp(int2(px) + int2(x, y), 0, most));
+        float w = exp(-float(x * x + y * y) / 8);
+        float4 g = given.read(q, small);
+        a += w * g.rgb; b += w * got.read(q, small).rgb; unsure += w * w * g.a;
+    }
+    // One stray bright sample isn't light that is owed: only what stands clear of the noise is returned
+    float off = sqrt(unsure / 100 / float(1u << (2 * small))), sure = saturate(1 - 1.5 * off / max(abs(luma(a) - luma(b)), 1e-9));
+    out.write(float4(clamp(mix(float3(1), a / b, sure), 1.0, 1.25), 0), px);
+}
+kernel void unpack(uint2 px [[thread_position_in_grid]], constant uint2 &size [[buffer(1)]], device const half4 *color [[buffer(2)]], texture2d<float, access::write> out [[texture(0)]]) {
     out.write(float4(max(float3(color[px.y * size.x + px.x].rgb), 0.0), 0), px);
+}
+kernel void take_back(uint2 px [[thread_position_in_grid]], texture2d<float> got [[texture(0)]], texture2d<float> owed [[texture(1)]], texture2d<float, access::write> out [[texture(2)]]) {
+    constexpr sampler smp(filter::linear, address::clamp_to_edge);
+    out.write(float4(got.read(px).rgb * owed.sample(smp, (float2(px) + 0.5) / 16 / float2(owed.get_width(), owed.get_height())).rgb, 0), px);
 }
 
 // Lit fog, for the studio's own denoiser. It has no edges of its own, so it is only kept from
