@@ -119,7 +119,7 @@ pub fn Pose.toward(p: Pose, q: Pose, k: f64) -> Pose {
     for (bone, a) in p.aimed {
         if found(q.aimed, bone) is .Some(i) {
             let b = q.aimed[i].1
-            out = out.aim(bone, xyz(a.to.lerp(b.to, k.to_f32())), a.k + (b.k - a.k) * k)
+            out = out.aim(bone, xyz((math.Quat {}).slerp(arc(a.to, b.to), k.to_f32()).mul_vec3(a.to)), a.k + (b.k - a.k) * k)
         } else { out = out.aim(bone, xyz(a.to), a.k * (1.0 - k)) }
     }
     for (bone, b) in q.aimed { if found(p.aimed, bone).is_none() { out = out.aim(bone, xyz(b.to), b.k * k) } }
@@ -163,12 +163,12 @@ priv fn spin(axis: math.Vec3, radians: f64) -> math.Quat {
     math.Quat.from_xyzw(axis.x * k, axis.y * k, axis.z * k, std.f64.cos(radians * 0.5).to_f32())
 }
 
-/// The shortest turn from one direction to another.
+/// The shortest turn from one direction to another; right about, it goes by way of the front.
 priv fn arc(from: math.Vec3, to: math.Vec3) -> math.Quat {
     let (a, b) = (from.normalize_or_zero(), to.normalize_or_zero())
     let c = a.cross(b)
     let d = a.dot(b)
-    if d < -0.99999 { return spin((if std.f32.abs(a.x) < 0.9 { math.Vec3.X } else { math.Vec3.Z }).cross(a).normalize_or_zero(), std.f64.PI) }
+    if d < -0.99999 { return spin(a.cross(if std.f32.abs(a.z) < 0.9 { math.Vec3.Z } else { math.Vec3.X }).normalize_or_zero(), std.f64.PI) }
     math.Quat.from_xyzw(c.x, c.y, c.z, 1.0 + d).normalize_or_identity()
 }
 
@@ -217,59 +217,71 @@ fn strike(mut all: Vec<Stance>, g: std.json.Value, pose: Pose) -> str {
     let up = parents(g, n)
     let .Some(nodes) = g.get_view("nodes") else { return "" }
     let (_, rest) = pieces(g, resting(g))
-    let known = ""
-    if g.get_view("skins") is .Some(skins) { if skins.at_view(0) is .Some(s) { if s.get_view("joints") is .Some(l) { for i in 0..l.len() {
-        if nodes.at_view(nth(l, i, 0.0).to_u64()) is .Some(v) { known = "$known${if known == "" { "" } else { ", " }}${name_of(v)}" }
-    } } } }
     for (bone, h) in pose.held {
-        let .Some(i) = node_named(nodes, bone) else { return "bone \"$bone\"; it has $known" }
+        let .Some(i) = node_named(nodes, bone) else { return "bone \"$bone\"; it has ${joints(g, nodes)}" }
+        all[i].loosen()
         // The way the file turns the bone's parent, so that x, y and z mean the same for every bone
         let over = if up[i] == i { math.Quat {} } else { facing_of(rest[up[i]]) }
         let deg = std.f64.PI / 180.0
         let by = spin(math.Vec3.Y, h.turn.y.to_f64() * deg).mul(spin(math.Vec3.X, h.turn.x.to_f64() * deg)).mul(spin(math.Vec3.Z, h.turn.z.to_f64() * deg))
         all[i].r = over.conjugate().mul(by).mul(over).mul(all[i].r).normalize_or_identity()
-        let size = if up[i] == i { 1.0f32 } else { std.f32.max(rest[up[i]].x_axis.length(), 1e-9) }
-        all[i].t = all[i].t.add(over.conjugate().mul_vec3(h.shift).scale(1.0 / size))
+        all[i].t = all[i].t.add(if up[i] == i { h.shift } else { rest[up[i]].inverse().transform_vector3(h.shift) })
     }
+    // From the body outward, as each stands on the one before
+    let order: Vec<(u64, u64, Aimed)> = []
     for (bone, a) in pose.aimed {
-        let .Some(i) = node_named(nodes, bone) else { return "bone \"$bone\"; it has $known" }
-        let .Some(tip) = far_end(nodes, i, rest) else { return "joint after \"$bone\", so it can't be aimed" }
+        let .Some(i) = node_named(nodes, bone) else { return "bone \"$bone\"; it has ${joints(g, nodes)}" }
+        if far_end(nodes, i, rest).is_none() { return "joint after \"$bone\", so it can't be aimed" }
+        if a.k > 0.0 { order.push((depth(up, i), i, a)) }
+    }
+    order.sort_by_key({ x => x.0 })
+    for (_, i, a) in order {
+        let .Some(tip) = far_end(nodes, i, rest) else { continue }
         // The body it is said to: the first bone above that isn't aimed itself
         let body = up[i]
         for _ in 0..n { if aims(nodes, pose, body) { body = up[body] } }
         let (_, now) = pieces(g, all)
         let lean = facing_of(now[body]).mul(facing_of(rest[body]).conjugate())
         let from = now[tip].translation.sub(now[i].translation)
-        let by = arc(from, lean.mul_vec3(a.to))
-        turn_by(mut all, up, now, i, (math.Quat {}).slerp(by, std.f64.clamp(a.k, 0.0, 1.0).to_f32()))
+        point(mut all, up, now, i, from, lean.mul_vec3(a.to), std.f64.min(a.k, 1.0).to_f32())
     }
     for (bone, r) in pose.reached {
-        let .Some(foot) = node_named(nodes, bone) else { return "bone \"$bone\"; it has $known" }
+        let .Some(foot) = node_named(nodes, bone) else { return "bone \"$bone\"; it has ${joints(g, nodes)}" }
         let shin = up[foot]
         let thigh = up[shin]
         if thigh == shin || shin == foot || r.k <= 0.0 { continue }
         let (_, now) = pieces(g, all)
         let (a, b, c) = (now[thigh].translation, now[shin].translation, now[foot].translation)
-        let goal = c.lerp(rest[foot].translation.add(r.by), std.f64.min(r.k, 1.0).to_f32())
         let (l1, l2) = (a.distance(b).to_f64(), b.distance(c).to_f64())
-        let far = std.f64.clamp(a.distance(goal).to_f64(), std.f64.abs(l1 - l2) + 1e-4 * l1, (l1 + l2) * 0.9995)
-        let ahead = goal.sub(a).normalize_or_zero()
-        let side = r.knee.sub(ahead.scale(r.knee.dot(ahead))).normalize_or_zero()
+        if l1 < 1e-6 || l2 < 1e-6 { continue }
+        let wish = rest[foot].translation.add(r.by).sub(a)
+        let ahead = (if wish.length() > 1e-6 { wish } else { b.sub(a) }).normalize_or_zero()
+        // As far as the limb goes, and no farther
+        let far = std.f64.clamp(wish.length().to_f64(), std.f64.abs(l1 - l2) + 1e-4 * l1, (l1 + l2) * 0.9995)
+        let goal = a.add(ahead.scale(far.to_f32()))
+        // Where the joint points; along the limb that says nothing, and it bends as it already does
+        let side = sideways(r.knee, ahead) ?? sideways(b.sub(a), ahead) ?? sideways(math.Vec3.Z, ahead) ?? sideways(math.Vec3.X, ahead) ?? math.Vec3.Y
+        for i in [thigh, shin, foot] { all[i].loosen() }
+        let was = (all[thigh].r, all[shin].r, all[foot].r)
         let along = (l1 * l1 - l2 * l2 + far * far) / (2.0 * far)
         let out_ = std.f64.sqrt(std.f64.max(l1 * l1 - along * along, 0.0))
         let mid = a.add(ahead.scale(along.to_f32())).add(side.scale(out_.to_f32()))
-        turn_by(mut all, up, now, thigh, arc(b.sub(a), mid.sub(a)))
+        point(mut all, up, now, thigh, b.sub(a), mid.sub(a), 1.0)
         let (_, bent) = pieces(g, all)
-        turn_by(mut all, up, bent, shin, arc(bent[foot].translation.sub(bent[shin].translation), goal.sub(bent[shin].translation)))
+        point(mut all, up, bent, shin, bent[foot].translation.sub(bent[shin].translation), goal.sub(bent[shin].translation), 1.0)
         if r.flat {
             let (_, there) = pieces(g, all)
-            let want = facing_of(there[shin]).conjugate().mul(facing_of(rest[foot]))
-            all[foot].r = all[foot].r.slerp(want, std.f64.min(r.k, 1.0).to_f32())
+            all[foot].r = facing_of(there[shin]).conjugate().mul(facing_of(rest[foot]))
+        }
+        if r.k < 1.0 {
+            let k = r.k.to_f32()
+            all[thigh].r = was.0.slerp(all[thigh].r, k)
+            all[shin].r = was.1.slerp(all[shin].r, k)
+            all[foot].r = was.2.slerp(all[foot].r, k)
         }
     }
     for (key, by) in pose.keys {
         let hit = false
-        let had = ""
         for i in 0..n {
             let .Some(v) = nodes.at_view(i) else { continue }
             let .Some(k) = index(v, "mesh") else { continue }
@@ -284,10 +296,9 @@ fn strike(mut all: Vec<Stance>, g: std.json.Value, pose: Pose) -> str {
                     all[i].weights[q] += by
                     hit = true
                 }
-                had = "$had${if had == "" { "" } else { ", " }}$name"
             }
         }
-        if !hit { return "shape key \"$key\"; it has ${if had == "" { "none" } else { had }}" }
+        if !hit { return "shape key \"$key\"; it has ${keys_of(g)}" }
     }
     if pose.tall != 1.0 {
         let k = std.f64.max(pose.tall, 0.05)
@@ -298,7 +309,68 @@ fn strike(mut all: Vec<Stance>, g: std.json.Value, pose: Pose) -> str {
 }
 
 priv fn aims(nodes: std.json.Value, pose: Pose, i: u64) -> bool {
-    if nodes.at_view(i) is .Some(v) { found(pose.aimed, name_of(v)).is_some() } else { false }
+    let .Some(v) = nodes.at_view(i) else { return false }
+    let .Some(at_) = found(pose.aimed, name_of(v)) else { return false }
+    pose.aimed[at_].1.k > 0.0
+}
+
+/// How many nodes a node hangs on.
+priv fn depth(up: [u64], i: u64) -> u64 {
+    let d: u64 = 0
+    let on = i
+    while up[on] != on && d < up.len() { on = up[on]; d += 1 }
+    d
+}
+
+/// The part of `v` square to `ahead`, or nothing if they point the same way.
+priv fn sideways(v: math.Vec3, ahead: math.Vec3) -> Option<math.Vec3> {
+    let s = v.normalize_or_zero()
+    let across = s.sub(ahead.scale(s.dot(ahead)))
+    if across.length() < 1e-3 { .None } else { .Some(across.normalize_or_zero()) }
+}
+
+/// A node the file places with a matrix, as a move, a turn and a size, so that it can be turned.
+priv fn Stance.loosen(mut s: Stance) {
+    let .Some(m) = s.fixed else { return }
+    let mirrored = m.x_axis.cross(m.y_axis).dot(m.z_axis) < 0.0
+    let size = v3(m.x_axis.length().to_f64() * (if mirrored { -1.0 } else { 1.0 }), m.y_axis.length().to_f64(), m.z_axis.length().to_f64())
+    s.t = m.translation
+    s.s = size
+    s.r = facing_of(math.Transform.from_cols(if mirrored { m.x_axis.neg() } else { m.x_axis }, m.y_axis, m.z_axis, m.translation))
+    s.fixed = .None
+}
+
+/// Names for a message: each once, and not a book of them.
+priv fn listed(names: [str]) -> str {
+    let out = ""
+    let seen = std.Set.new<str>()
+    for n in names {
+        if n == "" || seen.contains(n) { continue }
+        if seen.len() == 80 || out.len() + n.len() > 2000 { return "$out, ..." }
+        let _ = seen.insert(n.clone())
+        out = "$out${if out == "" { "" } else { ", " }}$n"
+    }
+    if out == "" { "none" } else { out }
+}
+
+priv fn joints(g: std.json.Value, nodes: std.json.Value) -> str {
+    let out: Vec<str> = []
+    if g.get_view("skins") is .Some(skins) { if skins.at_view(0) is .Some(s) { if s.get_view("joints") is .Some(l) { for i in 0..std.num.min(l.len(), 1000) {
+        if nodes.at_view(nth(l, i, 0.0).to_u64()) is .Some(v) { out.push(name_of(v)) }
+    } } } }
+    listed(out)
+}
+
+priv fn keys_of(g: std.json.Value) -> str {
+    let out: Vec<str> = []
+    let .Some(meshes) = g.get_view("meshes") else { return "none" }
+    for i in 0..meshes.len() {
+        let .Some(mesh) = meshes.at_view(i) else { continue }
+        let .Some(extras) = mesh.get_view("extras") else { continue }
+        let .Some(names) = extras.get_view("targetNames") else { continue }
+        for q in 0..names.len() { if out.len() < 1000 { if names.at_view(q) is .Some(x) { out.push((x.as_str() ?? "").clone()) } } }
+    }
+    listed(out)
 }
 
 /// The joint a bone ends in: the child farthest off that isn't a mesh.
@@ -316,8 +388,11 @@ priv fn far_end(nodes: std.json.Value, i: u64, rest: [math.Transform]) -> Option
     best
 }
 
-/// Turns a node about its joint by a turn seen from the scene.
-priv fn turn_by(mut all: Vec<Stance>, up: [u64], places: [math.Transform], node: u64, by: math.Quat) {
-    let over = if up[node] == node { math.Quat {} } else { facing_of(places[up[node]]) }
-    all[node].r = over.conjugate().mul(by).mul(over).mul(all[node].r).normalize_or_identity()
+/// Turns a node about its joint so that what points along `from` points along `to`, both as the scene has
+/// them. It is worked out as the node's parent sees it, which holds also where that one is stretched.
+priv fn point(mut all: Vec<Stance>, up: [u64], places: [math.Transform], node: u64, from: math.Vec3, to: math.Vec3, k: f32) {
+    let back = if up[node] == node { math.Transform {} } else { places[up[node]].inverse() }
+    all[node].loosen()
+    let by = arc(back.transform_vector3(from), back.transform_vector3(to))
+    all[node].r = (math.Quat {}).slerp(by, k).mul(all[node].r).normalize_or_identity()
 }

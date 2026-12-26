@@ -10,7 +10,11 @@
 namespace world
 
 /// What a pose was made from, to make it again once the GPU has dropped it.
-struct Source { path: str = "", t: f64 = 0.0, play: Option<Play> = .None }
+struct Source {
+    path: str = "", t: f64 = 0.0, play: Option<Play> = .None
+    /// How each bone is turned, for telling a fast swing from a slow one.
+    bones: Vec<math.Quat> = []
+}
 
 /// `like` is the part at rest, which every pose of it shares its triangles with.
 struct Part { key: u64, like: u64, matter: Material, m: math.Transform }
@@ -361,7 +365,9 @@ fn native_model(path: str, t: f64, play: Option<Play>) -> Model needs { Native }
     }
     if parts.is_empty() { Native.fail_("$path has nothing to draw") }
     let (low, high) = box_.ends()
-    Model { parts: move parts, from: Source { path: path.clone(), t, play: play.clone() }, clips: move clips, low, high }
+    let turns: Vec<math.Quat> = []
+    if pose != 0 { if g.get_view("skins") is .Some(_) { for m in places_now { turns.push(facing_of(m)) } } }
+    Model { parts: move parts, from: Source { path: path.clone(), t, play: play.clone(), bones: move turns }, clips: move clips, low, high }
 }
 
 /// Which clip a name means. A wrong one is told which there are.

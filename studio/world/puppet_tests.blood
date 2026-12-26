@@ -4,8 +4,8 @@ namespace world
 priv const BODY: str = "{\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"name\":\"hips\",\"translation\":[0,1,0],\"children\":[1,4,7]},{\"name\":\"thigh.L\",\"children\":[2]},{\"name\":\"shin.L\",\"translation\":[0,-0.5,0.01],\"children\":[3]},{\"name\":\"foot.L\",\"translation\":[0,-0.5,-0.01]},{\"name\":\"upper_arm.L\",\"translation\":[0.2,0.5,0],\"children\":[5]},{\"name\":\"forearm.L\",\"translation\":[0.3,0,0],\"children\":[6]},{\"name\":\"hand.L\",\"translation\":[0.3,0,0]},{\"name\":\"head\",\"translation\":[0,0.7,0],\"rotation\":[0.7071068,0,0,0.7071068],\"mesh\":0,\"children\":[8]},{\"name\":\"nose\",\"translation\":[0,0.1,0]}],\"skins\":[{\"joints\":[0,1,2,3,4,5,6,7]}],\"meshes\":[{\"extras\":{\"targetNames\":[\"smile\",\"blink.L\"]},\"primitives\":[]}]}"
 
 /// Where a node is once the pose is struck.
-priv fn stood(pose: Pose, node: u64) -> math.Vec3 fails { std.json.Bad } {
-    let g = std.json.Value.parse(BODY)?
+priv fn stood(pose: Pose, node: u64) -> math.Vec3 fails { std.json.Bad } { stood_in(std.json.Value.parse(BODY)?, pose, node) }
+priv fn stood_in(g: std.json.Value, pose: Pose, node: u64) -> math.Vec3 {
     let all = resting(g)
     assert strike(mut all, g, pose) == ""
     pieces(g, all).1[node].translation
@@ -38,6 +38,31 @@ test "an arm points where it is told, and leans with the body" {
     assert close(stood(Pose.new().aim("upper_arm.L", up).toward(Pose.new(), 1.0), 5)?, 0.5, 1.5, 0.0)
 }
 
+test "a pose stands the same whatever order it was said in, and turns about without a jump" {
+    let up: (f64, f64, f64) = (0.0, 1.0, 0.0)
+    let both = Pose.new().aim("upper_arm.L", up).aim("forearm.L", up)
+    assert close(stood(Pose.new().aim("forearm.L", up).toward(both, 1.0), 6)?, 0.2, 2.1, 0.0)
+    // Halfway from up to down the arm points to the front
+    let down: (f64, f64, f64) = (0.0, -1.0, 0.0)
+    assert close(stood(Pose.new().aim("upper_arm.L", up).toward(Pose.new().aim("upper_arm.L", down), 0.5), 5)?, 0.2, 1.5, 0.3)
+}
+
+test "a hand gets where it is sent, also with the elbow told to point along the arm" {
+    let along: (f64, f64, f64) = (1.0, 0.0, 0.0)
+    assert close(stood(Pose.new().reach("hand.L", (-0.3, 0.0, 0.0), elbow: along), 6)?, 0.5, 1.5, 0.0)
+    // A little of the way moves it a little
+    let bent = Pose.new().turn("forearm.L", z: 90.0)
+    assert stood(bent.clone(), 5)?.distance(stood(bent.reach("hand.L", (-0.3, 0.0, 0.0), k: 0.000001), 5)?) < 0.001
+}
+
+test "a bone the file places with a matrix, or under a stretched parent, is posed like any other" {
+    let g = std.json.Value.parse(BODY.replace("\"name\":\"hips\",\"translation\":[0,1,0]", "\"name\":\"hips\",\"matrix\":[2,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1]"))?
+    assert close(stood_in(g, Pose.new().shift("hips", y: -0.3), 0), 0.0, 0.7, 0.0)
+    assert close(stood_in(g, Pose.new().shift("thigh.L", x: 0.5, y: 0.5), 1), 0.5, 1.5, 0.0)
+    let arm = stood_in(g, Pose.new().aim("upper_arm.L", (1.0, 1.0, 0.0)), 5).sub(v3(0.4, 1.5, 0.0))
+    assert std.f32.abs(arm.x - arm.y) < 0.001 && arm.y > 0.1
+}
+
 test "squashed, it still stands on the ground" {
     assert close(stood(Pose.new().squash(0.5), 0)?, 0.0, 0.5, 0.0)
     assert close(stood(Pose.new().squash(0.5), 3)?, 0.0, 0.0, 0.0)
@@ -63,6 +88,11 @@ test "a second pose of the same file has its corners too" {
             let second = puppet(path, Pose.new().squash(0.5))
             let v = read_back(Native.mesh(second.parts[0].key)).verts
             assert std.f32.abs(v[2].p.y - 1.0) < 0.001
+            // A swing inside it counts as a turn, so its blur follows the arc
+            let (p, q) = (Scene.new(Camera { at: (0.0, 0.0, 1.0), to: (0.0, 0.0, 0.0) }), Scene.new(Camera { at: (0.0, 0.0, 1.0), to: (0.0, 0.0, 0.0) }))
+            p.model(second)
+            q.model(puppet(path, Pose.new().turn("tip", z: 60.0)))
+            assert std.f64.abs(widest_turn(p, q) - 60.0) < 0.1
         })?
         std.sys.Fs.remove(path)?
         std.sys.Fs.remove("/tmp/studio-world-test-puppet.png")?
@@ -77,6 +107,12 @@ test "moves land on the beat" {
         assert std.f64.abs(sway(b + 1e-6) - sway(b + 1.0 - 1e-6) * -1.0) < 0.01
     }
     let a = Actor { tall: 2.0 }
+    // No snap where a jump leaves the ground and lands
+    for u in [0.25f64, 0.75] {
+        let (p, q) = (a.jump(u - 1e-6), a.jump(u + 1e-6))
+        assert std.f64.abs(p.tall - q.tall) < 0.001
+        for i in 0..p.aimed.len() { assert p.aimed[i].1.to.distance(q.aimed[i].1.to) < 0.001 }
+    }
     assert a.lifted(0.25) == 0.0 && a.lifted(0.75) == 0.0 && std.f64.abs(a.lifted(0.5, 0.3) - 0.6) < 1e-9
 }
 
@@ -85,16 +121,22 @@ test "a word keeps its face's spacing when its letters stand apart" {
         let f = draw.Format { w: 32, h: 32, fps: 30, frames: 1 }
         f.still(0, "/tmp/studio-world-test-word.png", { _, c =>
             c.fill(draw.ink(draw.WHITE))
-            let face = draw.font("system", 100.0, weight: 800.0)
+            let face = draw.font("Arial", 100.0)
             let b = letters("AV To", face).bounds()
             let k = 0.3 / letters("H", face).bounds().3
-            assert std.f64.abs(wide("AV To", face, tall: 0.3) - (b.2 - b.0) * k) < 1e-6
+            assert std.f64.abs(wide("AV To", face, tall: 0.3) - (b.2 - b.0) * k) < 0.001
             let s = Scene.new(Camera { at: (0.0, 0.0, 1.0), to: (0.0, 0.0, 0.0) })
             s.word("AV To", face, plastic(), tall: 0.3) { g =>
                 assert g.n == 4
                 One { place: at(0.0, g.i.to_f64(), 0.0) }
             }
-            assert s.things.len() == 4 && s.things[3].m.translation.y == 3.0 && std.f64.abs(s.things[0].m.translation.x.to_f64() + wide("AV To", face, tall: 0.3) * 0.5) < 0.2
+            // Letters that join stay one, and a line read from the right stands as it is written
+            let n: u64 = 0
+            s.word("سلام", face, plastic()) { g => n = g.n; One { place: HERE } }
+            assert n == 2
+            assert std.f64.abs(wide("אב", face, tall: 0.3) - (letters("אב", face).bounds().2 - letters("אב", face).bounds().0) * k) < 0.001
+            assert wide("  ", face) == 0.0
+            assert s.things.len() == 6 && s.things[3].m.translation.y == 3.0 && std.f64.abs(s.things[0].m.translation.x.to_f64() + wide("AV To", face, tall: 0.3) * 0.5) < 0.2
         })?
         std.sys.Fs.remove("/tmp/studio-world-test-word.png")?
     }

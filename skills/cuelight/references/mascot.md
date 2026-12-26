@@ -38,7 +38,7 @@ This sits in a scene file with `namespace world`; elsewhere every name starts wi
 
 ## Words as things
 
-`q.word("JUMP", face, material, tall: 0.3) { g => One { place: at(0.0, hop(g.i), 0.0) } }` stands a word on the floor, letter by letter, with the face's own spacing. `g` has the letter's number, its place and width, so letters can be jumped on, knocked over, or arrive one a beat. `wide(text, face)` tells how wide it is, to fit the frame. Give it a rounded heavy face; thin strokes get lost.
+`q.word("JUMP", face, material, tall: 0.3) { g => One { place: at(0.0, hop(g.i), 0.0) } }` stands a word on the floor, letter by letter, with the face's own spacing. Letters that belong together stay one piece: a Khmer stack, joined Arabic, a letter and its accent. `g` has the letter's number, its place and width, so letters can be jumped on, knocked over, or arrive one a beat. `wide(text, face)` tells how wide it is, to fit the frame. Give it a rounded heavy face; thin strokes get lost.
 
 ## Making it a film people send on
 

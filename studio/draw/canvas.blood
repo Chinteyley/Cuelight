@@ -393,7 +393,7 @@ pub fn Canvas.glyph(mut c: Canvas, g: Glyph, x: f64, y: f64, p: Paint, how: Soft
 }
 
 /// Lines and curves in canvas units.
-pub struct Path { buf: svg.PathBuf, pub even_odd: bool }
+pub struct Path { pub buf: svg.PathBuf, pub even_odd: bool }
 
 pub fn Path.new() -> Path { Path { buf: svg.path_buf_new(8), even_odd: false } }
 /// The `d` attribute of an SVG path.
