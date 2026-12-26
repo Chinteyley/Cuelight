@@ -5,7 +5,7 @@ priv fn bone_(name: str, x: f64, y: f64, under: str) -> str { "{\"name\":\"$name
 
 /// Hips, chest, head, then arm, forearm, hand, thigh, shin, foot on the left and on the right. `left` and
 /// `right` are how long its forearms are.
-priv fn mascot(left: f64 = 0.2, right: f64 = 0.2) -> std.json.Value fails { std.json.Bad } {
+fn mascot(left: f64 = 0.2, right: f64 = 0.2) -> std.json.Value fails { std.json.Bad } {
     let l: Vec<str> = [bone_("hips", 0.0, 0.6, "1,6,12"), bone_("chest", 0.0, 0.3, "2,3,9"), bone_("head", 0.0, 0.3, "")]
     for (side, k, n) in [("L", 1.0f64, 3u64), ("R", -1.0, 9)] {
         for b in [
@@ -21,7 +21,7 @@ priv fn mascot(left: f64 = 0.2, right: f64 = 0.2) -> std.json.Value fails { std.
 struct NoBuild { why: str }
 
 /// How big its head and belly are.
-priv fn round_one(g: std.json.Value) -> ActBuild fails { NoBuild } {
+fn round_one(g: std.json.Value) -> ActBuild fails { NoBuild } {
     let b = match act_build_of(g, teddy(), []) { .Ok(b) => b, .Err(why) => fail NoBuild { why } }
     ActBuild { skull: ActEgg { c: v3(0.0, 1.5, 0.0), r: v3(0.5, 0.45, 0.42) }, belly: ActEgg { c: v3(0.0, 0.72, 0.02), r: v3(0.3, 0.32, 0.26) }, lap: ActEgg { c: v3(0.0, 0.74, 0.02), r: v3(0.3, 0.3, 0.26) }, thick: 0.05, palm: 0.1, grip: 0.08, ..b }
 }

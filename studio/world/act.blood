@@ -702,14 +702,19 @@ fn ActDanced.trunk(d: ActDanced, g: ActFooting, b: ActBuild) -> ActTrunk {
     let t = ActTrunk { b, neck: [], chest: [], skull: [], belly: [] }
     for i in 0..d.n {
         let chest = d.hips[i].mul(d.chest[i])
-        let head = chest.mul(d.head[i])
-        let neck = g.hip[i].add(d.hips[i].mul_vec3(b.chest.sub(b.hips)))
-        t.skull.push((neck.add(chest.mul_vec3(b.head.sub(b.chest))).add(head.mul_vec3(b.skull.c.sub(b.head))), head))
-        // The belly hangs between the two
-        t.belly.push((g.hip[i].add(d.hips[i].mul_vec3(b.belly.c.sub(b.hips))).lerp(neck.add(chest.mul_vec3(b.belly.c.sub(b.chest))), 0.5), d.hips[i].slerp(chest, 0.5)))
-        t.neck.push(neck); t.chest.push(chest)
+        t.put(g.hip[i], d.hips[i], chest, chest.mul(d.head[i]))
     }
     t
+}
+
+/// One more sample: where the hips are, and how hips, chest and head are turned.
+fn ActTrunk.put(mut t: ActTrunk, hip: math.Vec3, hips: math.Quat, chest: math.Quat, head: math.Quat) {
+    let b = t.b
+    let neck = hip.add(hips.mul_vec3(b.chest.sub(b.hips)))
+    t.skull.push((neck.add(chest.mul_vec3(b.head.sub(b.chest))).add(head.mul_vec3(b.skull.c.sub(b.head))), head))
+    // The belly hangs between the two
+    t.belly.push((hip.add(hips.mul_vec3(b.belly.c.sub(b.hips))).lerp(neck.add(chest.mul_vec3(b.belly.c.sub(b.chest))), 0.5), hips.slerp(chest, 0.5)))
+    t.neck.push(neck); t.chest.push(chest)
 }
 
 /// How far a ball at `p` is from both, below 0 inside, and what takes it out.
@@ -737,7 +742,8 @@ fn ActDanced.arm(d: ActDanced, t: ActTrunk, s: u64) -> ActArm {
 fn ActArm.around(m: ActArm, t: ActTrunk) -> ActArm {
     let b = t.b
     let n = m.from.len()
-    let (l1, l2) = (m.from[0].distance(m.mid[0]).to_f64(), m.mid[0].distance(m.tip[0]).to_f64())
+    // An arm that is drawn out is longer for a while
+    let long = [(m.from[i].distance(m.mid[i]).to_f64(), m.mid[i].distance(m.tip[i]).to_f64()) for i in 0..n]
     let mid_by = Vec.filled(n, math.Vec3.ZERO)
     let tip_by = Vec.filled(n, math.Vec3.ZERO)
     let now = ActArm { from: m.from.clone(), mid: m.mid.clone(), tip: m.tip.clone() }
@@ -752,7 +758,7 @@ fn ActArm.around(m: ActArm, t: ActTrunk) -> ActArm {
         mid_by = eased(mid_by, over)
         tip_by = eased(tip_by, over)
         for i in 0..n {
-            let (e, w) = bent_to(m.from[i], m.tip[i].add(tip_by[i]), l1, l2, m.mid[i].add(mid_by[i]).sub(m.from[i]))
+            let (e, w) = bent_to(m.from[i], m.tip[i].add(tip_by[i]), long[i].0, long[i].1, m.mid[i].add(mid_by[i]).sub(m.from[i]))
             now.mid[i] = e
             now.tip[i] = w
         }
