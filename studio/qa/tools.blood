@@ -203,3 +203,12 @@ priv fn run_cue(args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Stdio }
     for l in heard.lines { say(l) }
     heard.passed
 }
+
+/// `qa moves FILE...`: one line per film, for comparing many.
+priv fn run_moves(args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Stdio } fails { Problem } {
+    if args.is_empty() { fail Problem { message: "usage: qa moves FILE...\n\nHow often a new picture comes, and how much of the time the camera stands." } }
+    for path in args {
+        say("${moves(path)?.line()} · $path")
+    }
+    true
+}

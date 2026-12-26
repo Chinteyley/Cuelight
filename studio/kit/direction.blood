@@ -1,0 +1,213 @@
+/// Moving by the film's own rules. `s.film.direction` is what `cues.json` declares; a film that
+/// declares nothing moves as films always did, on every frame and by [[ease]].
+///
+/// ```blood
+/// let at = s.film.direction.at(at)                       // the picture that shows now
+/// let t = s.cue.since(at, card)
+/// let y = lerp(1400.0, 620.0, s.film.direction.land(t, 780.0))   // there on the beat, whatever moves it
+/// c.fill(ink(s.film.direction.ink(1)))
+/// ```
+///
+/// Hold `at` once, at the top of `paint`, and everything drawn from it holds, 3D shots too. Keep the
+/// first `at` for the one thing that should run on every frame.
+///
+/// `land` arrives on its cue and `leave` starts on it, as the plain ones do. What differs is
+/// everything between: what a [[cues.Force]] does before, how it stops, and what it does after.
+/// During a `break` that changes the force, move by `direction.during(at)`.
+namespace kit
+
+/// The film's rules, as `s.film.direction`.
+pub struct Direction { pub rules: cues.Direction, pub drive: Drive }
+
+pub fn Direction.new(move rules: cues.Direction) -> Direction { Direction { drive: Drive { hand: rules.hand }, rules: move rules } }
+
+/// The start of the picture that shows at `at`. On ones it is `at` itself, blur and all.
+pub fn Direction.at(d: Direction, at: cues.Time) -> cues.Time {
+    if d.rules.hand_at(at.frame).hold <= 1 { at } else { cues.Time.at(d.rules.picture(at.frame)) }
+}
+
+/// 0 to 1 for a move that arrives on its cue.
+pub fn Direction.land(d: Direction, t: f64, distance: f64, how: Move = Move {}) -> f64 { d.drive.land(t, distance, how) }
+
+/// 0 to 1 for a move that starts on its cue.
+pub fn Direction.leave(d: Direction, t: f64, distance: f64, how: Move = Move {}) -> f64 { d.drive.leave(t, distance, how) }
+
+/// How far a hanging thing leans as it is carried `distance` to the right, in radians clockwise.
+/// `t` is that of its [[Direction.land]]. 0 for what doesn't hang.
+pub fn Direction.lean(d: Direction, t: f64, distance: f64, how: Move = Move {}) -> f64 { d.drive.lean(t, distance, how) }
+
+/// The seconds a move takes, so what sets it off can be placed before it.
+pub fn Direction.travel(d: Direction, distance: f64, how: Move = Move {}) -> f64 { d.drive.travel(distance, how) }
+
+/// What moves things at `at`, with the film's `break` in it.
+pub fn Direction.during(d: Direction, at: cues.Time) -> Drive { Drive { hand: d.rules.hand_at(at.frame) } }
+
+/// One of the film's inks, in the order written. Black when it declares none.
+pub fn Direction.ink(d: Direction, i: u64) -> draw.Color {
+    if d.rules.inks.is_empty() { BLACK } else { hex(d.rules.inks[i % d.rules.inks.len()]) }
+}
+
+/// What a bumped tripod does to the frame at each new picture: `(x, y, turn)`, in canvas units for
+/// a frame `span` on its short side, and radians.
+pub fn Direction.nudge(d: Direction, at: cues.Time, span: f64 = 1080.0) -> (f64, f64, f64) {
+    let n = d.rules.picture(at.frame).to_u64()
+    let reach = span * 0.0019
+    ((dice(71, n) - 0.5) * 2.0 * reach, (dice(72, n) - 0.5) * 2.0 * reach, (dice(73, n) - 0.5) * 0.0035)
+}
+
+/// A [[cues.Force]] at work.
+@derive(Copy)
+pub struct Drive { pub hand: cues.Hand }
+
+pub fn Drive.land(d: Drive, t: f64, distance: f64, how: Move = Move {}) -> f64 {
+    match d.hand.force {
+        .Ease => land(t, distance, how),
+        // Every tick ends on the music, the last one on the cue.
+        .Clockwork { .. } => {
+            let (n, stroke) = d.ticks(distance, how)
+            let x = std.f64.max(0.0, std.f64.min(n, t / stroke + n))
+            (std.f64.floor(x) + tick(x - std.f64.floor(x), 0.75)) / n
+        }
+        _ => d.path(t + d.travel(distance, how), distance, how),
+    }
+}
+
+pub fn Drive.leave(d: Drive, t: f64, distance: f64, how: Move = Move {}) -> f64 {
+    match d.hand.force {
+        .Ease => leave(t, distance, how),
+        // It answers at once, so the jerk comes first and the wait after.
+        .Clockwork { .. } => {
+            let (n, stroke) = d.ticks(distance, how)
+            let x = std.f64.max(0.0, std.f64.min(n, t / stroke))
+            (std.f64.floor(x) + tick(x - std.f64.floor(x), 0.0)) / n
+        }
+        _ => d.path(t, distance, how),
+    }
+}
+
+pub fn Drive.travel(d: Drive, distance: f64, how: Move = Move {}) -> f64 {
+    let far = std.f64.max(1e-6, std.f64.abs(distance) / how.span * d.hand.metres)
+    match d.hand.force {
+        .Ease => { let main = travel_time(distance, how); if how.windup > 0.0 { main * 1.238 } else { main } }
+        .Pose => (POSE_WAIT + between(how.weight)) * d.pose_sec()
+        .Clockwork { .. } => { let (n, stroke) = d.ticks(distance, how); n * stroke }
+        .Swing { length, damping } => {
+            // The body reaches its place a little after the hand does: find when.
+            let s = Hung.new(length, damping, far)
+            let step = s.hand / 48.0
+            let t = step
+            while s.at(t).0 < 1.0 && t < s.hand * 4.0 { t += step }
+            let lo = t - step
+            for _ in 0..24 { let mid = (lo + t) / 2.0; if s.at(mid).0 < 1.0 { lo = mid } else { t = mid } }
+            t
+        }
+        .Roll { slope } => fall_time(far, per_meter: rolling(slope))
+        .Slide { grip } => std.f64.sqrt(2.0 * far / (grip * 9.81))
+        .Step => 0.0
+    }
+}
+
+pub fn Drive.lean(d: Drive, t: f64, distance: f64, how: Move = Move {}) -> f64 {
+    let .Swing { length, damping } = d.hand.force else { return 0.0 }
+    let far = std.f64.max(1e-6, std.f64.abs(distance) / how.span * d.hand.metres)
+    let away = Hung.new(length, damping, far).at(t + d.travel(distance, how)).1 * far / length
+    -std.f64.atan(away) * (if distance < 0.0 { -1.0 } else { 1.0 })
+}
+
+/// 0 to 1, `t` seconds after it starts.
+priv fn Drive.path(d: Drive, t: f64, distance: f64, how: Move) -> f64 {
+    // A cue's own frame counts as past it, whatever the division left.
+    if t < -1e-6 { return 0.0 }
+    let far = std.f64.max(1e-6, std.f64.abs(distance) / how.span * d.hand.metres)
+    match d.hand.force {
+        .Pose => d.pose(t, how)
+        .Swing { length, damping } => Hung.new(length, damping, far).at(t).0
+        .Roll { slope } => fall(t, far, per_meter: rolling(slope), bounce: 0.22) / far
+        .Slide { grip } => { let u = clamp01(t / std.f64.sqrt(2.0 * far / (grip * 9.81))); 1.0 - (1.0 - u) * (1.0 - u) }
+        _ => 1.0
+    }
+}
+
+/// A solid ball gives 2/7 of the slope's pull to its own turning.
+priv fn rolling(slope: f64) -> f64 { 5.0 / 7.0 * std.f64.sin(slope * std.f64.PI / 180.0) }
+
+/// Strokes, a whole number of them, and the seconds of one.
+priv fn Drive.ticks(d: Drive, distance: f64, how: Move) -> (f64, f64) {
+    let strokes = match d.hand.force { .Clockwork { strokes } => strokes, _ => 4.0 }
+    let stroke = d.hand.beat_sec / strokes
+    (std.f64.max(2.0, std.f64.min(16.0, std.f64.round(travel_time(distance, how) * 1.25 / stroke))), stroke)
+}
+
+/// Waits, then jerks over a quarter of the stroke at even speed: an escapement has no ease.
+priv fn tick(x: f64, wait: f64) -> f64 { clamp01((x - wait) * 4.0) }
+
+/// Two pictures of wind-up.
+priv const POSE_WAIT: f64 = 2.0
+/// Pictures on the way. Something heavy needs more of them to seem heavy.
+priv fn between(w: Weight) -> f64 { match w { .Light | .Medium => 1.0, .Heavy => 2.0, .Massive => 3.0 } }
+
+/// A pose shorter than four frames isn't read, so on twos each stays for two pictures.
+priv fn Drive.pose_sec(d: Drive) -> f64 {
+    let hold = d.hand.hold.to_f64()
+    hold * std.f64.ceil(4.0 / hold) / d.hand.fps
+}
+
+priv fn Drive.pose(d: Drive, t: f64, how: Move) -> f64 {
+    let k = std.f64.floor(t / d.pose_sec() + 1e-4)
+    let mid = between(how.weight)
+    let back = if how.windup > 0.0 { how.windup } else { 0.06 }
+    if k < POSE_WAIT { return -back }
+    if k < POSE_WAIT + mid {
+        // Evenly to just past half, then the jump: the stretch is seen, the arrival isn't.
+        return 0.55 * (k - POSE_WAIT + 1.0) / mid + (if mid > 1.0 { 0.1 * (k - POSE_WAIT) } else { 0.0 })
+    }
+    if k == POSE_WAIT + mid { 1.0 + 0.08 / mid } else { 1.0 }
+}
+
+/// A weight on a cord whose top is carried from 0 to 1 by [[ease]]. Solved, not stepped, so any
+/// moment can be asked for alone.
+@derive(Copy)
+priv struct Hung { hand: f64, w: f64, z: f64, a: (f64, f64, f64, f64), start: (f64, f64), after: (f64, f64) }
+
+priv fn Hung.new(length: f64, damping: f64, far: f64) -> Hung {
+    let w = std.f64.sqrt(9.81 / length)
+    // A hand slows down for what it carries: faster than this and the cord would go slack.
+    let hand = std.f64.max(1.05 * std.f64.TAU / w, 1.1 * std.f64.sqrt(far))
+    // How far the weight trails the hand, y, obeys y'' + 2zw y' + w² y = -ease''. ease'' is a cubic
+    // in u = t / hand, and so is the part of y that follows it.
+    let n = w * hand
+    let q = 2.0 * damping / n
+    let r = 1.0 / (n * n)
+    let k = r
+    let a3 = -120.0 * k
+    let a2 = 180.0 * k - 3.0 * q * a3
+    let a1 = -60.0 * k - 2.0 * q * a2 - 6.0 * r * a3
+    let a0 = -q * a1 - 2.0 * r * a2
+    let s = Hung { hand, w, z: damping, a: (a0, a1, a2, a3), start: (-a0, -a1 / hand), after: (0.0, 0.0) }
+    s.after = s.carried(hand)
+    s
+}
+
+/// Left alone with offset and speed `from`: the offset and speed `t` later.
+priv fn Hung.free(s: Hung, from: (f64, f64), t: f64) -> (f64, f64) {
+    let zw = s.z * s.w
+    let wd = s.w * std.f64.sqrt(1.0 - s.z * s.z)
+    let b = (from.1 + zw * from.0) / wd
+    let (sin, cos) = (std.f64.sin(wd * t), std.f64.cos(wd * t))
+    let e = std.f64.exp(-zw * t)
+    (e * (from.0 * cos + b * sin), e * ((b * wd - zw * from.0) * cos - (from.0 * wd + zw * b) * sin))
+}
+
+/// While the hand moves.
+priv fn Hung.carried(s: Hung, t: f64) -> (f64, f64) {
+    let u = t / s.hand
+    let y = s.free(s.start, t)
+    (y.0 + s.a.0 + u * (s.a.1 + u * (s.a.2 + u * s.a.3)), y.1 + (s.a.1 + u * (2.0 * s.a.2 + 3.0 * u * s.a.3)) / s.hand)
+}
+
+/// Where the weight is, 0 to 1 and past it, and how far ahead of the hand.
+priv fn Hung.at(s: Hung, t: f64) -> (f64, f64) {
+    if t <= 0.0 { return (0.0, 0.0) }
+    let y = if t < s.hand { s.carried(t).0 } else { s.free(s.after, t - s.hand).0 }
+    (ease(t / s.hand) + y, y)
+}

@@ -21,6 +21,8 @@ pub struct Film {
     /// The payoff's event id, or `""`.
     pub payoff: str
     pub payoff_shape: str
+    /// The rules it set itself, when it did.
+    pub direction: Option<Film.Direction>
 }
 
 pub struct Film.Event {
@@ -161,5 +163,6 @@ pub fn Film.parse(source: str) -> Film fails { std.json.Bad } {
         swing, track,
         payoff: move payoff,
         payoff_shape: if shape == "" { "lift" } else { move shape },
+        direction: read_direction(v),
     }
 }

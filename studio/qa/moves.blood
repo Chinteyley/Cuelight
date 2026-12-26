@@ -1,0 +1,45 @@
+/// How a film moves, whatever it says about itself: how often a new picture comes, and how much of
+/// the time the camera stands.
+namespace studio.qa
+
+@derive(std.Json, Copy)
+pub struct Moves {
+    /// Frames from one new picture to the next, usually; 0 when too little moves to say.
+    pub hold: u64
+    /// The share of the gaps that are that long.
+    pub sure: f64
+    /// The share of the film in which the camera stands.
+    pub stands: f64
+}
+
+/// Takes a film's frames, small and gray, one after another.
+pub struct Moves.Meter { w: u64, h: u64, was: Vec<u8>, seen: u64, mean: Vec<f64>, still: u64, asked: u64 }
+
+pub fn Moves.Meter.new(w: u64, h: u64) -> Moves.Meter { Moves.Meter { w, h, was: [], seen: 0, mean: [], still: 0, asked: 0 } }
+
+pub fn Moves.Meter.see(mut m: Moves.Meter, gray: [u8]) requires gray.len() == m.w * m.h {
+    if m.seen == 0 { m.mean.push(0.0) } else {
+        let by = mean_change(m.was, gray)
+        m.mean.push(by)
+        // The flow is slow to work out, and a share needs only a sample
+        if m.seen % 7 == 0 {
+            m.asked += 1
+            if by < 0.0004 { m.still += 1 } else {
+                let pan = Camera.new(60.0)
+                pan.see(Plane.sampled(m.was, m.w, m.h, m.w))
+                pan.see(Plane.sampled(gray, m.w, m.h, m.w))
+                if !pan.carried[0] { m.still += 1 }
+            }
+        }
+    }
+    m.was = gray.to_vec()
+    m.seen += 1
+}
+
+pub fn Moves.Meter.read(m: Moves.Meter) -> Moves {
+    let gap = usual_gap(new_pictures(m.mean), { _ => true })
+    let (hold, sure) = gap ?? (0, 0.0)
+    Moves { hold, sure: rounded(sure, 3), stands: rounded(m.still.to_f64() / std.num.max(m.asked, 1).to_f64(), 3) }
+}
+
+pub fn Moves.line(m: Moves) -> str { "${if m.hold == 0 { "too still to tell" } else { "a new picture every ${m.hold}f (${percent(m.sure)})" }} · camera stands ${percent(m.stands)}" }

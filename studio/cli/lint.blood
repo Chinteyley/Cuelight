@@ -36,13 +36,14 @@ fn lint_scene(dir: str, native: bool, move failures: u64) needs { std.sys.Fs, st
 const PASSED: str = "lint PASSED (cues valid, every frame of the scene checks)"
 
 /// Everything but the scene itself: prints the findings and counts the failures.
-fn broken_rules(dir: str, native: bool) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+fn broken_rules(dir: str, native: bool) -> u64 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop, std.sys.IoError } {
     let r = Report { lines: [], failures: 0 }
     if !native { scene_rules(mut r, dir)? }
     let s = compile_script(dir)?
     reading_rules(mut r, s.sheet)
     treatment_rules(mut r, s)
     time_rules(mut r, s)
+    direction_rules(mut r, s, dir)?
     bloom_rules(mut r, dir)?
     music_rules(mut r, s)
     voice_rules(mut r, s.sheet, dir)?

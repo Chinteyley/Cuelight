@@ -4,5 +4,5 @@ Package {
     name: "film"
     caps: [.Fs, .Env, .Stdio, .Clock]
     test_caps: [.Fs, .Env, .Process, .Stdio, .Clock]
-    deps: [Dep { name: "cues" }, Dep { name: "draw", allow_ffi: true }, Dep { name: "world", allow_ffi: true }]
+    deps: [Dep { name: "cues" }, Dep { name: "draw", allow_ffi: true }, Dep { name: "kit", allow_ffi: true }, Dep { name: "world", allow_ffi: true }]
 }

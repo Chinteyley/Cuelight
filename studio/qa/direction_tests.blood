@@ -1,0 +1,59 @@
+namespace studio.qa
+
+/// How much each of 600 frames differs from the one before, when a new picture comes every `hold`
+/// frames: codec noise between them, and a second of rest in the middle.
+priv fn changes(hold: u64) -> Vec<f64> { [if i > 0 && i % hold == 0 && (i < 240 || i > 300) { 0.01 + 0.004 * std.f64.sin(i.to_f64()) } else { 0.0002 } for i in 0..600] }
+
+test "the hold is read off the picture, through noise and rests" {
+    for hold in [1u64, 2, 5, 12] {
+        let .Some(got) = usual_gap(new_pictures(changes(hold)), { _ => true }) else { std.r#test.fail_msg("nothing at $hold"); return }
+        assert got.0 == hold && got.1 > 0.95
+    }
+    assert usual_gap(new_pictures(Vec.filled<f64>(600, 0.0)), { _ => true }) is .None
+}
+
+/// A rendered film as QA sees it, with nothing filled in but its frames' changes.
+priv fn rendered(film: Film, mean: Vec<f64>, colour: [u8; 3]) -> Picture {
+    let p = Picture.new(Layout.new(320, 400), film, 60.0, Watch { frames: 600, tiles: [] })
+    p.seen = 600
+    p.mean = mean.clone()
+    let frame: Vec<u8> = []
+    for i in 0..LOOK_W * LOOK_H { for k in 0..3 { frame.push(if i % 2 == 0 { colour[k] } else { 255 }) } }
+    for _ in 0..16 { p.looks.push(frame.clone()) }
+    p
+}
+
+priv fn kept(hold: u64, colour: [u8; 3], cuts: Vec<u64>) -> Vec<str> fails { std.json.Bad } {
+    let film = Film.parse("""
+        { "fps": 60, "totalFrames": 600, "direction": { "hold": 5, "inks": ["#FF4C3B", "#00747A", "#FFFFFF"], "cuts": ["dissolve"], "break": { "event": "win", "rule": "hold", "to": 1 } },
+          "directionBreak": { "fromFrame": 480, "toFrame": 600 } }
+        """)?
+    let .Some(d) = film.direction else { return ["no direction"] }
+    let mean = changes(hold)
+    for i in 480..600 { mean[i] = 0.01 }
+    let p = rendered(film, mean, colour)
+    p.cuts = cuts.clone()
+    [f.check.clone() for f in Direction.check(d, p).findings]
+}
+
+test "a film that keeps its direction is told nothing, and one on every frame is told so" {
+    assert kept(5, [0, 116, 122], [])? == []
+    assert kept(1, [0, 116, 122], [])? == ["direction.hold"]
+    assert kept(5, [90, 60, 200], [120])? == ["direction.inks", "direction.cuts"]
+}
+
+priv fn texture(x: u64, y: u64) -> f32 { (128.0 + 60.0 * std.f64.sin(x.to_f64() * 0.35) * std.f64.cos(y.to_f64() * 0.29)).to_f32() }
+
+/// A frame whose picture, or only the block in the middle of it, has moved `by` pixels.
+priv fn frame(whole: bool, by: u64) -> Plane {
+    Plane { w: 160, h: 120, px: [texture(if whole || (i % 160 > 50 && i % 160 < 110) { i % 160 + by } else { i % 160 }, i / 160) for i in 0..19200u64] }
+}
+
+test "a camera is what carries the whole frame, not something large that passes" {
+    for whole in [true, false] {
+        let c = Camera.new(60.0)
+        c.see(frame(whole, 0))
+        c.see(frame(whole, 2))
+        assert c.carried[0] == whole
+    }
+}

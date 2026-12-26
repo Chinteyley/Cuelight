@@ -147,3 +147,19 @@ priv fn frames(mut c: std.sys.IoChild, mut p: studio.qa.Picture, pts: Vec<f64>) 
     }
     p.finish()
 }
+
+/// How a render moves, from a copy 160 wide: read once per film and remembered.
+priv fn moves(mp4: str) -> studio.qa.Moves needs { std.sys.Process } fails { Problem } {
+    let w = studio.qa.CUT_W
+    let h: u64 = 120
+    let c = started(["-v", "error", "-i", mp4.clone(), "-an", "-vf", "scale=$w:$h,format=gray", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"])?
+    let m = studio.qa.Moves.Meter.new(w, h)
+    let read = try metered(mut c, mut m, w * h)
+    let _ = finished(read, move c)?
+    m.read()
+}
+
+priv fn metered(mut c: std.sys.IoChild, mut m: studio.qa.Moves.Meter, size: u64) fails { Problem } {
+    let bytes = std.bytes.Bytes.new()
+    while more(mut c, mut bytes)? { while bytes.len() >= size { m.see(bytes.view_of()[0..size]); keep_from(mut bytes, size) } }
+}
