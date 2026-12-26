@@ -10,7 +10,11 @@
 namespace world
 
 /// What a pose was made from, to make it again once the GPU has dropped it.
-struct Source { path: str = "", t: f64 = 0.0, play: Option<Play> = .None }
+struct Source {
+    path: str = "", t: f64 = 0.0, play: Option<Play> = .None
+    /// How each bone is turned, for telling a fast swing from a slow one.
+    bones: Vec<math.Quat> = []
+}
 
 /// `like` is the part at rest, which every pose of it shares its triangles with.
 struct Part { key: u64, like: u64, matter: Material, m: math.Transform }
@@ -302,12 +306,19 @@ fn native_model(path: str, t: f64, play: Option<Play>) -> Model needs { Native }
     // The pose's own name; at rest it is 0
     let pose: u64 = 0
     if play is .Some(p) {
-        let .Some(which) = chosen(path, clips, p.clip) else { return none }
-        let second = clips[which].second(t, p.once)
-        bin = native_read(path, start, 1 << 40)
-        act(mut now, g, bin, which, second)
         let d = Digest {}
-        d.word(which); d.num(second)
+        if p.pose.is_none() || p.clip != "" {
+            let .Some(which) = chosen(path, clips, p.clip) else { return none }
+            let second = clips[which].second(t, p.once)
+            bin = native_read(path, start, 1 << 40)
+            act(mut now, g, bin, which, second)
+            d.word(which); d.num(second)
+        }
+        if p.pose is .Some(q) {
+            let missing = strike(mut now, g, q)
+            if missing != "" { Native.fail_("$path has no $missing"); return none }
+            d.word(q.key())
+        }
         pose = d.h
     }
     let (moved, places_now) = pieces(g, now)
@@ -346,6 +357,7 @@ fn native_model(path: str, t: f64, play: Option<Play>) -> Model needs { Native }
         if pose != 0 {
             d.word(pose)
             if Native.mesh(d.h) == 0 {
+                if bin.is_empty() { bin = native_read(path, start, 1 << 40) }
                 let _ = Native.mesh_moved(d.h, posed(g, prim, bin, now[p.node].weights, bones(g, p, bin, places_now)).verts, base)
             }
         }
@@ -353,7 +365,9 @@ fn native_model(path: str, t: f64, play: Option<Play>) -> Model needs { Native }
     }
     if parts.is_empty() { Native.fail_("$path has nothing to draw") }
     let (low, high) = box_.ends()
-    Model { parts: move parts, from: Source { path: path.clone(), t, play: play.clone() }, clips: move clips, low, high }
+    let turns: Vec<math.Quat> = []
+    if pose != 0 { if g.get_view("skins") is .Some(_) { for m in places_now { turns.push(facing_of(m)) } } }
+    Model { parts: move parts, from: Source { path: path.clone(), t, play: play.clone(), bones: move turns }, clips: move clips, low, high }
 }
 
 /// Which clip a name means. A wrong one is told which there are.
