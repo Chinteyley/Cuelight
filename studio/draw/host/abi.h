@@ -44,11 +44,18 @@ struct Shape {
 };
 
 struct Globals {
-    v4 size; // device w, h, canvas scale, sub-frame seconds
+    v4 size; // device w, h, canvas scale, seconds of shutter this instant stands for
     v4 seed; // frame, sub, _, _
 };
 
 enum { KIND_RECT = 0, KIND_SHADOW = 1, KIND_SHAPE = 2, KIND_INSET = 3 };
 enum { FLAG_SMOOTH = 1, FLAG_ELLIPSE = 2, FLAG_OUTLINE = 4 };
 enum { PAINT_LINEAR = 1, PAINT_RADIAL = 2, PAINT_CONIC = 3, PAINT_IMAGE = 4 };
+// Records longer than one Paint: a head, then plain numbers in the Paints after it, 48 to each. Kept
+// in the same table, so everything that carries or compares a list carries these too. `meta.w` is how
+// many Paints follow. A record's pictures come before its numbers: id, stamp, width, height.
+//   PROGRAM geo: seconds, how far it has moved, numbers in `data`, pictures
+//   MESH    geo: columns, rows, white over the back, pixels to the unit; meta.y: picture, meta.z: back picture
+//   SWARM   geo: seconds, seed, count, rule; meta.y: colour stops, meta.z: pictures
+enum { PAINT_PROGRAM = 5, PAINT_MESH = 6, PAINT_SWARM = 7 };
 enum { IMAGE_PREMULTIPLIED = 1, IMAGE_MASK = 2 };

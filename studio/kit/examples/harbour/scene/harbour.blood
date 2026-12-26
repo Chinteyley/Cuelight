@@ -1,0 +1,333 @@
+/// Written inside the kit's namespace so its parts go by their bare names.
+namespace kit
+
+pub struct Harbour {
+    cue: cues.Cue
+    title: cues.Event, lens: cues.Event, air: cues.Event, print: cues.Event, paper: cues.Event
+    glass: cues.Event, dust: cues.Event, form: cues.Event, away: cues.Event
+    title_text: str, name: str
+}
+
+pub fn harbour_setup(move f: film.Film) -> Harbour fails { cues.Error } {
+    Harbour {
+        title: f.cue.event("title")?, lens: f.cue.event("lens")?, air: f.cue.event("air")?, print: f.cue.event("print")?
+        paper: f.cue.event("paper")?, glass: f.cue.event("glass")?, dust: f.cue.event("dust")?, form: f.cue.event("form")?, away: f.cue.event("away")?
+        title_text: f.words("title")?, name: f.words("dust")?, cue: f.cue
+    }
+}
+
+const FRAME: draw.Rect = draw.Rect { x: 0.0, y: 0.0, w: 1080.0, h: 1350.0 }
+const NAVY: draw.Color = draw.Color { r: 0.075, g: 0.125, b: 0.215, a: 1.0 }
+const DUSK: draw.Color = draw.Color { r: 0.27, g: 0.38, b: 0.55, a: 1.0 }
+const HAZE: draw.Color = draw.Color { r: 0.55, g: 0.60, b: 0.70, a: 1.0 }
+const TEAL: draw.Color = draw.Color { r: 0.15, g: 0.37, b: 0.42, a: 1.0 }
+const CORAL: draw.Color = draw.Color { r: 0.84, g: 0.38, b: 0.27, a: 1.0 }
+const SAND: draw.Color = draw.Color { r: 0.95, g: 0.72, b: 0.50, a: 1.0 }
+const CREAM: draw.Color = draw.Color { r: 0.97, g: 0.935, b: 0.87, a: 1.0 }
+
+/// Which scene, and how they follow each other. Each change is over at its cue.
+pub fn harbour(s: Harbour, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    let t = at.sec(60)
+    let to = { }
+    if !s.cue.reached(at, s.lens) {
+        dissolve_to(mut c, FRAME, s.cue.since(at, s.lens), { c => opening(s, at, mut c) }, { c => lenses(s, at, mut c) }, over: 0.9)
+    } else if !s.cue.reached(at, s.air) {
+        zoom_through(mut c, FRAME, 880.0, 470.0, s.cue.since(at, s.air), { c => lenses(s, at, mut c) }, { c => airs(s, at, mut c) })
+    } else if !s.cue.reached(at, s.print) {
+        whip_to(mut c, FRAME, s.cue.since(at, s.print), .Right, { c => airs(s, at, mut c) }, { c => prints(s, at, mut c) })
+    } else if !s.cue.reached(at, s.paper) {
+        glass_wipe(mut c, FRAME, s.cue.since(at, s.paper), .Left, { c => prints(s, at, mut c) }, { c => papers(s, at, mut c) })
+    } else if !s.cue.reached(at, s.glass) {
+        turn_page(mut c, FRAME, s.cue.since(at, s.glass), { c => papers(s, at, mut c) }, { c => panes(s, at, mut c) })
+    } else {
+        melt_to(mut c, FRAME, s.cue.since(at, s.dust), { c => panes(s, at, mut c) }, { c => dusty(s, at, mut c) })
+    }
+    grain(mut c, FRAME, at, 0.05)
+}
+
+// --- the drawing ------------------------------------------------------------------------------
+
+/// The whole drawing fills FRAME. It is only flat shapes, so everything that happens to it later
+/// comes from the part being shown.
+fn drawing(mut c: draw.Canvas, t: f64) needs { draw.Stage } {
+    let sky = c.linear(0.0, 0.0, 0.0, 800.0, [draw.stop(0.0, DUSK), draw.stop(0.55, HAZE), draw.stop(0.85, SAND), draw.stop(1.0, hex(0xF3C79A))])
+    c.rect(rect(0.0, 0.0, 1080.0, 820.0), sky)
+    c.circle(330.0, 560.0, 92.0, ink(hex(0xFFEBC4)))
+    c.path(hills(660.0, 60.0, 0.0), ink(hex(0x7F8DA8)))
+    c.path(hills(720.0, 44.0, 2.1), ink(hex(0x566A8E)))
+    houses(mut c)
+    lighthouse(mut c)
+    c.rect(rect(0.0, 806.0, 1080.0, 34.0), ink(NAVY))
+    let sea = c.linear(0.0, 840.0, 0.0, 1350.0, [draw.stop(0.0, hex(0x3C7F86)), draw.stop(1.0, hex(0x17364B))])
+    c.rect(rect(0.0, 838.0, 1080.0, 512.0), sea)
+    water(mut c, t)
+    boat(mut c, 380.0, 1050.0, 1.0, t, CREAM)
+    boat(mut c, 850.0, 925.0, 0.42, t + 1.7, CREAM)
+}
+
+fn hills(y: f64, height: f64, phase: f64) -> draw.Path {
+    let p = draw.Path.new()
+    p.to(0.0, 830.0)
+    for i in 0..41 {
+        let x = i.to_f64() * 27.0
+        p.to(x, y - height * (0.6 * std.f64.sin(x / 210.0 + phase) + 0.4 * std.f64.sin(x / 97.0 + phase * 2.3)))
+    }
+    p.to(1080.0, 830.0)
+    p.close()
+    p
+}
+
+fn houses(mut c: draw.Canvas) needs { draw.Stage } {
+    let walls: [draw.Color; 5] = [CREAM, CORAL, SAND, hex(0x8FB0AE), hex(0xD9A08A)]
+    let x = -20.0
+    for i in 0..9u64 {
+        let w = 78.0 + 34.0 * dice(5, i)
+        let h = 110.0 + 92.0 * dice(6, i)
+        let top = 808.0 - h
+        c.rect(rect(x, top, w, h), ink(walls[(i * 3 + 1) % 5]))
+        c.rect(rect(x + w * 0.72, top, w * 0.28, h), ink(NAVY.fade(0.14)))
+        let roof = draw.Path.new()
+        roof.to(x - 5.0, top + 1.0); roof.to(x + w * 0.5, top - 46.0); roof.to(x + w + 5.0, top + 1.0); roof.close()
+        c.path(roof, ink(if i % 2 == 0 { hex(0x35466A) } else { hex(0x7A3A33) }))
+        for j in 0..(h / 48.0).to_u64() { for k in 0..2u64 {
+            let lit = dice(9, i * 20 + j * 2 + k) > 0.45
+            c.rect(rect(x + 14.0 + k.to_f64() * (w - 44.0), top + 18.0 + j.to_f64() * 46.0, 16.0, 24.0), ink(if lit { hex(0xFFE3A3) } else { hex(0x2C3D5E) }))
+        } }
+        x += w
+    }
+}
+
+fn lighthouse(mut c: draw.Canvas) needs { draw.Stage } {
+    let tower = draw.Path.new()
+    tower.to(852.0, 520.0); tower.to(908.0, 520.0); tower.to(930.0, 808.0); tower.to(830.0, 808.0); tower.close()
+    c.path(tower, ink(CREAM))
+    c.save()
+    c.clip_path(tower)
+    c.rect(rect(800.0, 580.0, 160.0, 58.0), ink(CORAL))
+    c.rect(rect(800.0, 696.0, 160.0, 58.0), ink(CORAL))
+    c.rect(rect(892.0, 500.0, 60.0, 320.0), ink(NAVY.fade(0.14)))
+    c.restore()
+    c.rect(rect(840.0, 510.0, 80.0, 12.0), ink(NAVY))
+    c.rect(rect(858.0, 456.0, 44.0, 54.0), ink(hex(0xFFE3A3)))
+    c.rect(rect(877.0, 456.0, 6.0, 54.0), ink(NAVY))
+    let cap = draw.Path.new()
+    cap.to(850.0, 458.0); cap.to(880.0, 424.0); cap.to(910.0, 458.0); cap.close()
+    c.path(cap, ink(CORAL))
+}
+
+fn water(mut c: draw.Canvas, t: f64) {
+    for i in 0..70u64 {
+        let deep = std.f64.pow(dice(21, i), 0.8)
+        let y = 852.0 + deep * 480.0
+        let w = (26.0 + 90.0 * dice(22, i)) * (0.5 + deep)
+        let x = dice(23, i) * 1180.0 - 50.0 + 9.0 * std.f64.sin(t * 1.1 + dice(24, i) * 6.28)
+        let near = 1.0 - clamp01(std.f64.abs(x - 330.0) / 170.0)
+        c.round(around(x, y, w, 3.0 + 3.0 * deep), 3.0, ink(if near > 0.2 { hex(0xFFE0B0, 0.75) } else { hex(0xBFE0DC, 0.22) }))
+    }
+}
+
+fn boat(mut c: draw.Canvas, x: f64, y: f64, size: f64, t: f64, sail: draw.Color) needs { draw.Stage } {
+    c.save()
+    c.shift(x, y + 4.0 * size * std.f64.sin(t * 1.7))
+    c.turn(0.025 * std.f64.sin(t * 1.3))
+    c.scale(size)
+    c.ellipse(around(0.0, 66.0, 300.0, 26.0), ink(NAVY.fade(0.35)))
+    c.rect(rect(-4.0, -290.0, 8.0, 310.0), ink(hex(0x5A3A2C)))
+    let main = draw.Path.new()
+    main.to(12.0, -280.0); main.quad(150.0, -130.0, 138.0, -18.0); main.to(12.0, -18.0); main.close()
+    c.path(main, ink(sail))
+    let jib = draw.Path.new()
+    jib.to(-12.0, -250.0); jib.quad(-90.0, -120.0, -112.0, -18.0); jib.to(-12.0, -18.0); jib.close()
+    c.path(jib, ink(CORAL))
+    let hull = draw.Path.new()
+    hull.to(-150.0, 6.0); hull.to(164.0, 0.0); hull.quad(140.0, 62.0, 96.0, 70.0); hull.to(-104.0, 70.0); hull.quad(-140.0, 50.0, -150.0, 6.0); hull.close()
+    c.path(hull, ink(NAVY))
+    c.rect(rect(-140.0, 22.0, 284.0, 7.0), ink(CREAM))
+    c.restore()
+}
+
+/// How far away things are: black is near.
+fn depth(mut c: draw.Canvas, t: f64) needs { draw.Stage } {
+    let sea = c.linear(0.0, 830.0, 0.0, 1350.0, [draw.stop(0.0, hex(0x9A9A9A)), draw.stop(1.0, hex(0x000000))])
+    c.rect(rect(0.0, 0.0, 1080.0, 520.0), ink(WHITE))
+    c.rect(rect(0.0, 520.0, 1080.0, 320.0), ink(hex(0xA0A0A0)))
+    c.rect(rect(0.0, 838.0, 1080.0, 512.0), sea)
+    c.layer(draw.Layer { tint: hex(0x505050) }) { mut c => boat(mut c, 380.0, 1050.0, 1.0, t, CREAM) }
+}
+
+fn label(mut c: draw.Canvas, text: str, color: draw.Color) needs { draw.Stage } {
+    let _ = c.text(text, 64.0, 1278.0, font("mono", 34.0, weight: 500.0), ink(color))
+}
+
+/// Up, a while there, and down again within one second.
+fn there_and_back(u: f64) -> f64 { ease(u / 0.32) * (1.0 - ease((u - 0.68) / 0.32)) }
+
+// --- 1: dust becomes the title ----------------------------------------------------------------
+
+fn opening(s: Harbour, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    let t = at.sec(60)
+    mesh_gradient(mut c, FRAME, [glow(0.08, 0.05, DUSK), glow(0.95, 0.12, HAZE), glow(0.70, 0.55, SAND), glow(0.05, 0.70, hex(0xC98A7C)), glow(0.85, 1.0, CORAL), glow(0.2, 1.05, NAVY)], t)
+    light_leak(mut c, FRAME, t)
+    let box = rect(70.0, 330.0, 940.0, 620.0)
+    let word = c.capture(box) { c => show(mut c, lay(s.title_text, rect(90.0, 350.0, 900.0, 580.0), font("system", 176.0, weight: 750.0, tracking: -0.03), leading: 1.02), ink(CREAM)) }
+    gather(mut c, s.cue.since(at, s.title), word, box, count: 60000)
+    label(mut c, if s.cue.since(at, s.title) < 0.0 { "gather" } else { "mesh_gradient  light_leak  grain" }, CREAM)
+}
+
+// --- 2: what a lens does ----------------------------------------------------------------------
+
+fn lenses(s: Harbour, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    let t = s.cue.since(at, s.lens)
+    let now = at.sec(60)
+    let u = std.f64.max(t, 0.0)
+    if u < 1.0 {
+        tilt_shift(mut c, FRAME, 740.0, 24.0 * (1.0 - ease((u - 0.68) / 0.32))) { mut c => drawing(mut c, now) }
+        label(mut c, "tilt_shift", CREAM)
+    } else if u < 2.0 {
+        defocus(mut c, FRAME, 26.0 * there_and_back(u - 1.0)) { mut c => drawing(mut c, now) }
+        label(mut c, "defocus", CREAM)
+    } else if u < 3.0 {
+        let far = c.capture(FRAME) { mut c => depth(mut c, now) }
+        depth_blur(mut c, FRAME, far, lerp(0.30, 1.0, ease((u - 2.3) / 0.5)), 22.0 * there_and_back(u - 2.0)) { mut c => drawing(mut c, now) }
+        label(mut c, "depth_blur", CREAM)
+    } else if u < 4.0 {
+        lens(mut c, FRAME, 0.42 * there_and_back(u - 3.0), 5.0 * there_and_back(u - 3.0)) { mut c => drawing(mut c, now) }
+        label(mut c, "lens", CREAM)
+    } else {
+        fringe(mut c, FRAME, 14.0 * there_and_back(u - 4.0)) { mut c => drawing(mut c, now) }
+        label(mut c, "fringe", CREAM)
+    }
+}
+
+// --- 3: air and speed -------------------------------------------------------------------------
+
+fn airs(s: Harbour, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    let u = std.f64.max(s.cue.since(at, s.air), 0.0)
+    let now = at.sec(60)
+    if u < 1.0 {
+        liquid(mut c, FRAME, now, amount: 20.0 * there_and_back(u)) { mut c => drawing(mut c, now) }
+        label(mut c, "liquid", CREAM)
+    } else if u < 2.0 {
+        heat(mut c, FRAME, now, 3.5 * there_and_back(u - 1.0)) { mut c => drawing(mut c, now) }
+        label(mut c, "heat", CREAM)
+    } else if u < 3.0 {
+        smear(mut c, FRAME, 150.0 * there_and_back(u - 2.0), 0.0) { mut c => drawing(mut c, now) }
+        label(mut c, "smear", CREAM)
+    } else if u < 4.0 {
+        spin_blur(mut c, FRAME, 880.0, 480.0, 0.24 * there_and_back(u - 3.0)) { mut c => drawing(mut c, now) }
+        label(mut c, "spin_blur", CREAM)
+    } else {
+        zoom_blur(mut c, FRAME, 380.0, 960.0, 0.30 * there_and_back(u - 4.0)) { mut c => drawing(mut c, now) }
+        label(mut c, "zoom_blur", CREAM)
+    }
+}
+
+// --- 4: a wall of prints ----------------------------------------------------------------------
+
+fn tile(i: u64) -> draw.Rect { rect(48.0 + (i % 3).to_f64() * 334.0, 60.0 + (i / 3).to_f64() * 392.0, 316.0, 340.0) }
+
+/// A square cut of the drawing in a tile.
+fn cut(mut c: draw.Canvas, r: draw.Rect, t: f64) needs { draw.Stage } {
+    c.save()
+    c.clip(r)
+    c.shift(r.x, r.y)
+    c.scale(r.w / 760.0)
+    c.shift(-60.0, -400.0)
+    drawing(mut c, t)
+    c.restore()
+}
+
+fn prints(s: Harbour, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    let t = std.f64.max(s.cue.since(at, s.print), 0.0)
+    let now = at.sec(60)
+    c.fill(ink(CREAM))
+    halftone(mut c, tile(0), 9.0) { mut c => cut(mut c, tile(0), now) }
+    ordered_dither(mut c, tile(1), 3.0, NAVY, SAND) { mut c => cut(mut c, tile(1), now) }
+    mosaic(mut c, tile(2), 6.0 + 22.0 * (0.5 - 0.5 * std.f64.cos(t * 2.4))) { mut c => cut(mut c, tile(2), now) }
+    duotone(mut c, tile(3), TEAL, CREAM) { mut c => cut(mut c, tile(3), now) }
+    gradient_map(mut c, tile(4), [draw.stop(0.0, hex(0x231942)), draw.stop(0.45, hex(0xB5446E)), draw.stop(0.75, SAND), draw.stop(1.0, CREAM)]) { mut c => cut(mut c, tile(4), now) }
+    grade(mut c, tile(5), contrast: 0.18, warmth: -0.3, saturation: 0.75, fade: 0.05) { mut c => cut(mut c, tile(5), now) }
+    crt(mut c, tile(6)) { mut c => cut(mut c, tile(6), now) }
+    dissolve(mut c, tile(7), 0.15 + 0.6 * (0.5 - 0.5 * std.f64.cos(t * 1.7)), lump: 90.0) { mut c => cut(mut c, tile(7), now) }
+    let r = tile(8)
+    let map = c.capture(r) { mut c => c.rect(r, c.radial(r.cx(), r.cy(), 230.0, 230.0, [draw.stop(0.0, BLACK), draw.stop(1.0, WHITE)])) }
+    dissolve_by(mut c, r, 0.75 * (0.5 - 0.5 * std.f64.cos(t * 1.7)), map) { mut c => cut(mut c, r, now) }
+    let names = ["halftone", "ordered_dither", "mosaic", "duotone", "gradient_map", "grade", "crt", "dissolve", "dissolve_by"]
+    for i in 0..names.len() {
+        let q = tile(i)
+        let _ = c.text(names[i], q.x, q.bottom() + 32.0, font("mono", 22.0, weight: 500.0), ink(NAVY))
+    }
+}
+
+// --- 5: cloth and paper -----------------------------------------------------------------------
+
+fn papers(s: Harbour, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    let t = s.cue.since(at, s.paper) + 1.1
+    let now = at.sec(60)
+    c.fill(ink(hex(0xDDE3E4)))
+    let breath = 0.5 - 0.5 * std.f64.cos(t * 1.9)
+    let r = rect(70.0, 90.0, 420.0, 290.0)
+    c.round(rect(60.0, 74.0, 8.0, 420.0), 4.0, ink(NAVY))
+    flag(mut c, r, now) { mut c => cut(mut c, r, now) }
+    let r = rect(590.0, 110.0, 420.0, 250.0)
+    wave(mut c, r, now, height: 16.0, length: 300.0) { mut c => cut(mut c, r, now) }
+    let r = rect(110.0, 570.0, 360.0, 200.0)
+    bend(mut c, r, 1.5 * breath) { mut c => cut(mut c, r, now) }
+    let r = rect(600.0, 510.0, 400.0, 270.0)
+    fold(mut c, r, 0.55 * breath, parts: 4) { mut c => cut(mut c, r, now) }
+    let r = rect(80.0, 910.0, 400.0, 290.0)
+    let grid = mesh_points(r, 3, 3)
+    grid[4] = (grid[4].0 + 80.0 * std.f64.cos(t * 2.0), grid[4].1 + 60.0 * std.f64.sin(t * 2.0))
+    mesh_warp(mut c, r, 3, 3, grid) { mut c => cut(mut c, r, now) }
+    let r = rect(600.0, 910.0, 400.0, 290.0)
+    let k = 0.5 + 0.5 * std.f64.sin(t * 1.4)
+    corner_pin(mut c, r, [(600.0 + 70.0 * k, 920.0 + 40.0 * k), (1000.0, 905.0 - 10.0 * k), (1000.0, 1200.0 + 10.0 * k), (600.0 + 70.0 * k, 1190.0 - 50.0 * k)]) { mut c => cut(mut c, r, now) }
+    let names: [(str, f64, f64)] = [("flag", 90.0, 480.0), ("wave", 590.0, 480.0), ("bend", 90.0, 850.0), ("fold", 590.0, 850.0), ("mesh_warp", 90.0, 1280.0), ("corner_pin", 590.0, 1280.0)]
+    for n in names { let _ = c.text(n.0, n.1, n.2, font("mono", 26.0, weight: 500.0), ink(NAVY)) }
+}
+
+// --- 6: glass, and a corner that lifts --------------------------------------------------------
+
+fn panes(s: Harbour, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    let t = std.f64.max(s.cue.since(at, s.glass), 0.0)
+    let now = at.sec(60)
+    if t < 2.0 {
+        drawing(mut c, now)
+        let x = lerp(250.0, 760.0, ease(t / 1.6))
+        glass(mut c, around(x, 720.0, 360.0, 360.0), 90.0)
+        glass(mut c, around(540.0, 1130.0, 760.0, 130.0), 65.0, frost: 9.0)
+        let _ = c.text("glass", 540.0, 1144.0, font("mono", 40.0, weight: 500.0), ink(CREAM), .Center)
+    } else {
+        c.fill(ink(SAND))
+        let _ = c.text("page_curl", 700.0, 1180.0, font("mono", 40.0, weight: 500.0), ink(NAVY))
+        page_curl(mut c, FRAME, 0.42 * there_and_back((t - 2.0) / 1.5)) { mut c => drawing(mut c, now) }
+    }
+}
+
+// --- 7: the name blows into the mark ----------------------------------------------------------
+
+fn mark(mut c: draw.Canvas, r: draw.Rect) needs { draw.Stage } {
+    c.save()
+    c.shift(r.cx(), r.cy() + r.h * 0.30)
+    c.scale(r.h / 420.0)
+    boat(mut c, 0.0, 0.0, 1.0, 0.0, SAND)
+    c.restore()
+}
+
+fn dusty(s: Harbour, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage } {
+    let t = s.cue.since(at, s.dust)
+    c.fill(ink(CREAM))
+    let box = rect(60.0, 480.0, 960.0, 300.0)
+    let word = c.capture(box) { mut c => let _ = c.text(s.name, 540.0, 690.0, font("system", 230.0, weight: 750.0, tracking: -0.035), ink(NAVY), .Center) }
+    let r = rect(290.0, 380.0, 500.0, 500.0)
+    let logo = c.capture(r) { mut c => mark(mut c, r) }
+    // It comes down on the water and throws a little of it up on both sides.
+    let landed = s.cue.since(at, s.form)
+    let gone = s.cue.since(at, s.away)
+    for side in [-1.0f64, 1.0] {
+        spray(mut c, landed, .Line { x0: 540.0 + side * 60.0, y0: 838.0, x1: 540.0 + side * 180.0, y1: 830.0 }, [DUSK, HAZE]
+            count: 420, speed: 700.0, toward: -1.571 + side * 0.55, fan: 0.8, gravity: 1700.0, drag: 1.4, life: 0.95, size: 6.5, seed: if side > 0.0 { 1 } else { 2 })
+    }
+    if gone < 0.0 { reform(mut c, landed + dust_time(), word, box, logo, r, count: 60000) } else { scatter(mut c, gone, logo, r, count: 50000, flight: 1.4) }
+    if t > 0.0 { label(mut c, if landed < 0.0 { "reform" } else if gone < 0.0 { "spray" } else { "scatter" }, NAVY) }
+}

@@ -17,6 +17,8 @@ static float linear_to_srgb(float c) { return c <= 0.0031308 ? c * 12.92 : 1.055
 static float3 to_linear(float3 c) { return float3(srgb_to_linear(c.r), srgb_to_linear(c.g), srgb_to_linear(c.b)); }
 static float3 to_srgb(float3 c) { return float3(linear_to_srgb(c.r), linear_to_srgb(c.g), linear_to_srgb(c.b)); }
 
+#include "prelude.metal"
+
 static float3 project(constant Inst &i, float2 p) {
     float3 q = float3(p, 1);
     return float3(dot(i.m0.xyz, q), dot(i.m1.xyz, q), dot(i.m2.xyz, q));
@@ -323,9 +325,128 @@ fragment float4 draw_fs(VOut v [[stage_in]], float4 dst [[color(0)]], constant I
     return over((i.refs.x >> 16) & 255, dst, col);
 }
 
-// What a film's own shader gets. `p` runs from the rectangle's top left in canvas units, `u` is the
-// eight colours or 32 numbers it was called with, `image` its picture.
-struct Spot { float2 p, size; constant float4 *u; texture2d<float> image; };
+// --- a film's own shaders ---------------------------------------------------------------------
+
+constexpr sampler spot_clamp(filter::linear, mip_filter::linear, address::clamp_to_edge, max_anisotropy(8));
+constexpr sampler spot_mirror(filter::linear, mip_filter::linear, address::mirrored_repeat, max_anisotropy(8));
+constexpr sampler spot_along(filter::linear, mip_filter::linear, address::mirrored_repeat, max_anisotropy(16));
+
+// What a shader gets for each pixel of the rectangle it fills. It returns plain sRGB and alpha.
+//
+// Pictures come back with their colour already scaled by alpha, so sums and mixes are right at
+// soft edges; finish with `fx::straight(sum)`. `uv` runs 0 to 1 over a picture, `lod` 0 is sharp
+// and each step after halves its detail.
+struct Spot {
+    float2 p;                  // from the rectangle's top left, in canvas units
+    float2 size;               // the rectangle, in canvas units
+    constant float4 *u;        // the 32 numbers it was called with, by fours
+    texture2d<float> image;    // the first picture
+    float2 uv;                 // p / size
+    float t;                   // the seconds it was called with
+    float px;                  // one pixel of the film, in canvas units
+    float2 pixel;              // the pixel itself, for grain and dither
+    float open;                // how long the shutter is open, in seconds; 0 when nothing blurs
+    int count, pictures;       // how many numbers `data` holds, how many pictures there are
+    constant float *data;
+    constant Tex *tex;
+    constant float4 *ids;
+    float2 screen, dx, dy;
+
+    // Number `k` of `u`.
+    float num(int k) const { return u[k >> 2][k & 3]; }
+    texture2d<float> picture(int k) const { return tex[k < pictures ? uint(ids[k].x) : 0].t; }
+    // Its size in canvas units.
+    float2 size_of(int k) const { return k < pictures ? ids[k].zw : 1; }
+    // Outside the picture its edge goes on for ever.
+    float4 at(int k, float2 uv) const { return picture(k).sample(spot_clamp, uv); }
+    float4 at(int k, float2 uv, float lod) const { return picture(k).sample(spot_clamp, uv, level(lod)); }
+    // Outside the picture it is mirrored.
+    float4 mirror(int k, float2 uv) const { return picture(k).sample(spot_mirror, uv); }
+    float4 mirror(int k, float2 uv, float lod) const { return picture(k).sample(spot_mirror, uv, level(lod)); }
+    // Outside the picture there is nothing, and its edge is smooth.
+    float4 cut(int k, float2 uv) const { return at(k, uv) * box(uv, float4(0, 0, 1, 1), max(fwidth(uv), 1e-6)); }
+    // As light, for averaging: blurs of bright things stay bright. End with `unlight`.
+    float4 light(int k, float2 uv, float lod = 0) const { return to_light(mirror(k, uv, lod)); }
+    // The light along a short line, `step` long in `uv`: a blur made of these has no gaps between its
+    // steps and stays sharp across them. Each reaches a little into the next.
+    float4 along(int k, float2 uv, float2 step) const {
+        float2 room = max(size_of(k), 1e-6), d = step * 1.6 * room;
+        float len = length(d);
+        if (len < px * 0.5) return light(k, uv);
+        float2 side = float2(-d.y, d.x) / len * px / room;
+        return to_light(picture(k).sample(spot_along, uv, gradient2d(step * 1.6, side)));
+    }
+    static float4 to_light(float4 c) { return c.a > 0 ? float4(to_linear(saturate(c.rgb / c.a)) * c.a, c.a) : 0; }
+    static float4 unlight(float4 sum) { return sum.a > 0 ? float4(to_srgb(saturate(sum.rgb / sum.a)), sum.a) : 0; }
+    // A picture from `c.behind()`, right here or `off` canvas units away.
+    float4 behind(int k, float2 off = 0, float lod = 0) const {
+        float det = dx.x * dy.y - dx.y * dy.x;
+        float2 q = float2(off.x * dy.y - off.y * dy.x, off.y * dx.x - off.x * dx.y) / (abs(det) > 1e-12 ? det : 1);
+        return at(k, screen + q / float2(picture(k).get_width(), picture(k).get_height()), lod);
+    }
+};
+
+static Spot spot_of(VOut v, constant Inst &i, constant Paint *paints, constant Tex *tex, constant Globals &g) {
+    constant Paint &q = paints[i.refs.y];
+    float2 p = v.p - i.rect.xy, foot = footprint(v.p);
+    int pictures = int(q.geo.w);
+    constant float4 *rest = (constant float4 *)(&q + 1);
+    Spot s;
+    s.p = p; s.size = i.rect.zw; s.u = q.col; s.image = tex[q.meta.z].t; s.uv = p / i.rect.zw;
+    s.t = q.geo.x; s.px = max(foot.x, foot.y); s.pixel = v.pos.xy; s.open = g.size.w;
+    s.count = int(q.geo.z); s.pictures = pictures; s.ids = rest; s.data = (constant float *)(rest + pictures); s.tex = tex;
+    s.screen = v.pos.xy / g.size.xy; s.dx = dfdx(v.p); s.dy = dfdy(v.p);
+    return s;
+}
+
+// --- bent pictures ----------------------------------------------------------------------------
+
+// A grid of (x, y, height, light), one more each way than it has cells, then the cells in the
+// order they are painted, farthest first.
+struct MeshOut { float4 pos [[position]]; float2 uv; float light; };
+
+vertex MeshOut mesh_vs(uint vid [[vertex_id]], constant Inst &i [[buffer(0)]], constant Globals &g [[buffer(1)]], constant Paint &q [[buffer(2)]]) {
+    constant float4 *grid = (constant float4 *)(&q + 1);
+    int cols = int(q.geo.x), rows = int(q.geo.y);
+    int cell = int(((constant float *)(grid + (cols + 1) * (rows + 1)))[vid / 6]);
+    const int2 corner[6] = {int2(0, 0), int2(1, 0), int2(0, 1), int2(0, 1), int2(1, 0), int2(1, 1)};
+    int2 n = int2(cell % cols, cell / cols) + corner[vid % 6], last = int2(cols, rows);
+    float4 a = grid[n.y * (cols + 1) + n.x];
+    float2 p = a.xy, uv = float2(n) / float2(last);
+    // The rim reaches a little past the picture, so its edge can be antialiased like any other.
+    float3 h = project(i, p);
+    float2 dev = h.xy / h.z, out = 0;
+    for (int k = 0; k < 2; k++) {
+        if (n[k] != 0 && n[k] != last[k]) continue;
+        int2 m = n;
+        m[k] += n[k] == 0 ? 1 : -1;
+        float3 e = project(i, grid[m.y * (cols + 1) + m.x].xy);
+        float2 d = dev - e.xy / e.z;
+        float reach = 1.5 / max(length(d), 1.5);
+        out += d * reach;
+        uv[k] += (n[k] == 0 ? -1 : 1) * reach / float(last[k]);
+    }
+    dev += out;
+    MeshOut o;
+    o.pos = float4(dev.x / g.size.x * 2 - 1, 1 - dev.y / g.size.y * 2, 0, 1);
+    o.uv = uv;
+    o.light = a.w;
+    return o;
+}
+
+fragment float4 mesh_fs(MeshOut v [[stage_in]], bool front [[front_facing]], constant Inst &i [[buffer(0)]], constant Paint &q [[buffer(2)]],
+                        texture2d<float> face [[texture(0)]], texture2d<float> back [[texture(1)]]) {
+    // A picture hung mirrored on purpose has its front to us too.
+    bool flipped = i.m0.x * i.m1.y - i.m0.y * i.m1.x < 0;
+    bool turned = front == flipped;
+    // Paper shows its own print through; another picture on the back reads the right way round.
+    float2 uv = turned && q.meta.y != q.meta.z ? float2(1 - v.uv.x, v.uv.y) : v.uv;
+    float4 c = turned ? back.sample(spot_clamp, uv) : face.sample(spot_clamp, uv);
+    if (turned) c = float4(mix(c.rgb, float3(c.a), q.geo.z), c.a);
+    float2 foot = max(float2(length(float2(dfdx(v.uv.x), dfdy(v.uv.x))), length(float2(dfdx(v.uv.y), dfdy(v.uv.y)))), 1e-7);
+    c.rgb = v.light <= 1 ? c.rgb * v.light : mix(c.rgb, float3(c.a), saturate(v.light - 1));
+    return c * box(v.uv, float4(0, 0, 1, 1), foot);
+}
 
 // --- after drawing --------------------------------------------------------------------------
 
