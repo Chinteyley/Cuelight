@@ -32,18 +32,47 @@ test "coming down from straight above to any side, the picture turns with the ca
     let from = f.camera()
     for turn in [-60.0f64, 0.0, 34.0, 80.0, 180.0] {
         let hero = subject(0.2, 0.02, 0.2).framed(1080.0, 1350.0, turn: turn, above: 30.0).camera()
-        assert gap(f.toward(hero, 0.0), from) < 1e-4 && gap(f.toward(hero, 1.0), hero) < 1e-4
+        assert gap(f.toward(hero, hero, 0.0), from) < 1e-4 && gap(f.toward(hero, hero, 1.0), hero) < 1e-4
         let was = from.project((0.05, 0.0, 0.0), 1080.0, 1350.0)
         for i in 0..=400u64 {
-            let now = f.toward(hero, i.to_f64() / 400.0).project((0.05, 0.0, 0.0), 1080.0, 1350.0)
+            let now = f.toward(hero, hero, i.to_f64() / 400.0).project((0.05, 0.0, 0.0), 1080.0, 1350.0)
             assert std.f64.hypot(now.0 - was.0, now.1 - was.1) < 6.0
             was = now
         }
     }
     // Past the pole it doesn't turn over
     let far = Camera { at: (0.0, 0.4, -0.6), to: (0.0, 0.0, 0.0) }
-    let (p, q) = (f.toward(far, 0.499).project((0.05, 0.0, 0.0), 1080.0, 1350.0), f.toward(far, 0.501).project((0.05, 0.0, 0.0), 1080.0, 1350.0))
+    let (p, q) = (f.toward(far, far, 0.499).project((0.05, 0.0, 0.0), 1080.0, 1350.0), f.toward(far, far, 0.501).project((0.05, 0.0, 0.0), 1080.0, 1350.0))
     assert std.f64.hypot(p.0 - q.0, p.1 - q.1) < 6.0
+    // And coming down to a camera that goes round meanwhile, it keeps to the way it set out on
+    for by in [-300.0f64, 300.0] {
+        let was = from.project((0.05, 0.0, 0.0), 1080.0, 1350.0)
+        for i in 0..=1200u64 {
+            let k = i.to_f64() / 1200.0
+            let now = f.toward(far.round(by * 0.5), far.round(by * k), k).project((0.05, 0.0, 0.0), 1080.0, 1350.0)
+            assert std.f64.hypot(now.0 - was.0, now.1 - was.1) < 8.0
+            was = now
+        }
+    }
+}
+
+test "a gradient over the whole canvas goes on through a piece of it" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let path = "/tmp/studio-world-test-${std.sys.Clock.now()}.png"
+        let f = draw.Format { w: 16, h: 16, fps: 30, frames: 1 }
+        f.still(0, path) { _, mut c =>
+            let face = flat(64.0, 64.0, 0.30).piece("sweep", draw.rect(24.0, 24.0, 16.0, 16.0)) { mut c =>
+                c.turn(0.7)
+                c.fill(c.linear(0.0, 0.0, c.w, 0.0, [draw.stop(0.0, draw.hex(0x000000)), draw.stop(1.0, draw.hex(0xFFFFFF))]))
+            }
+            c.image(face, draw.rect(0.0, 0.0, c.w, c.h))
+        }?
+        let got = image.decode(std.sys.Fs.read(path)?.view_of(), image.Caps {})?
+        std.sys.Fs.remove(path)?
+        let bands = got.pixels.len() / (16 * 16)
+        let (left_, mid, right_) = (got.pixels[(8 * 16 + 1) * bands], got.pixels[(8 * 16 + 8) * bands], got.pixels[(8 * 16 + 14) * bands])
+        assert mid > 120 && mid < 140 && left_ > 90 && left_ < mid && right_ > mid && right_ < 170
+    }
 }
 
 test "a piece is drawn on a canvas as big as the whole one, and filled to its own edges" {

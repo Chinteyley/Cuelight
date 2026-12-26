@@ -67,4 +67,11 @@ test "from straight above, going round by nothing changes nothing, and by some t
     // As it does just beside the pole
     let (p, q) = (c.round(40.0, 0.0).project((0.3, 0.0, 0.0), 1080.0, 1350.0), c.round(40.0, -0.01).project((0.3, 0.0, 0.0), 1080.0, 1350.0))
     assert std.f64.hypot(p.0 - q.0, p.1 - q.1) < 1.0 && std.f64.abs(p.1 - 675.0) > 50.0
+    // A hair off it a hair of a turn is no more than that
+    for off in [0.0003f64, 0.0005, 0.001, 0.01] {
+        let c = Camera { at: (off, 4.0, 0.0), to: (0.0, 0.0, 0.0), lens: 70.0 }
+        assert gap(c.round(0.0), c) == 0.0
+        let (p, q) = (c.round(0.01).project((0.3, 0.0, 0.0), 1080.0, 1350.0), c.project((0.3, 0.0, 0.0), 1080.0, 1350.0))
+        assert std.f64.hypot(p.0 - q.0, p.1 - q.1) < 1.0
+    }
 }

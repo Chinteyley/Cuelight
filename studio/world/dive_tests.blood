@@ -52,6 +52,15 @@ test "the hole opens until it is the whole frame, and by then the camera is not 
     assert fills(d.hole(0, there * 0.999, 1080.0, 1350.0), 1080.0, 1350.0) && !fills(d.hole(0, 0.0, 1080.0, 1350.0), 1080.0, 1350.0)
 }
 
+test "a hole with a notch hanging into the picture doesn't fill it, whatever its corners say" {
+    let notched: Vec<(f64, f64)> = [(-1.0, 0.0), (1.0, 0.0), (1.0, 2.4), (0.1, 2.4), (0.1, 1.35), (-0.1, 1.35), (-0.1, 2.4), (-1.0, 2.4)]
+    // One metre across fills the frame's width, and it looks at the notch's end or well below it
+    for (y, all) in [(1.3f64, false), (0.65, true)] {
+        let hole: Vec<Vec<(f64, f64)>> = [[(540.0 + p.0 * 1080.0, 675.0 - (p.1 - y) * 1080.0) for p in notched]]
+        assert fills(hole, 1080.0, 1350.0) == all
+    }
+}
+
 priv fn refused(move doors: Vec<Door>, round: bool) -> str { try { dive(move doors, round: round)?; "" } catch { cues.Error { at: at_, message } => "$at_: $message" } }
 
 test "by the end it is through the last door, and a dive that can't be says why" {
@@ -60,6 +69,9 @@ test "by the end it is through the last door, and a dive that can't be says why"
     assert there < 1.0 && d.camera(1, 1.0).at.2 < 0.0 && d.misses() is .None
     let near_ = refused([Door { at: (0.0, 0.7, -3.0) }], true)
     assert near_.starts_with("dive.doors[0]: the camera never gets there: at the end it is still 2.67 m in front of it")
+    // On the sill to the last bit is there, a hair in front of it isn't
+    assert dive([Door { at: (0.0, 0.7, -5.4) }], round: true)?.misses() is .None
+    assert refused([Door { at: (0.0, 0.7, -5.399) }], true).contains("still 0.01 m in front")
     assert refused([], true).starts_with("dive: it has no doors") && refused([Door { at: (0.0, 0.5, -9.0), size: 1.0 }], true).contains("between 0 and 1")
 }
 

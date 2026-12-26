@@ -111,10 +111,10 @@ pub fn dive(move doors: Vec<Door>, how: Diving = Diving {}) -> Dive fails { cues
     for i in 0..doors.len() { offs.push(doors[i].inward(offs[i])) }
     let d = Dive { doors: move doors, n, aims: move aims, offs: move offs, how }
     // Only from the far side of the last door is the last picture the first one again, or the last world all there is
-    let short = d.camera(n, 1.0).at.2
-    if short > 0.0 {
+    if !d.through(n - 1, 1.0) {
+        let short = d.camera(n, 1.0).at.2
         let help = if how.round { "put the doors farther back (`at.2`), or start nearer (`from.2`)" } else { "look farther into the last world (`to.2`), or start nearer (`from.2`)" }
-        fail cues.Error { at: "dive.doors[${n - 1}]", message: "the camera never gets there: at the end it is still ${std.f64.round(short * 100.0) / 100.0} m in front of it, in the next world's metres; $help" }
+        fail cues.Error { at: "dive.doors[${n - 1}]", message: "the camera never gets there: at the end it is still ${std.f64.ceil(short * 100.0) / 100.0} m in front of it, in the next world's metres; $help" }
     }
     d
 }
@@ -132,6 +132,9 @@ pub fn Dive.camera(d: Dive, i: u64, k: f64) -> Camera {
     Camera { at: (o.0 + v.0 * near_, o.1 + v.1 * near_, o.2 + v.2 * near_), to: o, lens: d.how.lens }
 }
 
+/// Whether it is in door `i` by then, or past it. On the sill is in: a nanometre is what rounding makes of that.
+fn Dive.through(d: Dive, i: u64, k: f64) -> bool { d.camera(i + 1, k).at.2 <= 1e-9 }
+
 /// How far through it is when it goes through door `i`, and where: from the sill's middle, in the next world's
 /// metres. `.None` if it never does.
 pub fn Dive.crossing(d: Dive, i: u64) -> Option<(f64, f64, f64)> {
@@ -148,7 +151,7 @@ pub fn Dive.misses(d: Dive) -> Option<u64> {
     let last = 0.0
     for i in 0..d.n {
         let .Some((k, x, y)) = d.crossing(i) else { return .Some(i) }
-        if k <= last || k > 1.0 || !d.doors[i].opening.holds((x, y), 0.02) { return .Some(i) }
+        if k <= last || !d.through(i, 1.0) || !d.doors[i].opening.holds((x, y), 0.02) { return .Some(i) }
         last = k
     }
     .None
@@ -158,8 +161,8 @@ pub fn Dive.misses(d: Dive) -> Option<u64> {
 /// when none of it shows.
 fn Dive.hole(d: Dive, i: u64, k: f64, w: f64, h: f64) -> Vec<Vec<(f64, f64)>> {
     // From inside, where the numbers are the door's own size
+    if d.through(i, k) { return [] }
     let c = d.camera(i + 1, k)
-    if c.at.2 <= 0.0 { return [] }
     let e = c.eye(w, h)
     let near_ = 0.02 * c.at.2
     let all: Vec<Vec<(f64, f64)>> = []
@@ -180,16 +183,21 @@ fn Dive.hole(d: Dive, i: u64, k: f64, w: f64, h: f64) -> Vec<Vec<(f64, f64)>> {
     all
 }
 
-/// Whether the hole takes up the whole frame, with nothing cut out of it there.
+/// Whether the hole takes up the whole frame: none of its edges comes into the picture, and a corner is inside it.
 fn fills(hole: Vec<Vec<(f64, f64)>>, w: f64, h: f64) -> bool {
-    let round_: u64 = 0
-    for l in hole {
-        let o = Outline { loops: [l.clone()] }
-        let out: u64 = 0
-        for q in [(-2.0f64, -2.0f64), (w + 2.0, -2.0), (w + 2.0, h + 2.0), (-2.0, h + 2.0)] { if !o.holds(q, 0.0) { out += 1 } }
-        if out == 0 { round_ += 1 } else if spread([l.clone()], w, h) > 0.0 { return false }
+    for l in hole { for i in 0..l.len() { if enters(l[i], l[(i + 1) % l.len()], (-2.0, -2.0), (w + 2.0, h + 2.0)) { return false } } }
+    Outline { loops: hole.clone() }.holds((-2.0, -2.0), 0.0)
+}
+/// Whether any of the line from `a` to `b` is in the box from `lo` to `hi`.
+priv fn enters(a: (f64, f64), b: (f64, f64), lo: (f64, f64), hi: (f64, f64)) -> bool {
+    let (from, to) = (0.0f64, 1.0f64)
+    for (p, d, l, h) in [(a.0, b.0 - a.0, lo.0, hi.0), (a.1, b.1 - a.1, lo.1, hi.1)] {
+        if d == 0.0 { if p < l || p > h { return false }; continue }
+        let (u, v) = ((l - p) / d, (h - p) / d)
+        from = std.f64.max(from, std.f64.min(u, v))
+        to = std.f64.min(to, std.f64.max(u, v))
     }
-    round_ % 2 == 1
+    from <= to
 }
 /// How much of it shows, across or up and down, whichever is less.
 fn spread(hole: Vec<Vec<(f64, f64)>>, w: f64, h: f64) -> f64 {
@@ -205,7 +213,7 @@ pub fn Dive.paint(d: Dive, name: str, mut c: draw.Canvas, at_: cues.Time, far: c
     let here = far(at_)
     let last = d.doors.len()
     let first: u64 = 0
-    while first < last { if d.camera(first + 1, here).at.2 > 0.0 { break }; first += 1 }
+    while first < last { if !d.through(first, here) { break }; first += 1 }
     c.group { mut c =>
         for i in first..=last {
             if i > first {
