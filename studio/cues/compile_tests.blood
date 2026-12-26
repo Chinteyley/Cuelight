@@ -85,6 +85,23 @@ test "an arranged bass is as loud as `bassGain` says" {
     assert std.f64.abs(loud[1] - 2.0 * loud[0]) < 1e-3
 }
 
+test "a live palette's arranged tune stays in the key and leaves room to breathe" {
+    let s = compile(film("""
+        "treatment": { "key": "D major", "payoff": "win" },
+        "acts": [{ "id": "a", "from": "1:1", "to": "5:1", "energy": 0.8 }, { "id": "b", "from": "5:1", "to": "9:1", "energy": 1.0 }],
+        "score": { "style": "live-band", "arrange": true },
+        "events": [{ "id": "win", "at": "5:1" }]
+        """))?
+    let tune = s.score.melody
+    assert tune.len() >= 12
+    // D major pentatonic: D E F# A B
+    let scale: Vec<i64> = [2, 4, 6, 9, 11]
+    for n in tune { assert scale.contains(n.midi.to_i64() % 12) }
+    let sounding = 0.0
+    for n in tune { sounding += n.dur_sec }
+    assert sounding < 16.0 * 0.9
+}
+
 test "acts say how they treat time; an empty field counts as left out" {
     let s = compile(film("""
         "acts": [

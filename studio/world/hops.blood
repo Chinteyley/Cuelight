@@ -32,9 +32,11 @@ pub struct Hopping {
 
 pub struct Hops { marks: Vec<Landing>, g: f64, give: f64 = 0.0, fall: f64 = 0.5 }
 
-/// In the order they happen. Before the first it falls onto it, and after the last it stays there.
+/// In the order they happen. Before the first it falls onto it, and after the last it stays there. Of
+/// several on the same second, such as a chord, it lands on the first.
 pub fn hops(move marks: Vec<Landing>, how: Hopping = Hopping {}) -> Hops {
     marks.sort_by_key({ m => m.at })
+    for i in 1..std.num.max(marks.len(), 1) { if marks[i].at == marks[i - 1].at { marks[i].to = marks[i - 1].to } }
     Hops { marks: move marks, g: 9.81 * how.gravity, give: std.f64.max(how.give, 0.0), fall: how.fall }
 }
 
@@ -48,12 +50,19 @@ priv fn Hops.count(h: Hops, t: f64) -> u64 {
     lo
 }
 
+/// The first of those on the second of landing `i`, and the one after them all.
+priv fn Hops.first(h: Hops, i: u64) -> u64 { let k = i; while k > 0 && h.marks[k - 1].at == h.marks[i].at { k -= 1 }; k }
+priv fn Hops.past(h: Hops, i: u64) -> u64 { let k = i + 1; while k < h.marks.len() && h.marks[k].at == h.marks[i].at { k += 1 }; k }
+
 /// Seconds landing `i` holds it: never more than half the time to the next.
-priv fn Hops.held(h: Hops, i: u64) -> f64 { if i + 1 < h.marks.len() { std.f64.min(h.give, 0.5 * (h.marks[i + 1].at - h.marks[i].at)) } else { h.give } }
+priv fn Hops.held(h: Hops, i: u64) -> f64 {
+    let k = h.past(i)
+    if k < h.marks.len() { std.f64.min(h.give, 0.5 * (h.marks[k].at - h.marks[i].at)) } else { h.give }
+}
 
 /// How fast it leaves landing `i`, and how fast it reaches the next.
 priv fn Hops.leap(h: Hops, i: u64) -> ((f64, f64, f64), (f64, f64, f64)) {
-    let (a, b) = (h.marks[i], h.marks[i + 1])
+    let (a, b) = (h.marks[i], h.marks[h.past(i)])
     let s = std.f64.max(b.at - a.at - h.held(i), 1e-6)
     let (x, y, z) = ((b.to.0 - a.to.0) / s, (b.to.1 - a.to.1) / s, (b.to.2 - a.to.2) / s)
     ((x, y + 0.5 * h.g * s, z), (x, y - 0.5 * h.g * s, z))
@@ -85,9 +94,9 @@ priv fn Hops.sunk(h: Hops, i: u64, s: f64) -> (f64, f64, f64) {
     let to = h.marks[i].to
     let hold = h.held(i)
     if hold <= 0.0 { return to }
-    let come: (f64, f64, f64) = if i == 0 { (0.0, -h.g * h.fall, 0.0) } else { h.leap(i - 1).1 }
+    let come: (f64, f64, f64) = if h.first(i) == 0 { (0.0, -h.g * h.fall, 0.0) } else { h.leap(h.first(i) - 1).1 }
     // The last one stays: it goes in and is lifted back, but for the dent it lies in
-    if i + 1 == h.marks.len() { let lies = 1.0 - std.f64.exp(-s / hold); let k = s * std.f64.exp(-s / (hold * 0.4)) + 0.07 * hold * lies * lies; return (to.0, to.1 + come.1 * k, to.2) }
+    if h.past(i) == h.marks.len() { let lies = 1.0 - std.f64.exp(-s / hold); let k = s * std.f64.exp(-s / (hold * 0.4)) + 0.07 * hold * lies * lies; return (to.0, to.1 + come.1 * k, to.2) }
     let go = h.leap(i).0
     let u = s / hold
     let (p, q) = (s * (1.0 - u) * (1.0 - u), -s * u * (1.0 - u))
@@ -101,10 +110,12 @@ pub fn Hops.depth(h: Hops, i: u64) -> f64 {
     deep
 }
 
-/// The latest landing: which one and how long ago.
+/// The latest landing: which one and how long ago. Of several on one second, the one it lands on.
 pub fn Hops.last(h: Hops, t: f64) -> Option<(u64, f64)> {
     let i = h.count(t)
-    if i == 0 { .None } else { .Some((i - 1, t - h.marks[i - 1].at)) }
+    if i == 0 { return .None }
+    let k = h.first(i - 1)
+    .Some((k, t - h.marks[k].at))
 }
 
 /// Seconds since landing `i`; below 0 before it.
@@ -112,8 +123,9 @@ pub fn Hops.since(h: Hops, i: u64, t: f64) -> f64 { t - h.marks[i].at }
 
 /// How fast it hits, in metres a second: the longer it was in the air, the harder.
 pub fn Hops.force(h: Hops, i: u64) -> f64 {
-    if i == 0 { return h.g * h.fall }
-    h.g * 0.5 * (h.marks[i].at - h.marks[i - 1].at - h.held(i - 1))
+    let k = h.first(i)
+    if k == 0 { return h.g * h.fall }
+    h.g * 0.5 * (h.marks[i].at - h.marks[k - 1].at - h.held(k - 1))
 }
 
 /// Puts a ball of radius `r` there, a little flat as it lands and a little long in flight.
@@ -175,6 +187,7 @@ pub fn Hops.ripple(h: Hops, x: f64, z: f64, t: f64, how: Ripple = Ripple {}) -> 
         let m = h.marks[i]
         let s = t - m.at
         if s > oldest { break }
+        if i > 0 && h.marks[i - 1].at == m.at { continue }
         let far = std.f64.hypot(x - m.to.0, z - m.to.2)
         sum += ring_wave(far, s, how) * std.f64.min(h.force(i) / 4.0, 2.0)
     }

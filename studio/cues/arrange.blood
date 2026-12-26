@@ -9,7 +9,7 @@
 namespace cues
 
 /// `score.arrange`.
-priv struct Arrange {
+struct Arrange {
     priv grid: Grid
     priv key: Key
     priv progression: Vec<str>
@@ -36,7 +36,7 @@ priv struct Stage {
 }
 
 /// The mulberry32 generator.
-priv struct Dice { priv state: u32 }
+struct Dice { priv state: u32 }
 
 pub fn Dice.new(seed: f64) -> Dice {
     // `(seed * 2654435761) >>> 0`: the double's value modulo 2^32, exact because 2^32 is a power of two
@@ -81,6 +81,8 @@ priv fn voice(tones: [i64], prev: Vec<f64>) -> Vec<f64> {
 
 priv fn groove(energy: f64, style: str) -> str {
     let four = style == "pop-bright" || style == "synthwave"
+    // The players of a live palette know a fuller groove for the very top
+    if is_live(style) && energy >= 0.8 { return if energy >= 0.93 { "drive" } else { "four" } }
     let broken = style == "organic" || style == "lofi-warm"
     if energy < 0.3 { "none" }
     else if energy < 0.45 { "heartbeat" }
@@ -115,11 +117,11 @@ priv fn arrange(mut score: Draft, o: Arrange, acts: Vec<Stage>) -> Vec<str> {
         added.push("sections")
     }
     if score.bassline.len() == 0 && score.chords.len() > 0 {
-        score.bassline = write_bass(o.grid, score.chords, acts, o.bass)
+        score.bassline = if is_live(o.style) { write_live_bass(o, score.chords, acts) } else { write_bass(o.grid, score.chords, acts, o.bass) }
         added.push("bassline")
     }
     if score.melody.len() == 0 {
-        score.melody = write_lead(mut dice, o, acts)
+        score.melody = if is_live(o.style) { write_hook(mut dice, o, acts) } else { write_lead(mut dice, o, acts) }
         added.push("melody")
     }
     if score.dynamics.len() == 0 {
@@ -158,7 +160,7 @@ priv fn write_chords(o: Arrange, acts: Vec<Stage>, progression: Vec<str>) -> Vec
             if i == acts.len() - 1 { numeral = o.key.mode.tonic_chord() }
             if to - b >= 1.0 {
                 let tones = o.key.chord(numeral)
-                let voices: u64 = if o.style == "pop-bright" { 3 } else { 4 }
+                let voices: u64 = if o.style == "pop-bright" || o.style == "live-band" { 3 } else { 4 }
                 let midi = voice(tones[0..voices], last_midi(chords, chords.len()))
                 chords.push(DraftChord { from: .Beat(b), to: .Beat(to), midi: move midi, written_root: .Some(tones[0]), root: .None, instrument: .None, gain: 0.21 })
                 last = move numeral
