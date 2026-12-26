@@ -28,6 +28,7 @@ extern service Native {
     fn rough(set: u32) -> u32 = "studio_world_rough"
     fn blank() = "studio_world_blank"
     fn shutter(set: f64) -> f64 = "studio_world_shutter"
+    fn denoiser(mut out: [u8]) -> u64 = "studio_world_denoiser"
     fn cost(mut seconds: f64, mut bytes: f64) = "studio_world_cost"
 }
 
@@ -52,6 +53,12 @@ pub layer World.Metal: World needs { Native } {
     fn blank() { Native.blank() }
     fn shutter(share: f64) { let _ = Native.shutter(share) }
     fn film_shutter() -> f64 { Native.shutter(-1.0) }
+    fn denoiser() -> str {
+        let name = Vec.filled<u8>(100, 0)
+        let n = Native.denoiser(mut name)
+        name.truncate(std.num.min(n, 100))
+        str.from_utf8(name) catch { _ => "" }
+    }
     fn paint(name: str, c: draw.Canvas) -> draw.Image { native_paint(name, c) }
     fn letters(text: str, face: draw.Type) -> Outline { native_letters(text, face) }
     fn trace(verbs: [u8], points: [f32], even_odd: bool, tolerance: f64) -> Outline { native_trace(verbs, points, even_odd, tolerance) }
@@ -186,11 +193,13 @@ priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h
     let stride: u32 = if samples < 4 { 1 } else { 4 }
     let bounces = if how.quality == .Draft { 2 } else { how.bounces }
     let k = s.sky.level
+    // Bounced light brighter than this is cut: only there against the freak sample, not for looks.
+    let limit = 1000.0
     let f = GpuFrame {
         size: [w.to_f32(), h.to_f32(), (wide / tall).to_f32(), std.f64.exp2(s.camera.exposure).to_f32()]
         count: [s.lamps.len().to_u32(), keys.len().to_u32(), samples, bounces]
         seed: [1, 0, 16, flags]
-        sky: f3(linear(s.sky.top, k), 6.0)
+        sky: f3(linear(s.sky.top, k), limit)
         horizon: f3(linear(s.sky.horizon, k), s.sky.band)
         ground: f3(linear(s.sky.ground, k), 0.0)
         back: f3(back, 0.0)

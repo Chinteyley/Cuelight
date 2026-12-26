@@ -8,7 +8,10 @@ typedef instance_acceleration_structure Accel;
 typedef intersector<triangle_data, instancing, world_space_data> Tracer;
 typedef Tracer::result_type Hit;
 
-struct MeshRef { const device Vertex *v; const device packed_uint3 *tri; };
+constant uint WITH [[function_constant(0)]];
+constant bool GLOWS = WITH & WITH_GLOW, AIMS = WITH & WITH_AIM;
+
+struct MeshRef { const device Vertex *v; const device packed_uint3 *tri; const device Slot *slots; };
 struct Pic { texture2d<float> t; };
 struct Recipe { texture2d<float> color, slope, extra, coat; };
 
@@ -21,6 +24,8 @@ struct World {
     const device Pic *pics;
     const device Recipe *recipes;
     constant Frame &f;
+    const device Glow *glows;
+    const device float *picks; // per item: how many samples look for its light
 };
 
 constant float PI = M_PI_F;
@@ -352,6 +357,48 @@ static Aim lamp_aim(constant World &w, constant Lamp &l, float3 p, float2 u) {
     return a;
 }
 
+// A point on something that glows, chosen evenly over its surface.
+static Aim glow_aim(constant World &w, const device Glow &g, float3 p, float2 u) {
+    Aim a = {0, 0, 0, 0};
+    const device MeshRef &m = w.meshes[g.refs.y];
+    float at = u.x * float(g.refs.z);
+    uint k = min(uint(at), g.refs.z - 1);
+    at -= float(k);
+    float keep = m.slots[k].keep;
+    if (at < keep) at /= keep; else { at = (at - keep) / (1 - keep); k = m.slots[k].other; }
+    uint3 tri = uint3(m.tri[k]);
+    Vertex va = m.v[tri.x], vb = m.v[tri.y], vc = m.v[tri.z];
+    float3 pa = {va.px, va.py, va.pz}, e1 = float3(vb.px, vb.py, vb.pz) - pa, e2 = float3(vc.px, vc.py, vc.pz) - pa;
+    bool flip = (dot(cross(e1, e2), float3(va.nx, va.ny, va.nz)) < 0) != bool(g.refs.w & GLOW_FLIP);
+    float3x3 M = float3x3(g.x.xyz, g.y.xyz, g.z.xyz);
+    pa = M * pa + g.o.xyz; e1 = M * e1; e2 = M * e2;
+    float r = sqrt(saturate(at)), b1 = r * (1 - u.y), b2 = r * u.y;
+    float3 d = pa + b1 * e1 + b2 * e2 - p, n = cross(e1, e2);
+    float d2 = dot(d, d), twice = length(n);
+    if (d2 < 1e-12 || twice < 1e-16) return a;
+    a.far = sqrt(d2);
+    a.d = d / a.far;
+    float c = -dot(a.d, n) / twice * (flip ? -1 : 1);
+    if (g.refs.w & GLOW_BOTH) c = abs(c);
+    if (c <= 1e-4) return a;
+    a.pdf = m.slots[k].share * 2 / twice * d2 / c;
+    a.light = g.light.rgb;
+    return a;
+}
+
+// The chance `glow_aim` had of choosing the point a ray ran into.
+static float glow_pdf(constant World &w, thread const Hit &h, float3 d) {
+    const device MeshRef &m = w.meshes[w.items[h.instance_id].refs.x];
+    uint3 tri = uint3(m.tri[h.primitive_id]);
+    Vertex va = m.v[tri.x], vb = m.v[tri.y], vc = m.v[tri.z];
+    float3 pa = {va.px, va.py, va.pz};
+    float4x3 out = h.object_to_world_transform;
+    float3x3 M = float3x3(out[0], out[1], out[2]);
+    float3 n = cross(M * (float3(vb.px, vb.py, vb.pz) - pa), M * (float3(vc.px, vc.py, vc.pz) - pa));
+    float twice = max(length(n), 1e-16);
+    return m.slots[h.primitive_id].share * 2 / twice * sq(h.distance) / max(abs(dot(d, n)) / twice, 1e-4);
+}
+
 static float3 sky(constant Frame &f, float3 d) {
     float up = d.y, band = max(f.horizon.w, 0.02);
     float t = smoothstep(0.0, 1.0, saturate(up / band)), g = smoothstep(0.0, 1.0, saturate(-up / band));
@@ -576,6 +623,7 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
     float width = 0;
     float3 thr = 1, thr_d = 0, thr_s = 0; // after the first hit, split by how it left the surface
     float last = -1;                       // chance of the last bounce; below 0 lights count in full
+    float aimed = 0, sought = 0;           // share of bounces aimed at what glows, and how far this one's target is
     bool first = true, soft = false;
     float3 inside = 0;
     uint mask = SEE_CAMERA;
@@ -590,6 +638,15 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
         (void)mask;
         Hit h = cast(w, r4, see, false);
         float far = h.type == intersection_type::none ? 1e9 : h.distance;
+        if (AIMS && aimed > 0) {
+            if (sought > 0 && abs(far - sought) > sought * 1e-3) break; // something else is in the way: that is the other bounces' to find
+            // Two ways led here; divide by the chance of either.
+            float blind = last * (1 - aimed);
+            last = blind;
+            if (h.type != intersection_type::none && w.picks[h.instance_id] > 0) last += aimed * w.picks[h.instance_id] / min(float(f.pace.z), float(GLOW_MOST)) * glow_pdf(w, h, d);
+            thr /= last;
+            aimed = 0;
+        }
 
         #define ADD(L) do { float3 c_ = (L); if (first) { z.clean.rgb += thr * c_; } else { float m_ = max3(c_.r * thr.r, c_.g * thr.g, c_.b * thr.b); \
             float cap_ = depth > 1 ? limit : limit * 4; if (m_ > cap_) c_ *= cap_ / m_; z.diff.rgb += thr_d * thr * c_; z.spec.rgb += thr_s * thr * c_; } } while (0)
@@ -672,7 +729,7 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
             if (last >= 0 && which) {
                 float2 uv; float pdf;
                 if (lamp_hit(w.lamps[which - 1], o, d, uv, pdf) > 0) weight = last / (last + pdf);
-            }
+            } else if (GLOWS && last >= 0 && w.picks[s.item] > 0) weight = last / (last + w.picks[s.item] * glow_pdf(w, h, d));
             ADD(s.glow * weight);
         }
 
@@ -728,21 +785,37 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
         float3 pick_d = 0, pick_diff = 0, pick_spec = 0;
         float pick_far = 0, pick_w = 0, roll = uc.x;
         if (s.trans > 0) roll = q.two().x;
+        float share_ = AIMS && depth == 0 ? 0.01 * float(f.pace.w) * (k.diff + (s.rough > 0.25 ? k.spec : 0)) : 0; // of the bounces to come, how many head for what glows
         for (uint i = 0; i < f.count.x; i++) {
             constant Lamp &l = w.lamps[i];
             if (l.more.y == s.item + 1) continue;
             Aim a = lamp_aim(w, l, p, fract(ul + float2(i * 0.7548777, i * 0.5698403)));
             if (a.pdf <= 0) continue;
-            Scatter e = scatter(s, k, v, a.d);
-            if (e.pdf <= 0) continue;
-            float3 light = a.light / (a.pdf + e.pdf); // light/pdf, times its share against bounced rays
-            float3 dd = e.diff * light, ss = e.spec * light;
-            float ww = luma(dd + ss);
-            if (ww <= 0) continue;
-            total += ww;
-            float chance = ww / total;
-            if (roll < chance) { pick_d = a.d; pick_far = a.far; pick_diff = dd; pick_spec = ss; pick_w = ww; roll /= chance; }
-            else roll = (roll - chance) / (1 - chance);
+            #define ASK(a, times, also) do { \
+            Scatter e = scatter(s, k, v, a.d); \
+            if (e.pdf <= 0) break; \
+            float3 light = a.light / (a.pdf * (times + also) + e.pdf * (1 - share_)); /* light/pdf, times its share against bounced rays */ \
+            float3 dd = e.diff * light, ss = e.spec * light; \
+            float ww = luma(dd + ss); \
+            if (ww <= 0) break; \
+            total += ww; \
+            float chance = ww / total; \
+            if (roll < chance) { pick_d = a.d; pick_far = a.far; pick_diff = dd; pick_spec = ss; pick_w = ww; roll /= chance; } \
+            else roll = (roll - chance) / (1 - chance); } while (0)
+            ASK(a, 1, 0);
+        }
+        if (GLOWS) for (uint i = 0; i < min(f.pace.z, uint(GLOW_MOST)); i++) {
+            float2 u = fract(ul + float2((i + f.count.x) * 0.7548777, (i + f.count.x) * 0.5698403));
+            uint which = i;
+            if (f.pace.z > GLOW_MOST) { // too many to ask each: the brighter, the more often
+                float at = (float(i) + fract(uc.x * 7.13 + uc.y)) / GLOW_MOST;
+                uint lo = 0, hi = f.pace.z - 1;
+                while (lo < hi) { uint mid = (lo + hi) / 2; if (w.glows[mid].y.w < at) lo = mid + 1; else hi = mid; }
+                which = lo;
+            }
+            const device Glow &g = w.glows[which];
+            Aim a = glow_aim(w, g, p, u);
+            if (a.pdf > 0) ASK(a, g.x.w, share_ * g.x.w / min(float(f.pace.z), float(GLOW_MOST)));
         }
         if (total > 0) {
             float3 from = dot(pick_d, s.ng) > 0 ? p : lift(s.p, -s.ng);
@@ -760,13 +833,26 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
         }
         float3 l;
         float pick = s.trans > 0 ? q.two().x : uc.y;
-        if (!sample_scatter(s, k, v, float3(ub, pick), l)) break;
+        bool seek = false;
+        if (AIMS && share_ > 0) {
+            float2 which = q.two(), u = q.two();
+            if (which.x < share_) {
+                uint n = f.pace.z, lo = min(uint(which.y * n), n - 1), hi = n - 1;
+                if (n > GLOW_MOST) for (lo = 0; lo < hi;) { uint mid = (lo + hi) / 2; if (w.glows[mid].y.w < which.y) lo = mid + 1; else hi = mid; }
+                Aim a = glow_aim(w, w.glows[lo], p, u);
+                if (a.pdf <= 0) break;
+                l = a.d; sought = a.far; seek = true;
+            } else sought = 0;
+            aimed = share_;
+        }
+        if (!seek && !sample_scatter(s, k, v, float3(ub, pick), l)) break;
         Scatter e = scatter(s, k, v, l);
         if (e.pdf <= 1e-9) break;
+        if (AIMS && share_ > 0) { e.diff *= e.pdf; e.spec *= e.pdf; } // the chance is known once it lands
         if (first) { thr_d = e.diff / e.pdf; thr_s = e.spec / e.pdf; first = false; }
         else thr *= (e.diff + e.spec) / e.pdf;
         last = e.pdf;
-        bool wide = s.rough > 0.25 || pick >= k.coat + k.spec;
+        bool wide = seek || s.rough > 0.25 || pick >= k.coat + k.spec;
         if (depth == 0 && wide && halve) { if (!follow) break; thr *= 2; }
         if (wide) soft = true;
         cone = max(cone, wide ? 0.12 : s.rough * 0.25);
