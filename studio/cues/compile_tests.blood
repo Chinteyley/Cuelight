@@ -67,6 +67,16 @@ test "the arranger fills only what the author left out, the same way every time"
     assert s.to_json() == compile(source)?.to_json()
 }
 
+test "the arranger lands on the payoff where it snapped to" {
+    let s = compile(film("""
+        "treatment": { "key": "F# minor", "payoff": "win" },
+        "acts": [{ "id": "a", "from": "1:1", "to": "9:1" }],
+        "score": { "arrange": true },
+        "events": [{ "id": "win", "at": "6.1s", "snap": "beat" }]
+        """))?
+    assert s.score.chords.any({ c => c.from_frame == s.events[0].frame })
+}
+
 test "an arranged bass is as loud as `bassGain` says" {
     let loud: Vec<f64> = []
     for opts in ["true", "{ \"bassGain\": 0.52 }"] {
@@ -110,6 +120,7 @@ test "errors name the JSON path and what to write" {
         ("\"acts\": [{ \"id\": \"a\", \"from\": 0, \"to\": 4, \"timeMode\": \"fsat\" }]", "acts[0].timeMode: \"fsat\" is not one of \"real\", \"fast\", \"slow\", \"skip\""),
         ("\"score\": { \"arrange\": true }", "treatment.key: the arranger needs a key; write one like \"F# minor\""),
         ("\"sampleRate\": 24000", "sampleRate: sound is always made at 48000"),
+        ("\"beatsPerBar\": 0", "beatsPerBar: write a whole number above 0, like 4"),
         ("\"events\": [,]", "cues.json:1:"),
     ] {
         let got = error_of(fields)

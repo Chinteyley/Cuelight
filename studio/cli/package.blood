@@ -7,7 +7,7 @@ Package {
     deps: [
         Dep { name: "cues" },
         Dep { name: "regex", source: .Blood },
-        Dep { name: "studio.audio", caps: [.Fs, .Env, .Stdio, .Scheduler] },
+        Dep { name: "studio.audio", caps: [.Fs] },
         Dep { name: "studio.qa", caps: [.Fs, .Env, .Process, .Stdio, .Clock] },
     ]
 }

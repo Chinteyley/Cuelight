@@ -63,8 +63,8 @@ pub fn Ask.run<S>(a: Ask, f: draw.Format, m: Marks, s: S, paint: (S, cues.Time, 
             let how = a.how.clone()
             if std.sys.Fs.exists(SOUND)? { how.sound = SOUND.clone() }
             if a.from != "" { how.from = m.frame(a.from)? }
-            if a.to != "" && a.to != "end" { how.to = m.frame(a.to)? }
-            let end = if a.to == "" || a.to == "end" { f.frames } else { how.to }
+            let end = m.stop(if a.to == "" { "end" } else { a.to })?
+            how.to = end
             if end <= how.from { fail oops("nothing to render: --from is frame ${how.from} and the end is frame $end") }
             let began = std.sys.Clock.now()
             // A render that fails or is stopped leaves the last good film alone.

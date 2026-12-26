@@ -62,7 +62,7 @@ Every timestamp is written once as `"bar:beat"` (1-indexed, e.g. `"1:1"` = 0.0 s
 }
 ```
 
-`acts[].timeMode` is `real`, `fast`, `slow` or `skip`, and `timeCue` names what the viewer sees that says so (`motion.md`). Both reach `cues.resolved.json` and `cue.act(id)`.
+`acts[].timeMode` is `real`, `fast`, `slow` or `skip`, and `timeCue` names what the viewer sees that says so (`motion.md`). Both reach `cues.resolved.json`, and a scene reads them from `f.sheet.acts`.
 
 ### Built-in studio SFX (`audio.sfx`)
 - **UI & DevTools:** `key.mech`, `key.burst` (`count`, `stepFrames`), `ui.click`, `ui.switch`, `ui.pop`, `alert.error`, `confirm.chime`

@@ -17,6 +17,11 @@ test "a moment can be written as an id, an offset, a bar, seconds, frames or the
     }
 }
 
+test "a stretch to the film's length keeps its last frame" {
+    let m = marks()?
+    for (written, frame) in [("8s", 480i64), ("end", 480), ("win-big.1", 120), ("479f", 479)] { std.r#test.assert_eq(written, m.stop(written)?, frame) }
+}
+
 test "a range spreads evenly and includes both ends" {
     assert marks()?.frames("win-big.1..win-big.2/4")? == [120, 160, 200, 240]
 }

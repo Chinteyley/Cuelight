@@ -36,7 +36,7 @@ pub fn voice(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proce
         manifest = put(move manifest, e.id, move entry)
         // Saved after every line, so stopping halfway doesn't lose what was bought
         std.sys.Fs.write_atomic(path, std.bytes.of_str(json_text(manifest)))?
-        if was != file { delete_take(dir, was) }
+        drop_take(dir, manifest, was)
         say("voice ${e.id}: ${fixed(sec, 2)}s, ${reading.words.len()} words (${reading.audio.format})")?
     }
 
@@ -45,8 +45,8 @@ pub fn voice(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proce
     if manifest is .Object { keys, values } {
         for k in 0..keys.len() {
             if lines.any({ i => s.sheet.events[i].id == keys[k] }) { continue }
-            delete_take(dir, text_at(values[k], "file"))
             kept = without(kept, keys[k])
+            drop_take(dir, kept, text_at(values[k], "file"))
         }
     }
     std.sys.Fs.write_atomic(path, std.bytes.of_str(json_text(kept)))?
@@ -77,9 +77,15 @@ priv fn save_take(audio: Spoken, to: str) needs { std.sys.Fs, std.sys.Env, std.s
     std.sys.Fs.rename(next, to)?
 }
 
-/// Deletes a take the manifest names, which only ever means a file in the takes' own folder.
-priv fn delete_take(dir: str, file: str) needs { std.sys.Fs } {
-    if file.starts_with("$TAKES/") && !file.contains("..") { delete("$dir/$file") }
+/// Whether a line still uses this take. Two ids can share a file: `vo 1` and `vo_1` are named alike.
+fn is_used(manifest: std.json.Value, file: str) -> bool {
+    if manifest is .Object { values, .. } { for i in 0..values.len() { if text_at(values[i], "file") == file { return true } } }
+    false
+}
+
+/// Deletes a take no line uses any more, and only ever a file in the takes' own folder.
+priv fn drop_take(dir: str, manifest: std.json.Value, file: str) needs { std.sys.Fs } {
+    if !is_used(manifest, file) && file.starts_with("$TAKES/") && !file.contains("..") { delete("$dir/$file") }
 }
 
 fn take_entry(key: str, file: str, line: str, voice_id: str, model: str, sec: f64, lead_sec: f64, words: [cues.Word]) -> std.json.Value fails { Stop } {

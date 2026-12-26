@@ -225,7 +225,7 @@ priv fn hash_open(fd: std.os.Fd) -> str needs { std.sys.Fs } fails { std.sys.IoE
 
 /// What `launch ship` checks before a film leaves.
 @derive(std.Json)
-priv struct Passed { @std.Json(rename_all: "camelCase") mp4: str, sha256: str, cues_sha256: str, video_qa: bool, av_sync: bool, verified_at: str }
+priv struct Passed { @std.Json(rename_all: "camelCase") mp4: str, sha256: str, cues_sha256: str, width: u64, height: u64, video_qa: bool, av_sync: bool, verified_at: str }
 
 /// Runs QA, prints the report and leaves the sheets. True when no gating check failed.
 priv fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { Problem } {
@@ -248,6 +248,9 @@ priv fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Std
     for i in strip { if !want.contains(i) { want.push(i) } }
     let t1 = std.perf.now_ns()
 
+    if v.w < studio.qa.LEAST_W || v.w % 2 == 1 || v.h % 2 == 1 {
+        fail Problem { message: "${o.mp4} is ${v.w}x${v.h}; QA reads videos at least ${studio.qa.LEAST_W} wide, with even sides" }
+    }
     let layout = studio.qa.Layout.new(v.w, v.h)
     let feed = std.path.join(build, "qa-feed.mp4")
     let feed_h = std.num.max(2, std.f64.round_ties_even(480.0 * v.h.to_f64() / v.w.to_f64()).to_u64() / 2 * 2)
@@ -312,7 +315,7 @@ priv fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Std
     previews(o, build, f.probe.audio.is_some())?
     if passed {
         if digest(o.mp4)? != video_sum || digest(o.cues)? != cues_sum { fail Problem { message: "the video or its cue sheet changed while it was being checked; run it again" } }
-        let status = Passed { mp4: o.mp4.clone(), sha256: video_sum, cues_sha256: cues_sum, video_qa: true, av_sync: true, verified_at: std.time.format_rfc3339(std.sys.Clock.wall()) }
+        let status = Passed { mp4: o.mp4.clone(), sha256: video_sum, cues_sha256: cues_sum, width: f.spec.w, height: f.spec.h, video_qa: true, av_sync: true, verified_at: std.time.format_rfc3339(std.sys.Clock.wall()) }
         save_json(status_file, std.json.encode_pretty(status))?
     }
     say("\nsheets: ${std.text.join(sheets, ", ")}\nreport: $json")

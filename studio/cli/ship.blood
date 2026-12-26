@@ -10,11 +10,12 @@ pub fn ship(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proces
     w.done(usage)?
     let video = if named.starts_with("/") { named.clone() } else { std.path.normalize("$dir/$named") }
     if !std.sys.Fs.exists(video)? { fail Stop { why: "there is no $video: run `launch render` first" } }
-    let sheet = load_script(dir)?.sheet
+    let script = load_script(dir)?
+    let sheet = script.sheet
     if !force {
         let status = "$dir/.build/qa-status.json"
         if !std.sys.Fs.exists(status)? { fail Stop { why: "SHIP BLOCKED: run `launch qa` on this video before shipping (or pass --force)." } }
-        if !passed_qa(json(read_text(status)?, status)?, sum_of(std.sys.Fs.read(video)?), sum_of(std.bytes.of_str(sheet.to_json()))) {
+        if !passed_qa(json(read_text(status)?, status)?, sum_of(std.sys.Fs.read(video)?), sum_of(std.bytes.of_str(sheet.to_json())), script.raw) {
             fail Stop { why: "SHIP BLOCKED: ${leaf(video)} or its cue sheet changed since last passing `launch qa`. Re-run `launch qa` first." }
         }
     }
@@ -39,7 +40,9 @@ $facts")?
 
 fn sum_of(bytes: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(bytes)) }
 
-/// Whether QA passed on exactly this video, against exactly this sheet.
-fn passed_qa(status: std.json.Value, video: str, sheet: str) -> bool {
+/// Whether QA passed on exactly this video, against exactly this sheet. The compiled sheet leaves out
+/// the canvas size, so that is compared with what `raw` asks for.
+fn passed_qa(status: std.json.Value, video: str, sheet: str, raw: std.json.Value) -> bool {
+    for side in ["width", "height"] { if number_at(raw, side) is .Some(n) { if number_at(status, side) != .Some(n) { return false } } }
     is_set(status, "videoQa") && is_set(status, "avSync") && text_at(status, "sha256") == video && text_at(status, "cuesSha256") == sheet
 }

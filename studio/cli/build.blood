@@ -106,11 +106,11 @@ pub fn sheet(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proce
 priv fn picture(job: str, move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
     let w = Words { list: args }
     let dir = native(mut w)?
-    let out = w.take("--out")? ?? "$dir/.build/$job.png"
-    let words: Vec<str> = [job.clone(), out]
+    let preview = "$dir/.build/$job.png"
+    let words: Vec<str> = [job.clone(), w.take("--out")? ?? preview.clone()]
     for x in w.list { words.push(x.clone()) }
-    // Nothing old to mistake for this one if the scene doesn't compile
-    delete(std.path.join(dir, words[1]))
+    // Nothing old to mistake for this one if the scene doesn't compile. A file the user named stays.
+    if words[1] == preview { delete(preview) }
     film(build(dir)?, dir, words)?
 }
 
@@ -118,10 +118,15 @@ priv fn picture(job: str, move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, 
 pub fn render(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
     let w = Words { list: args }
     let dir = w.film()?
-    if !is_native(dir)? { return legacy("render", dir, w)? }
-    // A draft or a part never lands on the finished film
     let whole = !w.list.any({ x => one_of(["--draft", "--from", "--to"], x) })
-    let words: Vec<str> = ["render", std.path.join(dir, w.take("--out")? ?? (if whole { "out.mp4" } else { ".build/preview.mp4" }))]
+    if !is_native(dir)? {
+        // Its engine would ignore them and render the whole film over out.mp4
+        if !whole { fail Stop { why: "$dir was made for the browser, which has no --draft, --from or --to", code: 2 } }
+        return legacy("render", dir, w)?
+    }
+    let words: Vec<str> = ["render", std.path.normalize(std.path.join(dir, w.take("--out")? ?? (if whole { "out.mp4" } else { ".build/preview.mp4" })))]
+    // A draft or a part never lands on the finished film
+    if !whole && words[1] == "$dir/out.mp4" { fail Stop { why: "a draft or a part can't replace out.mp4, the finished film; give --out another name", code: 2 } }
     for x in w.list { words.push(x.clone()) }
     lint_film(dir)?
     fresh_soundtrack(dir)?

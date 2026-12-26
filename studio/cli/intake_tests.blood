@@ -21,3 +21,8 @@ test "a README gives its title, tagline, measured lines and whole tables" {
 test "colours come most used first" {
     assert hex_colors("#aabbcc #112233 #112233 #12345678")? == ["#112233", "#AABBCC"]
 }
+
+test "a link out of the repository, or into a hidden folder, isn't followed" {
+    assert is_inside("/w/repo", "/w/repo/docs/shot.png")
+    for real in ["/w/repo-2/shot.png", "/w/notes.csv", "/w/repo/.git/config", "/w/repo/docs/.env"] { assert !is_inside("/w/repo", real) }
+}

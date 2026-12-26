@@ -11,11 +11,11 @@ pub fn doctor(move args: Vec<str>) needs { std.sys.Env, std.sys.Process, std.sys
         Tool { name: "ffmpeg", program: "ffmpeg", args: ["-version"], required: true }
         Tool { name: "ffprobe", program: "ffprobe", args: ["-version"], required: true }
         Tool { name: "uv", program: "uv", args: version.clone(), required: true }
-        Tool { name: "bun", program: "bun", args: version.clone(), required: true, about: "renders the films made for the browser" }
+        Tool { name: "bun", program: "bun", args: version.clone(), about: "renders the films made for the browser" }
         Tool { name: "curl", program: "curl", args: version.clone(), about: "voices, music and effects from ElevenLabs" }
         Tool { name: "agent-browser", program: "agent-browser", args: version.clone() }
         Tool { name: "baku (ba)", program: "ba", args: version.clone(), about: "3D shots from Blender" }
-        Tool { name: "hyperframes", program: "bunx", args: ["--bun", "hyperframes", "--version"], about: "fetched when a browser film first needs it" }
+        Tool { name: "hyperframes", program: "bunx", args: ["--no-install", "--bun", "hyperframes", "--version"], about: "fetched when a browser film first needs it" }
     ]
     say("LAUNCH_HOME = ${home()?}")?
     let missing = false

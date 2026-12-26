@@ -25,6 +25,11 @@ pub fn Marks.frame(m: Marks, written: str) -> i64 fails { Wrong } {
     n
 }
 
+/// Where a stretch stops: the frame after its last one.
+pub fn Marks.stop(m: Marks, written: str) -> i64 fails { Wrong } {
+    if written == "end" || m.point(written)? == m.frames { m.frames } else { m.frame(written)? }
+}
+
 pub fn Marks.point(m: Marks, written: str) -> i64 fails { Wrong } {
     if written == "end" { return m.frames - 1 }
     if written == "0" { return 0 }

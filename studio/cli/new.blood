@@ -47,6 +47,7 @@ pub fn new(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
     let width = whole(sides[0], "--size")?
     let height = whole(sides[1], "--size")?
     if width % 2 == 1 || height % 2 == 1 { fail Stop { why: "--size needs even numbers, video can't hold odd ones", code: 2 } }
+    if width < studio.qa.LEAST_W.to_i64() { fail Stop { why: "--size is at least ${studio.qa.LEAST_W} wide, or launch qa can't read the video", code: 2 } }
     // `launch intake` may have been here first; its notes stay
     for f in ["cues.json", "scene", "index.html", ".gitignore", "AGENTS.md", "CLAUDE.md"] { if std.sys.Fs.exists("$out/$f")? { fail Stop { why: "$out already has a film in it ($f)" } } }
 

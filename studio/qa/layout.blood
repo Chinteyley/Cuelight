@@ -17,12 +17,15 @@ pub const CUT_W: u64 = 160
 pub const LOOK_W: u64 = 96
 pub const LOOK_H: u64 = 120
 
+/// The narrowest video whose rows hold the three colour planes of the look.
+pub const LEAST_W: u64 = 288
+
 /// `h` for a copy `to` pixels wide, rounded down to even.
 priv fn scaled_height(w: u64, h: u64, to: u64) -> u64 {
     std.num.max(2, std.f64.round_ties_even(h.to_f64() * to.to_f64() / w.to_f64()).to_u64() / 2 * 2)
 }
 
-pub fn Layout.new(w: u64, h: u64) -> Layout requires w >= 288 && w % 2 == 0 && h % 2 == 0 {
+pub fn Layout.new(w: u64, h: u64) -> Layout requires w >= LEAST_W && w % 2 == 0 && h % 2 == 0 {
     Layout { w, h, motion_h: scaled_height(w, h, MOTION_W), cut_h: scaled_height(w, h, CUT_W) }
 }
 
