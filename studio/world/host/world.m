@@ -41,7 +41,7 @@ static const char shader_denoise[] = {
 
 typedef struct { uint64_t vertices, triangles, slots; } MeshRef;
 typedef struct { MTLResourceID color, slope, extra, coat; } RecipeRef;
-typedef struct { MTLResourceID accel; uint64_t items, bodies, meshes, lamps, eyes, pics, recipes, frame, glows, picks, dials, cells; MTLResourceID around; } WorldRef;
+typedef struct { MTLResourceID accel; uint64_t items, bodies, meshes, lamps, eyes, pics, recipes, frame, glows, picks, dials, cells; MTLResourceID around, ahead; } WorldRef;
 typedef struct { uint32_t step; float samples, strength; uint32_t which; float lit; } Pass;
 
 // `seen` is the last render that wanted it; `kept` ones can't be made again, so they stay.
@@ -202,6 +202,19 @@ static id<MTLTexture> plane(NSString *name, MTLPixelFormat format, NSUInteger w,
     d.storageMode = MTLStorageModePrivate;
     if ([name isEqual:@"sums"]) { d.textureType = MTLTextureType2DArray; d.arrayLength = 8; }
     return scratch[name] = [device newTextureWithDescriptor:d];
+}
+
+// How much fog lies ahead of the camera, by place in the picture and depth.
+static id<MTLTexture> fog_volume(NSUInteger w, NSUInteger h) {
+    id<MTLTexture> t = scratch[@"ahead"];
+    if (t && t.width == w && t.height == h) return t;
+    MTLTextureDescriptor *d = [MTLTextureDescriptor new];
+    d.textureType = MTLTextureType3D;
+    d.pixelFormat = MTLPixelFormatR16Float;
+    d.width = w; d.height = h; d.depth = 64;
+    d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    d.storageMode = MTLStorageModePrivate;
+    return scratch[@"ahead"] = [device newTextureWithDescriptor:d];
 }
 
 // Reads and checks a film's shader once. Its number, or 0 after a failure.
@@ -725,7 +738,8 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         for (size_t i = 0; i < nl; i++) if (lamps[i].at.w == LAMP_SPOT) extra |= WITH_SPOT;
         uint32_t with = extra | (glows ? WITH_GLOW : 0) | (aim ? WITH_AIM : 0) | (shading.count ? WITH_SHADER : 0);
         id<MTLComputePipelineState> trace = pipeline_with(@"trace", with, shading);
-        if (!trace) return;
+        id<MTLComputePipelineState> clouds = f->fog.w > 0 ? pipeline(@"fog_ahead") : trace;
+        if (!trace || !clouds) return;
         [last waitUntilCompleted]; // the sums are shared between frames, and so is this Mac
 
         // --- shapes: the ones this shot uses, each in one place in the list
@@ -823,6 +837,9 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         bool foggy = extra & WITH_FOG;
         id<MTLTexture> fog = plane(@"fog", MTLPixelFormatRGBA32Float, foggy ? w : 1, foggy ? h : 1);
 
+        bool uneven = foggy && (f->mist.y != 0 || f->mist.w > 0);
+        id<MTLTexture> ahead = uneven ? fog_volume((w + 7) / 8, (h + 7) / 8) : nil;
+
         // While the shutter is open a moving scene is drawn at up to 16 moments, one per dispatch.
         uint32_t total = f->count.z, turns = moving ? MIN(total, 16) : MAX((total + f->seed.z - 1) / f->seed.z, 1);
         // Everything is put in place again for each, in the same room, so a build never overlaps with tracing
@@ -867,10 +884,18 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
             g.ground.w = moving ? (float)turn / turns : 0;
             g.back.w = moving ? 1.0f / turns : 1;
             id<MTLBuffer> b_frame = shared_bytes(&g, sizeof g);
-            WorldRef r = {top.gpuResourceID, b_items.gpuAddress, b_bodies.gpuAddress, b_meshes.gpuAddress, b_lamps.gpuAddress, b_eyes.gpuAddress, b_pics.gpuAddress, b_recipes.gpuAddress, b_frame.gpuAddress, now_glows.gpuAddress, now_picks.gpuAddress, b_dials.gpuAddress, around ? around->cells.gpuAddress : 0, around ? around->picture.gpuResourceID : (MTLResourceID){0}};
+            WorldRef r = {top.gpuResourceID, b_items.gpuAddress, b_bodies.gpuAddress, b_meshes.gpuAddress, b_lamps.gpuAddress, b_eyes.gpuAddress, b_pics.gpuAddress, b_recipes.gpuAddress, b_frame.gpuAddress, now_glows.gpuAddress, now_picks.gpuAddress, b_dials.gpuAddress, around ? around->cells.gpuAddress : 0, around ? around->picture.gpuResourceID : (MTLResourceID){0}, ahead.gpuResourceID};
             id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
-            [e setComputePipelineState:trace];
             [e setBytes:&r length:sizeof r atIndex:0];
+            if (uneven) {
+                [e setComputePipelineState:clouds];
+                for (id<MTLResource> x in @[ b_frame, b_eyes ]) [e useResource:x usage:MTLResourceUsageRead];
+                [e setTexture:ahead atIndex:0];
+                [e dispatchThreads:MTLSizeMake(ahead.width, ahead.height, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                [e memoryBarrierWithScope:MTLBarrierScopeTextures];
+                [e useResource:ahead usage:MTLResourceUsageRead];
+            }
+            [e setComputePipelineState:trace];
             [e setTexture:sums atIndex:0];
             [e setTexture:catcher atIndex:1];
             [e setTexture:fog atIndex:2];

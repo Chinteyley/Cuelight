@@ -31,6 +31,7 @@ struct World {
     const device float *dials; // what the film's shaders are given, `DIALS` for each
     const device Slot *cells;
     texture2d<float> around;
+    texture3d<float> ahead; // how much fog lies in front of the camera, see `fog_ahead`
 };
 
 constant float PI = M_PI_F;
@@ -702,27 +703,65 @@ static float3 reach(constant World &w, float3 p, float3 d, float far) {
 
 // --- fog ------------------------------------------------------------------------------------
 
-static float fog_at(constant Frame &f, float3 p) {
+// Clouds finer than `size`, in clumps, are left out.
+static float fog_at(constant Frame &f, float3 p, float size) {
     float k = f.fog.w * exp(-max(p.y - f.mist.x, 0.0) * f.mist.y);
-    if (f.mist.w > 0) k *= mix(1.0, saturate(1 + 2.2 * fbm((p - f.cloud.xyz) * f.cloud.w, 0.1)), f.mist.w);
+    if (f.mist.w > 0) k *= mix(1.0, saturate(1 + 2.2 * fbm((p - f.cloud.xyz) * f.cloud.w, size)), f.mist.w);
     return k;
 }
+static bool fog_even(constant Frame &f) { return f.mist.y == 0 && f.mist.w == 0; }
 
-// How much of it lies along a ray. Even fog has an answer; clouds are felt out in a few places.
+// How much of it lies along a ray. Even fog has an answer; clouds are felt out in a few places, without
+// their finest wisps, which even out along the way.
 static float fog_along(constant Frame &f, float3 o, float3 d, float far, float jitter) {
     far = min(far, f.around.z);
-    if (f.mist.y == 0 && f.mist.w == 0) return f.fog.w * far;
+    if (fog_even(f)) return f.fog.w * far;
     float sum = 0;
-    const int STEPS = 5;
-    for (int k = 0; k < STEPS; k++) sum += fog_at(f, o + d * far * (float(k) + jitter) / STEPS);
+    const int STEPS = 3;
+    for (int k = 0; k < STEPS; k++) sum += fog_at(f, o + d * far * (float(k) + jitter) / STEPS, 0.2);
     return sum * far / STEPS;
+}
+
+struct View { float3 at, right, up, back; float tan, lens, focus; };
+static View view_at(constant World &w, float time) {
+    uint keys = w.f.count.y;
+    float kt = time * float(keys - 1);
+    uint k0 = min(uint(kt), keys - 1), k1 = min(k0 + 1, keys - 1);
+    kt -= float(k0);
+    float4 at = mix(w.eyes[k0].at, w.eyes[k1].at, kt), right = mix(w.eyes[k0].right, w.eyes[k1].right, kt);
+    float4 up = mix(w.eyes[k0].up, w.eyes[k1].up, kt), back = mix(w.eyes[k0].back, w.eyes[k1].back, kt);
+    return {at.xyz, right.xyz, up.xyz, back.xyz, at.w, right.w, up.w};
+}
+
+// Every sample looks through the same fog in front of the camera, so it is added up once for each dispatch:
+// for a pixel in 8 x 8, at depths that lie closer together near the camera.
+kernel void fog_ahead(uint2 px [[thread_position_in_grid]], constant World &w [[buffer(0)]], texture3d<float, access::write> out [[texture(0)]]) {
+    constant Frame &f = w.f;
+    View e = view_at(w, f.ground.w + 0.5 * f.back.w);
+    float2 at = ((float2(px) + 0.5) / float2(out.get_width(), out.get_height()) * 2 - 1) * float2(f.size.z, -1) * e.tan;
+    float3 d = normalize(at.x * e.right + at.y * e.up - e.back);
+    float sum = 0, from = 0, off = fract(0.5 + 0.618034 * float(f.seed.y / max(f.seed.z, 1u))); // elsewhere each time
+    uint n = out.get_depth();
+    for (uint k = 0; k < n; k++) {
+        float to = f.around.z * sq((float(k) + 0.5) / n);
+        sum += (to - from) * fog_at(f, e.at + d * mix(from, to, off), 0.1);
+        from = to;
+        out.write(sum, uint3(px, k));
+    }
+}
+constexpr sampler ahead_smp(filter::linear, address::clamp_to_edge);
+static float fog_ahead_of(constant World &w, float2 at, float far) {
+    far = min(far, w.f.around.z);
+    if (fog_even(w.f)) return w.f.fog.w * far;
+    return w.ahead.sample(ahead_smp, float3(at / w.f.size.xy, sqrt(far / w.f.around.z))).x;
 }
 
 static float onward(float g, float c) { return (1 - g * g) / (4 * PI * pow(max(1 + g * g - 2 * g * c, 1e-3), 1.5)); }
 
 // Light the fog sends toward the eye, from one place along the ray. The place is picked by how much
-// fog there is before it, or close to a lamp, where the light changes fastest.
-static float3 fog_light(constant World &w, thread Rand &q, float3 o, float3 d, float far) {
+// fog there is before it, or close to a lamp, where the light changes fastest. `at`: the place in the
+// picture, for a ray straight from the camera.
+static float3 fog_light(constant World &w, thread Rand &q, float3 o, float3 d, float far, bool straight, float2 at_) {
     constant Frame &f = w.f;
     far = min(far, f.around.z);
     float2 u = q.two(), v = q.two(), c = q.two();
@@ -749,7 +788,7 @@ static float3 fog_light(constant World &w, thread Rand &q, float3 o, float3 d, f
         pdf = 0.5 * pdf + 0.5 * sum / near_;
     }
     float3 p = o + d * t;
-    float here = fog_at(f, p);
+    float here = fog_at(f, p, 0.1);
     if (here <= 0) return 0;
 
     float total = 0, roll = c.x, mine = 0, reach_ = 0;
@@ -769,7 +808,7 @@ static float3 fog_light(constant World &w, thread Rand &q, float3 o, float3 d, f
     OFFER(wide, 1);
     if (total <= 0) return 0;
     float3 open = reach(w, p, to, reach_ * 0.9999) * exp(-fog_along(f, p, to, reach_, c.y));
-    return f.fog.rgb * here * exp(-fog_along(f, o, d, t, c.y)) * light * open * total / mine / pdf;
+    return f.fog.rgb * here * exp(-(straight ? fog_ahead_of(w, at_, t) : fog_along(f, o, d, t, c.y))) * light * open * total / mine / pdf;
 }
 
 static float fresnel(float c, float eta) { // eta: outside over inside, along the ray
@@ -803,24 +842,19 @@ template <bool LOOK> static bool path(constant World &w, uint2 px, uint n, threa
     float2 at = float2(px) + 0.5 + r * float2(cos(2 * PI * u0.y), sin(2 * PI * u0.y));
     float time = f.ground.w + u2.x * f.back.w; // this dispatch's share of the shutter
 
-    uint keys = f.count.y;
-    float kt = time * float(keys - 1);
-    uint k0 = min(uint(kt), keys - 1), k1 = min(k0 + 1, keys - 1);
-    kt -= float(k0);
-    float4 e0 = mix(w.eyes[k0].at, w.eyes[k1].at, kt), e1 = mix(w.eyes[k0].right, w.eyes[k1].right, kt);
-    float4 e2 = mix(w.eyes[k0].up, w.eyes[k1].up, kt), e3 = mix(w.eyes[k0].back, w.eyes[k1].back, kt);
-    float2 ndc = float2(at.x / f.size.x * 2 - 1, 1 - at.y / f.size.y * 2) * float2(f.size.z, 1) * e0.w;
-    float3 dir = ndc.x * e1.xyz + ndc.y * e2.xyz - e3.xyz; // unit distance along the axis
+    View eye = view_at(w, time);
+    float2 ndc = float2(at.x / f.size.x * 2 - 1, 1 - at.y / f.size.y * 2) * float2(f.size.z, 1) * eye.tan;
+    float3 dir = ndc.x * eye.right + ndc.y * eye.up - eye.back; // unit distance along the axis
     q = {morton * f.pace.y + mine, f.seed.x, 8};
     // Lamps are asked directly, so light by way of other things needs only half as many samples. The
     // whole neighbourhood takes the same ones, which keeps the GPU's lanes full.
     bool halve = f.pace.y > 1, follow = !halve || mine % 2 == 0;
     Rand bend = {morton * max(f.pace.y / 2, 1u) + (halve ? mine / 2 : mine), f.seed.x, follow ? 60u : 61u};
-    float2 lens = disk(u1) * e1.w;
-    float3 o = e0.xyz + lens.x * normalize(e1.xyz) + lens.y * normalize(e2.xyz);
-    float3 d = normalize(e0.xyz + dir * e2.w - o);
+    float2 lens = disk(u1) * eye.lens;
+    float3 o = eye.at + lens.x * normalize(eye.right) + lens.y * normalize(eye.up);
+    float3 d = normalize(eye.at + dir * eye.focus - o);
 
-    float cone = 2 * e0.w / f.size.y; // footprint per metre travelled
+    float cone = 2 * eye.tan / f.size.y; // footprint per metre travelled
     float width = 0;
     float air = 1, gone = 0;               // how much of what is seen gets through the fog; metres travelled
     bool clear = true;                     // only glass so far
@@ -871,9 +905,9 @@ template <bool LOOK> static bool path(constant World &w, uint2 px, uint n, threa
             gone += end;
             Rand mist = {q.index, f.seed.x, 120 + 4 * through};
             if (!LOOK && clear && foggy > 0) { // behind glass every sample gathers
-                if (gather || !first) { float3 c_ = thr * fog_light(w, mist, o, d, foggy); float l_ = luma(c_); z.fog += float4(c_, l_ * l_); }
+                if (gather || !first) { float3 c_ = thr * fog_light(w, mist, o, d, foggy, first, at); float l_ = luma(c_); z.fog += float4(c_, l_ * l_); }
             }
-            float left = exp(-fog_along(f, o, d, foggy, mist.two().x));
+            float left = exp(-(first ? fog_ahead_of(w, at, foggy) : fog_along(f, o, d, foggy, mist.two().x)));
             thr *= left;
             if (first) air *= left;
             if (first && end > 1e8 && !(f.seed.w & FRAME_SKY)) z.clean.a += 1 - left;
@@ -900,12 +934,12 @@ template <bool LOOK> static bool path(constant World &w, uint2 px, uint n, threa
         // Out of focus, the lens blurs textures and screens anyway: start from a softer copy, for less noise.
         Patch patch;
         if (first) {
-            float2 px1 = 2 / f.size.xy * float2(f.size.z, 1) * e0.w;
-            float2 c = float2((float(px.x) + 0.5) * px1.x - f.size.z * e0.w, e0.w - (float(px.y) + 0.5) * px1.y);
-            float3 mid = e0.xyz + (c.x * e1.xyz + c.y * e2.xyz - e3.xyz) * e2.w - o;
-            patch = {mid, mid + e1.xyz * px1.x * e2.w, mid - e2.xyz * px1.y * e2.w, 1};
+            float2 px1 = 2 / f.size.xy * float2(f.size.z, 1) * eye.tan;
+            float2 c = float2((float(px.x) + 0.5) * px1.x - f.size.z * eye.tan, eye.tan - (float(px.y) + 0.5) * px1.y);
+            float3 mid = eye.at + (c.x * eye.right + c.y * eye.up - eye.back) * eye.focus - o;
+            patch = {mid, mid + eye.right * px1.x * eye.focus, mid - eye.up * px1.y * eye.focus, 1};
         }
-        float haze = first ? 0.7 * e1.w * abs(h.distance * dot(d, -e3.xyz) - e2.w) / e2.w : 0;
+        float haze = first ? 0.7 * eye.lens * abs(h.distance * dot(d, -eye.back) - eye.focus) / eye.focus : 0;
         if (first) patch.blur = max(0.9, haze / width);
         Surf s = surface(w, h, o, d, max(width, haze), depth, first ? &patch : nullptr);
         float3 v = -d;
