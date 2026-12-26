@@ -5,6 +5,7 @@
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
 #import <Metal/Metal.h>
+#include <sys/time.h>
 #include <stdatomic.h>
 #include "world_abi.h"
 #include "oidn.h"
@@ -1286,5 +1287,48 @@ size_t studio_world_read(const uint8_t *path, size_t n, uint64_t from, uint8_t *
         size_t left = d.length > from ? d.length - from : 0;
         memcpy(out, (const uint8_t *)d.bytes + from, MIN(room, left));
         return left;
+    }
+}
+
+// --- records of simulations -----------------------------------------------------------------
+
+// One file each beside the film, oldest thrown away when they get too many.
+static NSString *const records = @".build/soft";
+static NSString *record(uint64_t key) { return [NSString stringWithFormat:@"%@/%016llx", records, key]; }
+static double asked; // when a record wasn't there and had to be worked out
+
+// Copies a record out, as much as fits, and says how many numbers it has. 0 if there is none.
+size_t studio_world_kept(uint64_t key, uint64_t *out, size_t room) {
+    @autoreleasepool {
+        NSString *p = record(key);
+        NSData *d = [NSData dataWithContentsOfFile:p options:NSDataReadingMappedIfSafe error:nil];
+        size_t n = d.length / 8;
+        if (n) memcpy(out, d.bytes, MIN(room, n) * 8);
+        if (n) utimes(p.fileSystemRepresentation, NULL);
+        else {
+            asked = CFAbsoluteTimeGetCurrent();
+            fprintf(stderr, "working out how something soft moves; it is kept for next time\n");
+        }
+        return n;
+    }
+}
+
+void studio_world_keep(uint64_t key, const uint64_t *words, size_t n) {
+    @autoreleasepool {
+        fprintf(stderr, "worked out in %.1f s\n", CFAbsoluteTimeGetCurrent() - asked);
+        NSFileManager *files_ = NSFileManager.defaultManager;
+        [files_ createDirectoryAtPath:records withIntermediateDirectories:YES attributes:nil error:nil];
+        // Without a record the film is still right, only slower to start: a full disk is no reason to stop
+        if (![[NSData dataWithBytesNoCopy:(void *)words length:n * 8 freeWhenDone:NO] writeToFile:record(key) options:NSDataWritingAtomic error:nil]) return;
+        NSMutableArray<NSURL *> *all = [[files_ contentsOfDirectoryAtURL:[NSURL fileURLWithPath:records] includingPropertiesForKeys:@[ NSURLContentModificationDateKey, NSURLFileSizeKey ] options:0 error:nil] mutableCopy];
+        NSDate *(^when)(NSURL *) = ^(NSURL *u) { NSDate *d = nil; [u getResourceValue:&d forKey:NSURLContentModificationDateKey error:nil]; return d ?: NSDate.distantPast; };
+        [all sortUsingComparator:^(NSURL *a, NSURL *b) { return [when(b) compare:when(a)]; }];
+        uint64_t sum = 0;
+        for (NSURL *u in all) {
+            NSNumber *size = nil;
+            [u getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+            sum += size.unsignedLongLongValue;
+            if (sum > 2000000000ull && ![u.lastPathComponent isEqual:record(key).lastPathComponent]) [files_ removeItemAtURL:u error:nil];
+        }
     }
 }

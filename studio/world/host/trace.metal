@@ -686,17 +686,28 @@ static Hit cast(constant World &w, ray r, uint mask, bool any) {
     return t.intersect(r, w.accel, mask);
 }
 
-// How much light gets from p toward d. Glass tints it instead of blocking it.
+// How much light gets from p toward d. Glass tints it instead of blocking it, and the more so the thicker it is.
 static float3 reach(constant World &w, float3 p, float3 d, float far) {
     ray r(p, d, 0, far);
     if (cast(w, r, SEE_SHADOW, true).type != intersection_type::none) return 0;
     float3 pass = 1;
     if (!(w.f.seed.w & FRAME_GLASS)) return pass;
-    for (int k = 0; k < 6; k++) {
+    // The bodies the light is inside of, + 1, and where it went in: soft things may overlap
+    uint within[4] = {0, 0, 0, 0};
+    float from[4];
+    for (int k = 0; k < 12; k++) {
         Hit h = cast(w, r, SEE_GLASS, false);
         if (h.type == intersection_type::none) break;
         Body b = w.bodies[h.instance_id];
-        pass *= sqrt(w.items[b.item].matter.base.rgb * tinted(b.tint)) * 0.94;
+        device const Item &it = w.items[b.item];
+        pass *= sqrt(it.matter.base.rgb * tinted(b.tint)) * 0.94;
+        if (!(it.refs.w & ITEM_THIN)) {
+            int in = 0, room = 0;
+            while (in < 4 && within[in] != h.instance_id + 1) in++;
+            while (room < 4 && within[room] != 0) room++;
+            if (in < 4) { pass *= exp(-it.matter.absorb.rgb * (h.distance - from[in])); within[in] = 0; }
+            else if (room < 4) { within[room] = h.instance_id + 1; from[room] = h.distance; }
+        }
         r.min_distance = h.distance + 2e-6;
         if (r.min_distance >= far) break;
     }

@@ -133,6 +133,16 @@ pub fn Outline.tall(o: Outline, height: f64) -> Outline {
     o.centered().scale(height / std.f64.max(b.3 - b.1, 1e-9))
 }
 
+/// How high it reaches at `x`; its lowest point where there is nothing.
+fn Outline.height(o: Outline, x: f64) -> f64 {
+    let top = o.bounds().1
+    for l in o.loops { for i in 0..l.len() {
+        let (a, b) = (l[i], l[(i + 1) % l.len()])
+        if (a.0 > x) != (b.0 > x) { top = std.f64.max(top, a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0)) }
+    } }
+    top
+}
+
 fn area(l: [(f64, f64)]) -> f64 {
     let s = 0.0
     for i in 0..l.len() {
@@ -202,7 +212,7 @@ fn fill_loops(points: [(f64, f64)], ends: [u64], owner: [u64]) -> Vec<u32> {
     out
 }
 
-priv fn cross(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 { (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) }
+fn cross(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 { (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) }
 priv fn covers(a: (f64, f64), b: (f64, f64), c: (f64, f64), p: (f64, f64)) -> bool { cross(a, b, p) >= 0.0 && cross(b, c, p) >= 0.0 && cross(c, a, p) >= 0.0 }
 
 /// Joins a hole to the ring around it with a two-way cut, giving one loop (Eberly).

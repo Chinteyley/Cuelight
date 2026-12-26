@@ -178,7 +178,7 @@ fn Mesh.put(mut m: Mesh, p: math.Vec3, n: math.Vec3, uv: math.Vec2) -> u32 {
 }
 fn Mesh.tri(mut m: Mesh, a: u32, b: u32, c: u32) { m.tris.push(a); m.tris.push(b); m.tris.push(c) }
 /// Two triangles; corners run counter-clockwise. A side of no length leaves one triangle.
-priv fn Mesh.quad(mut m: Mesh, a: u32, b: u32, c: u32, d: u32) {
+fn Mesh.quad(mut m: Mesh, a: u32, b: u32, c: u32, d: u32) {
     let pa = m.verts[a.to_u64()].p
     let pb = m.verts[b.to_u64()].p
     let pc = m.verts[c.to_u64()].p
@@ -366,6 +366,9 @@ priv fn corners(l: [(f64, f64)]) -> Vec<Corner> {
     out
 }
 
+/// Where the corner is on a rim that far in, or as far as it has room for.
+priv fn Corner.inset(c: Corner, by: f64) -> (f64, f64) { let k = std.f64.min(by, c.room); (c.x + c.ix * k, c.y + c.iy * k) }
+
 /// How far each corner may move in before thin strokes would turn inside out.
 priv fn find_room(mut all: Vec<Vec<Corner>>, want: f64) {
     if want <= 0.0 { return }
@@ -405,22 +408,50 @@ priv fn find_room(mut all: Vec<Vec<Corner>>, want: f64) {
                 all[a][(i + 1) % n].room = std.f64.min(all[a][(i + 1) % n].room, most)
             }
         }
-        // Let the limit ease in along the outline instead of jumping.
-        for _ in 0..4u64 {
-            for i in 0..n {
-                let next = all[a][(i + 1) % n]
-                let c = all[a][i]
-                let l = std.f64.hypot(next.x - c.x, next.y - c.y)
-                all[a][(i + 1) % n].room = std.f64.min(next.room, c.room + l * 0.5)
-            }
-            for k in 0..n {
-                let i = n - 1 - k
-                let next = all[a][(i + 1) % n]
-                let c = all[a][i]
-                let l = std.f64.hypot(next.x - c.x, next.y - c.y)
-                all[a][i].room = std.f64.min(c.room, next.room + l * 0.5)
-            }
+        ease_room(mut all[a])
+    }
+}
+
+/// Lets the limit ease in along the outline instead of jumping.
+priv fn ease_room(mut l: Vec<Corner>) {
+    let n = l.len()
+    for _ in 0..4u64 {
+        for i in 0..n {
+            let next = l[(i + 1) % n]
+            let c = l[i]
+            let far = std.f64.hypot(next.x - c.x, next.y - c.y)
+            l[(i + 1) % n].room = std.f64.min(next.room, c.room + far * 0.5)
         }
+        for k in 0..n {
+            let i = n - 1 - k
+            let next = l[(i + 1) % n]
+            let c = l[i]
+            let far = std.f64.hypot(next.x - c.x, next.y - c.y)
+            l[i].room = std.f64.min(c.room, next.room + far * 0.5)
+        }
+    }
+}
+
+/// Where strokes meet, edges that each have room can still run into each other on their way in, and a face
+/// whose rim crosses itself can't be filled: a triangle ends up across a hole. Those corners stop earlier.
+priv fn keep_apart(mut all: Vec<Vec<Corner>>, want: f64) {
+    if want <= 0.0 { return }
+    for _ in 0..60u64 {
+        // Every side of the rim: its ends, and whose they are
+        let rim: Vec<((f64, f64), (f64, f64), u64, u64)> = []
+        for a in 0..all.len() { for i in 0..all[a].len() {
+            let (c, d) = (all[a][i], all[a][(i + 1) % all[a].len()])
+            rim.push((c.inset(want), d.inset(want), a, i))
+        } }
+        let tight: Vec<(u64, u64)> = []
+        for i in 0..rim.len() { for j in 0..i {
+            let ((p, q, _, _), (r, s, _, _)) = (rim[i], rim[j])
+            if std.f64.max(p.0, q.0) < std.f64.min(r.0, s.0) || std.f64.max(r.0, s.0) < std.f64.min(p.0, q.0) { continue }
+            if cross(p, q, r) * cross(p, q, s) < 0.0 && cross(r, s, p) * cross(r, s, q) < 0.0 { tight.push((rim[i].2, rim[i].3)); tight.push((rim[j].2, rim[j].3)) }
+        } }
+        if tight.is_empty() { return }
+        for (a, i) in tight { for k in [i, (i + 1) % all[a].len()] { all[a][k].room = std.f64.min(all[a][k].room, want) * 0.94 } }
+        for a in 0..all.len() { ease_room(mut all[a]) }
     }
 }
 
@@ -432,6 +463,7 @@ priv fn mesh_slab(outline: Outline, depth: f64, front: f64, back: f64) -> Mesh {
     let all: Vec<Vec<Corner>> = []
     for l in o.loops { all.push(corners(l)) }
     find_room(mut all, std.f64.max(front, back))
+    keep_apart(mut all, std.f64.max(front, back))
 
     // Rings from the front face, over the rounded edge, down the wall, and round to the back.
     let rings: Vec<(f64, f64, f64, f64)> = [] // inset, z, how much the normal faces out, and along z
@@ -483,8 +515,7 @@ priv fn cap(mut m: Mesh, all: [Vec<Corner>], owner: [u64], inset: f64, z: f64, s
     let ends: Vec<u64> = []
     for l in all {
         for c in l {
-            let k = std.f64.min(inset, c.room)
-            pts.push((c.x + c.ix * k, c.y + c.iy * k))
+            pts.push(c.inset(inset))
         }
         ends.push(pts.len())
     }

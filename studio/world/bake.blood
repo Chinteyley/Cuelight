@@ -1,0 +1,142 @@
+/// The record of a simulation: where every corner was, many times a second, so that any moment can be
+/// read without the ones before it. [[jelly]], [[inflate]] and [[cover]] solve once, in the film's setup, and the
+/// record is kept in `.build/soft` under a name made from everything it depends on. The same film finds it
+/// there; a changed one works it out anew.
+namespace world
+
+/// Change this when a solver changes what it answers, so that no film shows an old record.
+priv const SOLVER: u64 = 10
+
+/// A point in metres, as fine as adding up thousands of tiny steps asks for.
+@derive(Copy)
+struct SoftD3 { x: f64, y: f64, z: f64 }
+const SOFT_D0: SoftD3 = SoftD3 { x: 0.0, y: 0.0, z: 0.0 }
+fn soft_d3(x: f64, y: f64, z: f64) -> SoftD3 { SoftD3 { x, y, z } }
+fn SoftD3.of(v: math.Vec3) -> SoftD3 { SoftD3 { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64() } }
+fn SoftD3.vec(a: SoftD3) -> math.Vec3 { v3(a.x, a.y, a.z) }
+fn SoftD3.plus(a: SoftD3, b: SoftD3) -> SoftD3 { SoftD3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+fn SoftD3.minus(a: SoftD3, b: SoftD3) -> SoftD3 { SoftD3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+fn SoftD3.times(a: SoftD3, k: f64) -> SoftD3 { SoftD3 { x: a.x * k, y: a.y * k, z: a.z * k } }
+/// `a` and `k` of `b`.
+fn SoftD3.with(a: SoftD3, b: SoftD3, k: f64) -> SoftD3 { SoftD3 { x: a.x + b.x * k, y: a.y + b.y * k, z: a.z + b.z * k } }
+fn SoftD3.dot(a: SoftD3, b: SoftD3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+fn SoftD3.cross(a: SoftD3, b: SoftD3) -> SoftD3 { SoftD3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
+fn SoftD3.len(a: SoftD3) -> f64 { std.f64.sqrt(a.dot(a)) }
+fn SoftD3.unit(a: SoftD3) -> SoftD3 { let l = a.len(); if l < 1e-30 { SOFT_D0 } else { a.times(1.0 / l) } }
+
+/// `n` points at every step, 21 bits to a number: under a micrometre for anything a film shows. Each step is
+/// packed as soon as it is known: the corner of the box its points are in and how fine they are in it, as
+/// four numbers, and then the points.
+struct SoftBake { n: u64, rate: f64, data: Vec<u64> }
+
+priv const FINEST: f64 = 2097151.0
+priv const BOX: u64 = 4
+
+/// The most points a record may have over all its steps: a gigabyte of them.
+priv const MOST: f64 = 1.2e8
+/// Whether something with so many points can be worked out for so many steps. A short one has to fit too while
+/// it is worked on.
+fn soft_too_many(points: f64, steps: f64) -> bool { !(points * std.f64.max(steps, 120.0) <= MOST) }
+
+fn SoftBake.add(mut b: SoftBake, all: [SoftD3]) {
+    let (low, high) = (soft_d3(1e30, 1e30, 1e30), soft_d3(-1e30, -1e30, -1e30))
+    for p in all {
+        low = soft_d3(std.f64.min(low.x, p.x), std.f64.min(low.y, p.y), std.f64.min(low.z, p.z))
+        high = soft_d3(std.f64.max(high.x, p.x), std.f64.max(high.y, p.y), std.f64.max(high.z, p.z))
+    }
+    let size = high.minus(low)
+    let unit = std.f64.max(std.f64.max(size.x, std.f64.max(size.y, size.z)), 1e-9) / FINEST
+    for x in [low.x, low.y, low.z, unit] { b.data.push(x.to_bits()) }
+    for p in all {
+        let q = p.minus(low).times(1.0 / unit)
+        b.data.push(std.f64.round(q.x).to_u64() | (std.f64.round(q.y).to_u64() << 21) | (std.f64.round(q.z).to_u64() << 42))
+    }
+}
+
+fn SoftBake.steps(b: SoftBake) -> u64 { b.data.len() / (b.n + BOX) }
+
+/// Adds `k` of every point at step `step` to `out`.
+priv fn SoftBake.mix_in(b: SoftBake, step: u64, k: f64, mut out: Vec<SoftD3>) {
+    let from = step * (b.n + BOX)
+    let unit = std.f64.from_bits(b.data[from + 3])
+    let low = soft_d3(std.f64.from_bits(b.data[from]), std.f64.from_bits(b.data[from + 1]), std.f64.from_bits(b.data[from + 2]))
+    for i in 0..b.n {
+        let w = b.data[from + BOX + i]
+        out[i] = out[i].with(soft_d3(low.x + (w & 0x1FFFFF).to_f64() * unit, low.y + ((w >> 21) & 0x1FFFFF).to_f64() * unit, low.z + ((w >> 42) & 0x1FFFFF).to_f64() * unit), k)
+    }
+}
+
+/// Every point at `seconds`: a smooth curve through the steps. Before the first it is the first, after
+/// the last the last.
+fn SoftBake.at(b: SoftBake, seconds: f64) -> Vec<SoftD3> {
+    let last = b.steps() - 1
+    let t = std.f64.clamp(seconds * b.rate, 0.0, last.to_f64())
+    let k = std.num.min(t.to_u64(), last)
+    let w = spline(t - k.to_f64())
+    let (k0, k2, k3) = (if k == 0 { 0 } else { k - 1 }, std.num.min(k + 1, last), std.num.min(k + 2, last))
+    let out = Vec.filled<SoftD3>(b.n, SOFT_D0)
+    b.mix_in(k0, w.0, mut out); b.mix_in(k, w.1, mut out); b.mix_in(k2, w.2, mut out); b.mix_in(k3, w.3, mut out)
+    out
+}
+
+/// The records as plain numbers, for the disk, and back. The last one is made from all the others: None when
+/// any of them isn't what it was.
+fn pack_bakes(all: [SoftBake]) -> Vec<u64> {
+    let out: Vec<u64> = [SOLVER, all.len()]
+    for b in all {
+        for w in [b.n, b.data.len(), b.rate.to_bits()] { out.push(w) }
+        for w in b.data { out.push(w) }
+    }
+    out.push(sum_of(out))
+    out
+}
+priv fn sum_of(w: [u64]) -> u64 { let d = Digest {}; for x in w { d.word(x) }; d.h }
+fn unpack_bakes(w: [u64]) -> Option<Vec<SoftBake>> {
+    if w.len() < 3 { return .None }
+    let end = w.len() - 1
+    if w[0] != SOLVER || w[end] != sum_of(w[0..end]) { return .None }
+    let out: Vec<SoftBake> = []
+    let i: u64 = 2
+    for _ in 0..w[1] {
+        if i + 3 > end { return .None }
+        let (n, len) = (w[i], w[i + 1])
+        if len > end - i - 3 { return .None }
+        out.push(SoftBake { n, rate: std.f64.from_bits(w[i + 2]), data: w[i + 3..i + 3 + len].to_vec() })
+        i += 3 + len
+    }
+    if i == end { .Some(out) } else { .None }
+}
+
+/// Something to work out: a jelly, a balloon, a cloth. [[World.settle]] looks for its record first. `Refused`
+/// is one that can't be, or that no Mac has the memory for: the film stops and says why.
+enum SoftJob { Jelly { it: GelWobbling }, Balloon { it: FoilFilling }, Drape { it: ClothDraped }, Refused { why: str } }
+
+fn SoftJob.key(j: SoftJob) -> u64 {
+    let d = Digest {}
+    d.word(SOLVER)
+    match j { .Jelly { it } => { d.word(1); it.sign(mut d) }, .Balloon { it } => { d.word(2); it.sign(mut d) }, .Drape { it } => { d.word(3); it.sign(mut d) }, .Refused { why } => { d.word(4); d.word(why.len()) } }
+    d.h
+}
+
+/// Works it out, one part to a core. Parts don't touch, so the answer never depends on which is first.
+fn SoftJob.solve(j: SoftJob) -> Vec<SoftBake> needs { std.tasks.Tasks } {
+    match j { .Jelly { it } => it.solve(), .Balloon { it } => it.solve(), .Drape { it } => it.solve(), .Refused { .. } => [] }
+}
+
+/// Whether a record from the disk can be this one's: as many parts, points and steps as it asks for. A balloon
+/// stops early once it is full and still.
+fn SoftJob.fits(j: SoftJob, all: [SoftBake]) -> bool {
+    let (sizes, rate, steps): (Vec<u64>, f64, u64) = match j {
+        .Jelly { it } => ([g.points.len() for g in it.gels], GEL_RATE, (it.when.len() - 1) / GEL_LOOKS + 1)
+        .Balloon { it } => ([f.points.len() for f in it.foils], AIR_RATE, if it.fill.is_empty() { 0 } else { it.fill[0].len() })
+        .Drape { it } => ([it.nx * it.nz], WEAVE_RATE, it.tugs.len())
+        .Refused { .. } => ([], 0.0, 0)
+    }
+    if all.len() != sizes.len() { return false }
+    for i in 0..all.len() {
+        let b: view SoftBake = all[i]
+        if b.n != sizes[i] || b.rate != rate || b.data.len() % (b.n + BOX) != 0 || b.steps() == 0 { return false }
+        if if j is .Balloon { .. } { b.steps() > steps } else { b.steps() != steps } { return false }
+    }
+    true
+}
