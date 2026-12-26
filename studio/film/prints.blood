@@ -1,0 +1,39 @@
+/// What a render leaves for the next one, beside the film's program: `.build/<video>.prints`. The
+/// SHA-256 of the video, then a print for each of its frames.
+namespace film
+
+/// Goes up when the lines below mean something else.
+priv const KIND: str = "cuelight prints 1"
+
+priv fn notes(video: str) -> str {
+    let parts = video.split("/")
+    ".build/${parts[parts.len() - 1]}.prints"
+}
+
+/// The film at `video` as it was last rendered. `.None` when nothing certain is known about it: then
+/// all of it is drawn.
+fn former(video: str) -> Option<draw.Former> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(notes(video)) catch { _ => { return .None } }
+    read_notes(video, text)
+}
+
+fn read_notes(video: str, text: str) -> Option<draw.Former> {
+    let lines = text.split("\n")
+    // Cut short or written halfway, it doesn't end like this.
+    if lines.len() < 5 || lines[0] != KIND || lines[lines.len() - 2] != "end" || lines[lines.len() - 1] != "" { return .None }
+    let prints: Vec<str> = []
+    for i in 2..lines.len() - 2 { prints.push(lines[i].clone()) }
+    .Some(draw.Former { path: video.clone(), sum: lines[1].clone(), prints })
+}
+
+fn write_notes(sum: str, prints: [str]) -> str {
+    let out = "$KIND\n$sum\n"
+    for p in prints { out.push("$p\n") }
+    out.push("end\n")
+    out
+}
+
+/// Notes what was just written to `video`.
+fn note(video: str, prints: [str]) needs { std.sys.Fs, draw.Host } fails { std.sys.IoError } {
+    std.sys.write_text(notes(video), write_notes(draw.sum_of(video), prints))?
+}
