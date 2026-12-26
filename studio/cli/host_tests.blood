@@ -22,6 +22,13 @@ test "a missing value, a wrong number and an unknown flag each fail with the usa
     assert unknown == "2: I don't know what \"--fast\" means here\nUsage: U"
 }
 
+test "a flag where the film should be is said to be in its place" {
+    provide { std.sys.Host } {
+        let why = try { let w = words("--fresh film"); let _ = w.film()?; "" } catch { Stop { why, code } => stopped(Stop { why, code }), std.sys.IoError { path, .. } => path }
+        assert why == "2: name the film before --fresh, or run this inside its folder"
+    }
+}
+
 test "setting a field keeps the others and their order" {
     let v = json("{\"a\": 1, \"b\": {\"c\": \"x\"}, \"d\": null}", "test")?
     assert text_at(v, "b.c") == "x"
