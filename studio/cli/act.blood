@@ -388,7 +388,7 @@ fn filmed(source: str, out: str, from: f64, to: Option<f64>) -> Recorded needs {
 priv fn nth_of(l: std.json.Value, i: u64) -> f64 { if l.at_view(i) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 } }
 
 /// The tracker, compiled when it isn't yet.
-priv fn tracker() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+priv fn tracker() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
     let source = "${home()?}/studio/tools/pose.swift"
     let program = "${cache()}/pose-${sum_of(std.sys.Fs.read(source)?)[0..16]}"
     if std.sys.Fs.exists(program)? { return program }
