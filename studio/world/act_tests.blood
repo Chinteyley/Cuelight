@@ -1,0 +1,295 @@
+/// A made-up dancer on a made-up mascot: a grown-up's long arms, for a body that is all head and belly.
+namespace world
+
+priv fn bone_(name: str, x: f64, y: f64, under: str) -> str { "{\"name\":\"$name\",\"translation\":[$x,$y,0],\"children\":[$under]}" }
+
+/// Hips, chest, head, then arm, forearm, hand, thigh, shin, foot on the left and on the right. `left` and
+/// `right` are how long its forearms are.
+priv fn mascot(left: f64 = 0.2, right: f64 = 0.2) -> std.json.Value fails { std.json.Bad } {
+    let l: Vec<str> = [bone_("hips", 0.0, 0.6, "1,6,12"), bone_("chest", 0.0, 0.3, "2,3,9"), bone_("head", 0.0, 0.3, "")]
+    for (side, k, n) in [("L", 1.0f64, 3u64), ("R", -1.0, 9)] {
+        for b in [
+            bone_("upper_arm.$side", 0.3 * k, 0.15, "${n + 1}"), bone_("forearm.$side", 0.22 * k, 0.0, "${n + 2}"), bone_("hand.$side", if side == "L" { left } else { -right }, 0.0, "")
+            bone_("thigh.$side", 0.15 * k, -0.05, "${n + 4}"), bone_("shin.$side", 0.0, -0.24, "${n + 5}"), bone_("foot.$side", 0.0, -0.23, "")
+        ] { l.push(b.clone()) }
+    }
+    let all = ""
+    for b in l { all = "$all${if all == "" { "" } else { "," }}$b" }
+    std.json.Value.parse("{\"scenes\":[{\"nodes\":[0]}],\"nodes\":[$all]}")?
+}
+
+struct NoBuild { why: str }
+
+/// How big its head and belly are.
+priv fn round_one(g: std.json.Value) -> ActBuild fails { NoBuild } {
+    let b = match act_build_of(g, teddy(), []) { .Ok(b) => b, .Err(why) => fail NoBuild { why } }
+    ActBuild { skull: ActEgg { c: v3(0.0, 1.5, 0.0), r: v3(0.5, 0.45, 0.42) }, belly: ActEgg { c: v3(0.0, 0.72, 0.02), r: v3(0.3, 0.32, 0.26) }, lap: ActEgg { c: v3(0.0, 0.74, 0.02), r: v3(0.3, 0.3, 0.26) }, thick: 0.05, palm: 0.1, grip: 0.08, ..b }
+}
+
+/// Side to side on the half second, stepping on the right and kicking with the left, one hand down across the belly and the other up across the face.
+priv fn dancer(t: f64) -> Vec<math.Vec3> {
+    let (x, y) = (0.08 * sin(t), 0.95 - 0.05 * dip(t * 2.0))
+    let k = 0.5 - 0.5 * std.f64.cos(t * std.f64.TAU)
+    let out = Vec.filled(ACT_JOINTS.len(), math.Vec3.ZERO)
+    for (j, at_) in [(ACT_ROOT, v3(x, y, 0.0)), (ACT_SPINE, v3(x, y + 0.2, 0.0)), (ACT_NECK, v3(x, y + 0.5, 0.0)), (ACT_CROWN, v3(x, y + 0.7, 0.0)), (ACT_NOSE, v3(x, y + 0.7, 0.1))] { out[j] = at_ }
+    for (s, side) in [(0u64, 1.0f64), (1, -1.0)] {
+        // In the air for the other half of every second, and not quite still while it stands, as recordings are
+        let u = t + 0.5 * s.to_f64() - std.f64.floor(t + 0.5 * s.to_f64())
+        let up = if u > 0.5 { std.f64.sin((u - 0.5) * std.f64.TAU) } else { 0.0 }
+        let kick = if s == 0 { up } else { 0.0 }
+        let foot = v3(side * 0.12 + 0.03 * u + 0.05 * up, 0.09 + 0.12 * up + 0.4 * kick, 0.02 * u + 0.5 * kick)
+        out[ACT_HIP + s] = v3(x + side * 0.1, y - 0.02, 0.0)
+        out[ACT_ANKLE + s] = foot; out[ACT_TOE + s] = foot.add(v3(0.0, -0.06, 0.15))
+        out[ACT_KNEE + s] = out[ACT_HIP + s].lerp(foot, 0.5).add(v3(0.0, 0.0, 0.1))
+        out[ACT_SHOULDER + s] = v3(x + side * 0.18, y + 0.47, 0.0)
+        let (upper, fore) = if s == 0 { (v3(0.9 - 1.0 * k, 0.6 * k, 0.3), v3(1.0 - 1.9 * k, 0.5 * k, 0.4)) } else { (v3(-0.9 + 0.8 * k, -0.7 * k, 0.3), v3(-1.0 + 1.9 * k, -0.4 * k, 0.3)) }
+        out[ACT_ELBOW + s] = out[ACT_SHOULDER + s].add(upper.normalize_or_zero().scale(0.28))
+        out[ACT_WRIST + s] = out[ACT_ELBOW + s].add(fore.normalize_or_zero().scale(0.26))
+    }
+    out
+}
+
+priv fn danced_for(seconds: f64) -> Act {
+    let still = dancer(0.0)
+    for s in 0..2u64 { still[ACT_ANKLE + s].y = 0.09; still[ACT_TOE + s].y = 0.03 }
+    let down: [Vec<(f64, f64)>; 2] = [[], []]
+    for i in 0..seconds.to_u64() { let t = i.to_f64(); down[0].push((t, t + 0.5)); down[1].push((t + 0.5, t + 1.0)) }
+    // A little early, a little late
+    let beats = [0.5 * i.to_f64() + 0.05 * std.f64.sin(i.to_f64() * 2.0) for i in 1..(seconds * 2.0).to_u64()]
+    Act { seconds, beats, fps: 30.0, rest: still, frames: [dancer(i.to_f64() / 30.0) for i in 0..((seconds * 30.0).to_u64() + 1)], down: move down }
+}
+
+const LOUD: Playing = Playing { bpm: 120.0, big: 1.3, snappy: 0.4 }
+
+test "hands and a kick go round the head and the belly, and standing feet stand, in the pose that is drawn" {
+    // Also with one forearm longer than the other
+    for (left, right) in [(0.2f64, 0.2f64), (0.32, 0.2), (0.2, 0.32)] {
+        let g = mascot(left, right)?
+        let b = round_one(g)?
+        let act = danced_for(4.0)
+        let p = teddy().fit(act, b, 8.0, LOUD)
+        assert p.faults() == ""
+        let clock = act.clock(LOUD)
+        let (inside, slid, stood_) = (0u64, 0.0f64, 0u64)
+        let was = [math.Vec3.ZERO, math.Vec3.ZERO]
+        let highest = 0.0f32
+        let deepest = 0.0f64
+        let n = (p.seconds * PLAYED_FPS).to_u64()
+        for i in 0..n {
+            let all = resting(g)
+            assert strike(mut all, g, p.pose(8.0 + i.to_f64() / PLAYED_FPS)) == ""
+            let now = pieces(g, all).1
+            let (hips, chest, head) = (now[0], now[1], now[2])
+            let belly = hips.transform_point3(b.belly.c.sub(b.hips)).lerp(chest.transform_point3(b.belly.c.sub(b.chest)), 0.5)
+            for s in 0..2u64 {
+                let (elbow, hand, foot) = (now[4 + 6 * s].translation, now[5 + 6 * s].translation, now[8 + 6 * s].translation)
+                let palm = hand.add(hand.sub(elbow).normalize_or_zero().scale(b.palm.to_f32()))
+                let deep = std.f64.min(b.skull.clear(head.transform_point3(b.skull.c.sub(b.head)), facing_of(head), palm, b.grip).0, b.belly.clear(belly, facing_of(hips).slerp(facing_of(chest), 0.5), palm, b.grip).0)
+                if deep < -0.01 { inside += 1 }
+                deepest = std.f64.max(deepest, -deep)
+                let on = { let t = clock.at(i.to_f64() / PLAYED_FPS); let u = clock.at((i.to_f64() - 1.0) / PLAYED_FPS); i > 0 && act.down[s].any({ r => u >= r.0 && t <= r.1 }) }
+                if on { slid += foot.distance(was[s]).to_f64(); stood_ += 1 }
+                was[s] = foot; highest = std.f32.max(highest, foot.y)
+            }
+        }
+        assert highest > b.foot[0].y + 0.1
+        // Under one frame in a hundred, and under 2 cm a second
+        assert deepest < 0.01
+        assert inside * 100 < n * 2
+        assert stood_ > n / 2 && slid / stood_.to_f64() * PLAYED_FPS < 0.02
+    }
+}
+
+test "feet that brush the floor on their way, in an act that marks no stands, step instead of skating" {
+    let g = mascot()?
+    let b = round_one(g)?
+    let act = danced_for(4.0)
+    act.down = [[], []]
+    for i in 0..act.frames.len() { for s in 0..2u64 { for j in [ACT_ANKLE + s, ACT_TOE + s] { act.frames[i][j].y = std.f32.min(act.frames[i][j].y, act.rest[j].y + 0.015) } } }
+    let p = teddy().fit(act, b, 8.0, LOUD)
+    assert p.faults() == ""
+    let (slid, on, highest) = (0.0f64, 0u64, 0.0f32)
+    let was = [v3(0.0, 9.0, 0.0), v3(0.0, 9.0, 0.0)]
+    let n = (p.seconds * PLAYED_FPS).to_u64()
+    for i in 0..n {
+        let all = resting(g)
+        assert strike(mut all, g, p.pose(8.0 + i.to_f64() / PLAYED_FPS)) == ""
+        let now = pieces(g, all).1
+        for s in 0..2u64 {
+            let foot = now[8 + 6 * s].translation
+            if std.f32.max(foot.y, was[s].y).to_f64() < b.foot[s].y.to_f64() + b.thick * 0.15 { slid += on_the_level(foot.sub(was[s])).length().to_f64(); on += 1 }
+            was[s] = foot; highest = std.f32.max(highest, foot.y)
+        }
+    }
+    // One foot or the other is always down, and what travels is off the ground
+    assert on > n * 9 / 10 && slid / on.to_f64() * PLAYED_FPS < 0.03
+    assert highest > b.foot[0].y + 0.02
+}
+
+/// Standing, `low` metres down in the knees and `held` with the left foot up in front.
+priv fn standing_with(low: f64, held: bool) -> Vec<math.Vec3> {
+    let out = dancer(0.0)
+    for j in 0..ACT_KNEE { out[j].y -= low.to_f32() }
+    for s in 0..2u64 {
+        out[ACT_ANKLE + s] = if held && s == 0 { v3(0.15, 0.6, 0.35) } else { v3(0.25 - 0.5 * s.to_f64(), 0.09, 0.0) }
+        out[ACT_TOE + s] = out[ACT_ANKLE + s].add(v3(0.0, if held && s == 0 { 0.07 } else { -0.06 }, 0.15))
+        out[ACT_KNEE + s] = out[ACT_HIP + s].lerp(out[ACT_ANKLE + s], 0.5).add(v3(0.0, 0.0, 0.1))
+    }
+    out
+}
+
+/// The farthest each foot is drawn from where it is first, and how high it gets.
+priv fn drawn_feet(g: std.json.Value, p: Played) -> [(f64, f64); 2] {
+    let first: Vec<math.Vec3> = []
+    let out = [(0.0f64, 0.0f64), (0.0f64, 0.0f64)]
+    for pose in p.poses {
+        let all = resting(g)
+        assert strike(mut all, g, pose) == ""
+        let now = pieces(g, all).1
+        for s in 0..2u64 {
+            let foot = now[8 + 6 * s].translation
+            if first.len() == s { first.push(foot) }
+            out[s] = (std.f64.max(out[s].0, on_the_level(foot.sub(first[s])).length().to_f64()), std.f64.max(out[s].1, foot.y.to_f64()))
+        }
+    }
+    out
+}
+
+test "feet stay where they are drawn through quick squats that squash the body" {
+    let g = mascot()?
+    let still = standing_with(0.0, false)
+    let act = Act { seconds: 2.0, beats: [], fps: 30.0, rest: still.clone(), frames: [standing_with(0.3 * dip(i.to_f64() / 15.0), false) for i in 0..61u64], down: [[(0.0, 2.0)], [(0.0, 2.0)]] }
+    let p = teddy().fit(act, round_one(g)?, 0.0, Playing { big: 1.3 })
+    assert p.poses.any({ q => q.tall < 0.95 })
+    let feet = drawn_feet(g, p)
+    assert feet[0].0 < 0.005 && feet[1].0 < 0.005 && p.faults() == ""
+}
+
+test "a foot held up is drawn up, and a file that says it stands is found out" {
+    let g = mascot()?
+    let b = round_one(g)?
+    let act = Act { seconds: 2.0, beats: [], fps: 30.0, rest: standing_with(0.0, false), frames: [standing_with(0.0, true) for _ in 0..61u64], down: [[], [(0.0, 2.0)]] }
+    let p = teddy().fit(act, b, 0.0, Playing {})
+    assert p.faults() == "" && drawn_feet(g, p)[0].1 > b.foot[0].y.to_f64() + 0.1
+    act.down[0].push((0.0, 2.0))
+    assert teddy().fit(act, b, 0.0, Playing {}).faults().contains("the dancer holds up")
+}
+
+test "one slide in a long dance is told" {
+    let still = Played { starts: 0.0, seconds: 1.0, hits: [], poses: [Pose.new(), Pose.new()], deep: [0.0], kicked: [0.0], slide: Vec.filled(1000, 0.0), creep: 0.0, sunk: [false] }
+    assert still.faults() == "" && Played { creep: 0.08, ..still }.faults().contains("a foot slides 8")
+}
+
+test "going round is no quicker than the dance" {
+    let b = round_one(mascot()?)?
+    let act = danced_for(4.0)
+    let v = ActLoud { big: 1.3, snappy: 0.4, over: 13.0, face: 0.6 }
+    let d = act.danced(act.clock(LOUD), 240, v)
+    let t = d.trunk(d.ground(act, act.clock(LOUD), b, v), b)
+    for s in 0..2u64 {
+        let raw = d.arm(t, s)
+        let good = raw.around(t)
+        let (hit, before, after) = (0u64, 0.0f64, 0.0f64)
+        for i in 1..d.n {
+            if t.clear(i, raw.palm(b, i), b.grip).0 < -0.02 { hit += 1 }
+            before = std.f64.max(before, raw.tip[i].distance(raw.tip[i - 1]).to_f64()); after = std.f64.max(after, good.tip[i].distance(good.tip[i - 1]).to_f64())
+        }
+        // Without the way round this one would go right through
+        assert hit > 20 && after < before * 1.2
+    }
+}
+
+test "hits land on the half-beats, by a little stretching and never backwards" {
+    let act = danced_for(8.0)
+    let b = round_one(mascot()?)?
+    for h in teddy().fit(act, b, 8.0, Playing { bpm: 126.0, snap: 1.0 }).hits { let k = (h - 8.0) * 4.2; assert std.f64.abs(k - std.f64.floor(k + 0.5)) < 0.002 }
+    let clock = act.clock(Playing { bpm: 126.0, snap: 1.0 })
+    for i in 0..800u64 { let r = (clock.at((i + 1).to_f64() * 0.01) - clock.at(i.to_f64() * 0.01)) * 100.0; assert r > 0.6 && r < 1.5 }
+    // One that falls between two samples by a rounding is still a hit
+    let one = Act { beats: [1.255], ..danced_for(3.0) }
+    let on = teddy().fit(one, b, 0.0, Playing { bpm: 90.0, snap: 1.0 }).hits
+    assert on.len() == 1 && std.f64.abs(on[0] - 4.0 / 3.0) < 1e-6
+    // As it was danced, when there is no tempo to put it on or nobody wants it there
+    for how in [Playing {}, Playing { bpm: 126.0, snap: 0.0 }] { assert act.clock(how).at(3.3) == 3.3 }
+}
+
+test "hits far apart from the start, or from each other, find their half-beats too" {
+    let on = beats_matched([1.39, 1.86, 2.34], 0.25, 3.0)
+    assert on.len() == 4
+    for (p, due) in [(on[1], 1.5f64), (on[2], 2.0), (on[3], 2.5)] { assert std.f64.abs(p.0 - due) < 1e-9 }
+}
+
+test "a little snap moves every hit a little, the last one too" {
+    let act = danced_for(8.0)
+    let last = act.beats.len() - 1
+    let far = [{
+        let p = act.clock(Playing { bpm: 126.0, snap }).pairs
+        let end = p[p.len() - 1]
+        assert end.1 == act.beats[last]
+        std.f64.abs(end.0 - end.1)
+    } for snap in [0.001f64, 0.8, 1.0]]
+    assert far[0] < 0.01 && far[2] > 0.1
+    for q in act.clock(Playing { bpm: 126.0, snap: 0.001 }).pairs { assert std.f64.abs(q.0 - q.1) < 0.01 }
+}
+
+/// How far from side to side its left arm points in 4 seconds.
+priv fn reach_of(act: Act, v: ActLoud) -> f32 {
+    let d = act.danced(act.clock(Playing {}), 240, v)
+    let (lo, hi) = (d.upper[0][0].x, d.upper[0][0].x)
+    for p in d.upper[0] { lo = std.f32.min(lo, p.x); hi = std.f32.max(hi, p.x) }
+    hi - lo
+}
+
+test "bigger is bigger, and 1 with no wind-up is as danced" {
+    let act = danced_for(4.0)
+    let same = reach_of(act, ActLoud { big: 1.0, snappy: 0.0, over: 13.0, face: 0.0 })
+    assert std.f32.abs(reach_of(act, ActLoud { big: 1.3, snappy: 0.0, over: 13.0, face: 0.0 }) / same - 1.3) < 0.01
+    assert reach_of(act, ActLoud { big: 1.0, snappy: 0.4, over: 13.0, face: 0.0 }) > same * 1.05
+}
+
+priv fn shaking(t: f64) -> Pose { Pose { kept: 1.0, ..Pose.new().turn("head", y: 25.0 * sin(t * 2.0)) } }
+
+test "from one dance to the next a full turn doesn't unwind" {
+    let a = teddy()
+    let (round_, front) = (Pose { kept: 1.0, ..Pose.new().turn(a.hips, y: 360.0) }, Pose { kept: 1.0, ..Pose.new().turn(a.hips, y: 0.0) })
+    for k in [0.25f64, 0.5, 0.75] { for p in [round_.toward(front, k), front.toward(round_, k), round_.toward(Pose.new(), k)] { assert std.f32.abs(std.f32.cos(p.holds(a.hips).turn.y * 0.01745329) - 1.0) < 0.001 } }
+    // Nor in what the springs make of it
+    let show = a.alive(0.0, 2.0) { t => if t < 1.0 { round_.clone() } else { front.clone() } }
+    for i in 0..120u64 { assert std.f32.abs(show.at(i.to_f64() / 60.0).holds(a.hips).turn.y - 360.0) < 0.1 && show.at(i.to_f64() / 60.0).holds("ear.L").turn.length() < 0.5 }
+    // Acting still goes round when it says so
+    assert Pose.new().turn(a.hips, y: 360.0).toward(Pose.new(), 0.5).holds(a.hips).turn.y == 180.0
+}
+
+test "alive leaves what was danced alone, and lets the ears swing" {
+    let a = teddy()
+    let show = a.alive(0.0, 2.0) { t => shaking(t) }
+    let swung = 0.0f64
+    for i in 0..120u64 {
+        let t = i.to_f64() / 60.0
+        assert std.f32.abs(show.at(t).holds("head").turn.y - shaking(t).holds("head").turn.y) < 0.05
+        let ear = show.at(t).holds("ear.L").turn
+        swung = std.f64.max(swung, ear.length().to_f64())
+    }
+    assert swung > 2.0
+}
+
+test "a file that is no act says what to do" {
+    for (text, why) in [("{", "isn't an act"), ("{\"act\":2,\"fps\":30}", "make it again"), ("{\"act\":1,\"fps\":30,\"rest\":[0,1],\"frames\":[[0],[0]]}", "damaged")] {
+        let said = match act_of(text) { .Ok(_) => "", .Err(e) => e }
+        assert said.contains(why)
+    }
+}
+
+test "a damaged act is refused, whatever is wrong with it" {
+    let row = "0"
+    for _ in 1..ACT_JOINTS.len() * 3 { row = "$row,0" }
+    let names = ""
+    for j in ACT_JOINTS { names = "$names${if names == "" { "" } else { "," }}\"$j\"" }
+    let good = "{\"act\":1,\"fps\":30,\"joints\":[$names],\"beats\":[0.01,0.05],\"down\":[[[0,0.03]],[]],\"rest\":[$row],\"frames\":[[$row],[$row],[$row]]}"
+    assert act_of(good) is .Ok(_)
+    for (was, now) in [("\"shoulder.L\",\"shoulder.R\"", "\"shoulder.R\",\"shoulder.L\""), ("\"rest\":[0,", "\"rest\":[\"0\","), ("[[0,", "[[\"0\","), ("[0.01,0.05]", "[0.05,0.01]"), ("[0.01,0.05]", "[0.01,5]"), ("[0.01,0.05]", "[-1,0.05]"), ("[0,0.03]", "[0.03,0]"), ("[0,0.03]", "[0]"), ("[0,0.03]", "[0,9]"), ("\"rest\":[0,", "\"rest\":[1e100,"), ("[0.01,0.05]", "null"), ("[[[0,0.03]],[]]", "[null,null]")] {
+        assert good.contains(was)
+        let said = match act_of(good.replace(was, now)) { .Ok(_) => "", .Err(e) => e }
+        assert said.contains("damaged")
+    }
+}

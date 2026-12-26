@@ -6,6 +6,7 @@ Package {
     test_caps: [.Fs, .Env, .Process, .Stdio, .Clock, .Scheduler]
     deps: [
         Dep { name: "cues" },
+        Dep { name: "math", source: .Blood },
         Dep { name: "regex", source: .Blood },
         Dep { name: "studio.audio", caps: [.Fs] },
         Dep { name: "studio.qa", caps: [.Fs, .Env, .Process, .Stdio, .Clock] },
