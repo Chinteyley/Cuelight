@@ -1,0 +1,78 @@
+namespace world
+
+/// How many pixels a point of the canvas, `up` off its plane, is from where the canvas has it.
+priv fn misplaced(f: Flat, w: f64, h: f64, up: f64) -> f64 {
+    let c = f.camera()
+    let worst = 0.0
+    for q in [(0.0f64, 0.0f64), (w, 0.0), (w * 0.5, h * 0.5), (w * 0.2, h), (w, h)] {
+        let p = c.project(f.point(q.0, q.1, up), w, h)
+        worst = std.f64.max(worst, std.f64.hypot(p.0 - q.0, p.1 - q.1))
+    }
+    worst
+}
+
+test "a plane laid anywhere is seen exactly as the canvas, and so is what stands a little off it" {
+    for film in FILMS { for place in [HERE, HERE.pitch(-90.0), at(0.4, 0.7, -0.2).yaw(30.0).pitch(-70.0)] {
+        let f = flat(film.0, film.1, 0.30, place: place)
+        assert misplaced(f, film.0, film.1, 0.0) < 0.1
+        assert misplaced(f, film.0, film.1, 0.010) < 2.5
+    } }
+}
+
+test "a part stands on the plane with its back, as wide as its rectangle" {
+    let f = flat(1080.0, 1350.0, 0.30, place: HERE.pitch(-90.0))
+    let r = draw.rect(100.0, 200.0, 400.0, 300.0)
+    let (low, corner) = (f.on(r, 0.02).point(0.0, 0.0, -0.01), f.on(r, 0.02).point(-f.size(200.0), f.size(150.0), 0.01))
+    let (mid, there) = (f.point(300.0, 350.0), f.point(100.0, 200.0, 0.02))
+    assert std.f64.abs(low.1) < 1e-6 && p_len(p_sub(low, mid)) < 1e-6 && p_len(p_sub(corner, there)) < 1e-6
+}
+
+test "coming down from straight above to one side, the picture turns with the camera and never at once" {
+    let from = flat(1080.0, 1350.0, 0.30, place: HERE.pitch(-90.0)).camera()
+    for turn in [-60.0f64, 0.0, 34.0, 80.0] {
+        let hero = subject(0.2, 0.02, 0.2).framed(1080.0, 1350.0, turn: turn, above: 30.0).camera()
+        assert gap(from.toward(hero, 1.0), hero) < 1e-4
+        let was = from.project((0.05, 0.0, 0.0), 1080.0, 1350.0)
+        for i in 0..=400u64 {
+            let now = from.toward(hero, i.to_f64() / 400.0).project((0.05, 0.0, 0.0), 1080.0, 1350.0)
+            assert std.f64.hypot(now.0 - was.0, now.1 - was.1) < 6.0
+            was = now
+        }
+    }
+}
+
+priv fn painted(mut c: draw.Canvas) {
+    c.fill(draw.ink(draw.hex(0xF2B93B)))
+    c.rect(draw.rect(12.0, 20.0, 30.0, 24.0), draw.ink(draw.hex(0x2B4C7E)))
+}
+/// The drawing itself, or the plane that has it as a display, seen by the plane's camera.
+priv fn seen_flat(solid: bool) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
+    let path = "/tmp/studio-world-test-${std.sys.Clock.now()}.png"
+    let f = draw.Format { w: 64, h: 64, fps: 30, frames: 1 }
+    f.still(0, path) { t, mut c =>
+        if !solid { painted(mut c); return }
+        let p = shot("flat", t, c.w, c.h, samples: 16, denoise: 0.0) { _ =>
+            let table = flat(c.w, c.h, 0.30, place: HERE.pitch(-90.0))
+            let all = draw.rect(0.0, 0.0, c.w, c.h)
+            let s = Scene.new(table.camera(), Sky { level: 0.0 })
+            let face = table.piece("face", all) { mut c => painted(mut c) }
+            s.display(0.30, 0.30, 0.0, .Some(face), 1.0, table.on(all))
+            s
+        }
+        c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
+    }?
+    let got = image.decode(std.sys.Fs.read(path)?.view_of(), image.Caps {})?
+    std.sys.Fs.remove(path)?
+    got.pixels
+}
+
+test "at the hand-off the plane in 3D is the drawing, to two levels, but for the pixels on its edges" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let (a, b) = (seen_flat(false)?, seen_flat(true)?)
+        assert a.len() == b.len()
+        let off: u64 = 0
+        for i in 0..a.len() { if std.num.max(a[i], b[i]) - std.num.min(a[i], b[i]) > 2 { off += 1 } }
+        // The rectangle's outline is 108 pixels of 4096
+        assert off <= 108 * 4
+    }
+}

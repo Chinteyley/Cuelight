@@ -1,0 +1,62 @@
+/// A flat drawing that turns out to be a thing in a room. The canvas becomes a plane in the world, in
+/// metres, and a camera very far away with a very long lens sees that plane exactly as the canvas shows it.
+/// Build the drawing's parts on the plane, start there, and come down to an ordinary lens.
+///
+/// ```blood
+/// let table = flat(c.w, c.h, 0.30, place: HERE.pitch(-90.0))                  // the canvas, 30 cm wide, lying on its back
+/// let card = draw.rect(190.0, 300.0, 700.0, 750.0)                            // the card, in canvas units
+/// let face = table.piece("card", card) { mut c => my_card(mut c) }            // the same function draws it flat
+/// let s = Scene.new(table.camera().toward(hero, kit.dolly(t, 2.0)))
+/// s.add(table.slab(card, 48.0, 0.012), Material { picture: .Some(face), tile: table.tile(card), ..paper() }, table.on(card, 0.012))
+/// ```
+///
+/// Draw the flat version over the shot and fade it out over the first quarter second: nothing moves, and
+/// the light comes on. What stands `z` above the plane is off by about `0.055 z / wide` of the frame at its
+/// edge at 1700 mm: 2 pixels for 1 cm on a 30 cm plane. The camera begins some 18 m away, so keep lamps
+/// and walls out of its way, and no fog.
+namespace world
+
+@derive(Copy)
+pub struct Laid {
+    /// Where the canvas's middle is. As it comes it stands upright and faces +z; `HERE.pitch(-90.0)` lays it on its back.
+    pub place: Place = HERE
+}
+
+/// The canvas as a plane in the world. See [[flat]].
+@derive(Copy)
+pub struct Flat { w: f64, h: f64, k: f64, place: Place }
+
+/// A `w` by `h` canvas as a plane `wide` metres across.
+pub fn flat(w: f64, h: f64, wide: f64, how: Laid = Laid {}) -> Flat { Flat { w, h, k: wide / w, place: how.place } }
+
+/// A length on the canvas in metres: a radius, a line's width.
+pub fn Flat.size(f: Flat, px: f64) -> f64 { px * f.k }
+
+/// Where a point of the canvas is, `up` metres off the plane toward whoever looks at it.
+pub fn Flat.point(f: Flat, x: f64, y: f64, up: f64 = 0.0) -> (f64, f64, f64) { f.place.point((x - f.w * 0.5) * f.k, (f.h * 0.5 - y) * f.k, up) }
+
+/// Turned with the plane, on the middle of `r`. Something `thick` then stands on it with its back.
+pub fn Flat.on(f: Flat, r: draw.Rect, thick: f64 = 0.0, up: f64 = 0.0) -> Place {
+    f.place.then(at((r.cx() - f.w * 0.5) * f.k, (f.h * 0.5 - r.cy()) * f.k, up + thick * 0.5))
+}
+
+/// A rounded rectangle of the canvas as something solid. The radius is in canvas units, like `r`.
+pub fn Flat.slab(f: Flat, r: draw.Rect, radius: f64, thick: f64, edge: f64 = 0.0008) -> Shape { slab(plate(r.w * f.k, r.h * f.k, radius * f.k), thick, edge) }
+
+/// What `paint` draws on the whole canvas, cut down to `r`: a picture for the part that stands there. It is
+/// twice as sharp as the film, as the camera may come close.
+pub fn Flat.piece(f: Flat, name: str, r: draw.Rect, paint: (mut draw.Canvas) -> () fails E) -> draw.Image needs { World } fails E {
+    screen(name, r.w * 2.0, r.h * 2.0) { mut c =>
+        c.scale(2.0)
+        c.shift(-r.x, -r.y)
+        paint(mut c)?
+    }?
+}
+
+/// For [[Material.tile]], so that a [[Flat.piece]] covers its slab once.
+pub fn Flat.tile(f: Flat, r: draw.Rect) -> math.Vec2 { v2(r.w * f.k, r.h * f.k) }
+
+/// The camera that sees the plane as the canvas shows it, edge to edge.
+pub fn Flat.camera(f: Flat, lens: f64 = 1700.0) -> Camera {
+    square_to(f.point(f.w * 0.5, f.h * 0.5), f.point(f.w, f.h * 0.5), f.point(f.w * 0.5, 0.0), f.w, f.h, lens)
+}
