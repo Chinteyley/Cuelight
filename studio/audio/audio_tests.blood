@@ -327,3 +327,48 @@ test "a tuned effect takes the sheet's note on a live palette too" {
         }
     }
 }
+
+/// A quiet ending. Its last chord is six beats long: past the fourth, where the upright has its last word.
+priv fn ending(kit: f64, bass: f64) -> str {
+    ", \"sections\": [{ \"fromFrame\": 0, \"toFrame\": 360, \"drums\": \"none\", \"gain\": $kit }], \"bassline\": [{ \"sample\": 144000, \"durSec\": 1, \"midi\": 36, \"gain\": $bass }], \"chords\": [{ \"fromFrame\": 0, \"toFrame\": 180, \"midi\": [60, 64] }, { \"fromFrame\": 180, \"toFrame\": 360, \"midi\": [60, 64] }]"
+}
+
+test "what has no gain stays silent on the last chord, and nothing builds up to it" {
+    for style in ["live-band", "live-playful"] {
+        let none = live(style, ending(0.0, 0.0))?.plan()?
+        assert none.stamps.len() > 0 && !none.stamps.any { s => s.bus == .Drums || s.bus == .KickTap || s.bus == .Bass }
+        let both = live(style, ending(1.0, 0.26))?.plan()?
+        assert both.stamps.any { s => s.bus == .Drums } && both.stamps.any { s => s.bus == .Bass }
+        // A silent section is no bigger than the one before it: no fill, no build, no cymbals
+        let into = live(style, ", \"sections\": [{ \"fromFrame\": 0, \"toFrame\": 120, \"drums\": \"none\" }, { \"fromFrame\": 120, \"toFrame\": 240, \"drums\": \"drive\", \"gain\": 0 }]")?
+        assert into.plan()?.stamps.is_empty()
+    }
+}
+
+/// The pitch of each part of effect `sfx`, tuned to C, in semitones from wherever that part starts.
+priv fn pitches(sfx: str, pitch: f64) -> Vec<f64> fails { Error } {
+    let chord = ", \"chords\": [{ \"fromFrame\": 0, \"toFrame\": 120, \"midi\": [48, 52, 55], \"instrument\": \"piano\" }]"
+    let plan = live("live-band", chord, "{ \"id\": \"a\", \"sample\": 48000, \"audio\": { \"sfx\": \"$sfx\", \"tunePc\": 0, \"pitch\": $pitch } }")?.plan()?
+    let out: Vec<f64> = []
+    for s in plan.stamps {
+        if s.bus != .Foley { continue }
+        match plan.patches[s.patch] {
+            .Recorded { play } => {
+                let t = plan.archive.takes[play.id]
+                out.push((if t.key > 1 { t.key.to_f64() - t.cents / 100.0 } else { 0.0 }) + 12.0 * std.f64.log2(play.step * SR / plan.archive.rate(play.id)))
+            }
+            .Foley { pitch, .. } => { out.push(12.0 * std.f64.log2(pitch)) }
+            _ => {}
+        }
+    }
+    out
+}
+
+test "an effect's own pitch comes on top of the note it is tuned to" {
+    for sfx in ["ui.pop", "bounce", "confirm.chime", "chimes", "ember.ping", "bell.strike", "glass.tap", "alert.error", "impact.boom", "cinema.hit", "sub.drop"] {
+        let plain = pitches(sfx, 1.0)?
+        let up = pitches(sfx, std.f64.exp2(1.0 / 12.0))?
+        assert plain.len() > 0 && plain.len() == up.len()
+        for i in 0..plain.len() { if std.f64.abs(up[i] - plain[i] - 1.0) > 0.05 { std.r#test.fail_msg("a part of $sfx moves ${up[i] - plain[i]} semitones, not one") } }
+    }
+}

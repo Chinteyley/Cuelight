@@ -32,3 +32,24 @@ test "an archive can't write outside the folder it is opened in" {
         }
     }
 }
+
+test "a killed install's ffmpeg can't write into the recordings of the next one" {
+    provide { std.sys.Host } {
+        let dir = private_dir()?
+        defer { delete_tree(dir) }
+        let bell = studio.audio.Group { instrument: "bell", source: "test", rate: 48000, digest: "", key: "k", from: 0, until: 1 }
+        let archive = studio.audio.Archive {
+            groups: [bell.clone()], paths: ["bell.wav"]
+            takes: [studio.audio.Recording { key: 60, layer: 0, cents: 0.0, gain_db: 0.0, lead: 0, start: 100, frames: 480, loop_from: 0, loop_to: 0 }]
+        }
+        ffmpeg("make a tone", ["-f", "lavfi", "-i", "sine=r=48000:d=0.1", "$dir/bell.wav"])?
+        let raw = staging("$dir/raw")?
+        let kept = "$dir/${archive.file(0)}"
+        // What the old run still has open, under the name both would have used
+        std.sys.Fs.make_dir_all("$dir/instruments/bell")?
+        std.sys.write_text("$kept.part", "still writing")?
+        cut(archive, bell, ["$dir/bell.wav"], raw, dir)?
+        assert read_text("$kept.part")? == "still writing"
+        assert std.sys.Fs.read(kept)?.len() > 480 * 3 && std.sys.Fs.list(raw)?.is_empty()
+    }
+}

@@ -20,6 +20,9 @@ priv struct Part { first: f64, last: f64, level: u64, gain: f64, fill: bool, bre
 @derive(Copy)
 priv struct Beats { origin: f64, len: f64, swing: f64, bar: f64 }
 
+/// How much the kit has going on. At `gain` 0 it is as silent as in `none`, so nothing leads into it either.
+fn Part.kit(x: Part) -> u64 { if x.gain > 0.0 { x.level } else { 0 } }
+
 fn Beats.at(t: Beats, beat: f64) -> f64 { t.origin + beat * t.len }
 
 /// Where sixteenth `step` of the bar at `bar` falls. Off-beats swing, and the sixteenths between
@@ -80,8 +83,8 @@ fn Plan.perform(mut p: Plan, film: Film, who: Ensemble) fails { Error } {
     let parts = read_parts(film, t)?
     if !film.is_muted("sections") {
         for i in 0..parts.len() {
-            let next: u64 = if i + 1 < parts.len() { parts[i + 1].level } else { 0 }
-            let before: u64 = if i > 0 { parts[i - 1].level } else { 0 }
+            let next: u64 = if i + 1 < parts.len() { parts[i + 1].kit() } else { 0 }
+            let before: u64 = if i > 0 { parts[i - 1].kit() } else { 0 }
             p.beat(t, parts[i], before, next, i + 1 == parts.len(), who)
         }
     }
@@ -105,8 +108,10 @@ fn Plan.perform(mut p: Plan, film: Film, who: Ensemble) fails { Error } {
                 continue
             }
             // The last chord of a film whose drums have stopped is where it lands
-            let lands = i + 1 == chords.len() && i > 0 && at is .Some(x) && x.level == 0
-            if lands { p.land(t, h, who, !film.is_muted("sections"), !film.is_muted("bassline")) } else { p.comp(t, h, at ?? Part { first: start, last: end, level: 1, gain: 0.8, fill: false, breath: end }, next_level(parts, end), who) }
+            if i + 1 == chords.len() && i > 0 && at is .Some(x) && x.level == 0 {
+                let bass = bassline.any { b => t.of(b.sample.to_f64()) < end - 0.1 && t.of(b.sample.to_f64() + b.dur_sec * SR) > start + 0.1 }
+                p.land(t, h, who, !film.is_muted("sections") && x.gain > 0.0, !film.is_muted("bassline") && bass)
+            } else { p.comp(t, h, at ?? Part { first: start, last: end, level: 1, gain: 0.8, fill: false, breath: end }, next_level(parts, end), who) }
         }
     }
     if !film.is_muted("bassline") {
@@ -461,7 +466,7 @@ fn Plan.comp(mut p: Plan, t: Beats, h: Harmony, x: Part, next: Option<u64>, who:
 }
 
 /// The last chord: everyone together on the beat, then the room. `kit` and `bass` say whether the
-/// drums and the bass are playing in this film at all.
+/// sheet has the drums and the bass sounding here.
 fn Plan.land(mut p: Plan, t: Beats, h: Harmony, who: Ensemble, kit: bool, bass: bool) {
     let at = t.at(h.from)
     let low = from_low(h.root, 36.0)

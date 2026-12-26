@@ -40,8 +40,8 @@ priv fn fetch_missing(archive: studio.audio.Archive, sources: Vec<studio.audio.S
     got
 }
 
-/// An empty folder in `all` for this run's downloads, in place of what a run that was killed left behind.
-/// It has a name of its own, because a killed run's curl may still be writing under the old one.
+/// An empty folder in `all` for everything this run makes, in place of what a run that was killed left
+/// behind. It has a name of its own, because a killed run's curl may still be writing under the old one.
 fn staging(all: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     delete_tree(all)
     let (pid, nonce) = std.sys.Fs.temp_seed("instruments")
@@ -79,7 +79,15 @@ priv fn fetch_group(archive: studio.audio.Archive, g: studio.audio.Group, source
     if std.enc.hex_str(std.crypto.sha256(std.text.join(sums, "\n"))) != g.digest {
         fail Stop { why: "the ${g.instrument} recordings from ${source.url} aren't the ones that were measured; nothing was kept" }
     }
-    std.sys.Fs.make_dir_all("${cache()}/${studio.audio.ARCHIVE_DIR}${g.instrument}")?
+    cut(archive, g, files, raw, cache())?
+    if source.sha256 == "" { for file in files { delete(file) } }
+}
+
+/// Cuts a group's `files` into the WAVs the engine reads and moves them, whole, into the library in
+/// `home`. They are made in `raw`: the ffmpeg of a run that was killed may still be writing under any
+/// name two runs would share.
+fn cut(archive: studio.audio.Archive, g: studio.audio.Group, files: Vec<str>, raw: str, home: str) needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$home/${studio.audio.ARCHIVE_DIR}${g.instrument}")?
     let at: u64 = 0
     while at < files.len() {
         let end = std.num.min(files.len(), at + CUTS)
@@ -87,17 +95,13 @@ priv fn fetch_group(archive: studio.audio.Archive, g: studio.audio.Group, source
         for i in at..end { args.push("-i"); args.push(files[i].clone()) }
         for i in at..end {
             let t = archive.takes[g.from + i]
-            let cut = "aresample=${g.rate},atrim=start_sample=${t.start}:end_sample=${t.start + t.frames}"
-            for a in ["-map", "${i - at}:a:0", "-af", cut, "-c:a", "pcm_s24le", "-f", "wav", "${cache()}/${archive.file(g.from + i)}.part"] { args.push(a.clone()) }
+            let part = "aresample=${g.rate},atrim=start_sample=${t.start}:end_sample=${t.start + t.frames}"
+            for a in ["-map", "${i - at}:a:0", "-af", part, "-c:a", "pcm_s24le", "$raw/${g.instrument}-$i.wav"] { args.push(a.clone()) }
         }
         ffmpeg("cut ${g.instrument}", args)?
-        for i in at..end {
-            let file = "${cache()}/${archive.file(g.from + i)}"
-            std.sys.Fs.rename("$file.part", file)?
-        }
+        for i in at..end { std.sys.Fs.rename("$raw/${g.instrument}-$i.wav", "$home/${archive.file(g.from + i)}")? }
         at = end
     }
-    if source.sha256 == "" { for file in files { delete(file) } }
 }
 
 /// Opens a zip or a tar into `dir`. The system's own tar, because it refuses an entry that would land
