@@ -1,0 +1,38 @@
+namespace studio.qa
+
+/// A film with this direction (or none), rendered `hold` frames a picture and ending on `plain` ground.
+priv fn made(name: str, direction: str, hold: u64, stands: f64, plain: f64) -> Fingerprint fails { std.json.Bad } {
+    let d = if direction == "" { "" } else { ", \"direction\": $direction" }
+    let f = Fingerprint.of(FilmFiles {
+        name: name.clone(), sheet: "{\"product\": \"$name\", \"bpm\": 120, \"score\": {\"style\": \"$name\"}$d}", resolved: "", code: "let y = kit.spring(t, 9.0)", fonts: [], changed: 0.0, look: .None, cuts_per_min: .None
+        manner: .Some(Manner { moves: Moves { hold, sure: 1.0, stands }, plain })
+    })
+    if f is .Some(f) { return f }
+    fail std.json.Bad { at: 0, expected: "a cue sheet", found: .Null }
+}
+
+priv fn shared(a: Fingerprint, b: Fingerprint) -> Vec<str> { [x.name.clone() for x in a.compare(b) if x.group == "hand" && x.shared] }
+
+test "how a film moves is what it declared, or else what its render shows" {
+    let old = made("old", "", 1, 0.9, 0.9)?
+    assert old.hold == .Some(1) && old.force == .Some("ease") && old.camera == .Some("locked") && old.end_card == .Some("card")
+    let swung = made("swung", "{\"hold\": 5, \"force\": { \"law\": \"swing\", \"length\": 0.3 }, \"camera\": \"rail, down\", \"light\": { \"side\": -40 }}", 1, 0.9, 0.2)?
+    assert swung.hold == .Some(5) && swung.force == .Some("swing") && swung.camera == .Some("rail") && swung.light == .Some(-40.0)
+    assert shared(old, made("other", "", 1, 0.95, 0.8)?) == ["cadence", "force", "camera", "endCard"]
+    assert shared(old, swung) == []
+}
+
+test "films that chose the same movement are too close, and films that never chose are told once" {
+    let way = "{\"hold\": 5, \"force\": \"pose\", \"camera\": \"locked\"}"
+    let twin = Siblings.check(made("a", way, 5, 1.0, 0.1)?, [made("b", way, 5, 1.0, 0.1)?])
+    assert twin.rows[0].flag && twin.lines.any({ l => l.contains("(hand)") })
+    let old = Siblings.check(made("a", "", 1, 1.0, 0.1)?, [made(n, "", 1, 0.3, 0.1)? for n in ["b", "c", "d"]])
+    assert !old.rows.any({ r => r.flag })
+    assert old.findings.any({ f => f.message.contains("a new picture every frame, eased (3/3)") })
+}
+
+test "the plain part of a picture is what lies by its median colour" {
+    let frame: Vec<u8> = []
+    for i in 0..100 { for _ in 0..3 { frame.push(if i < 80 { 240 + (i % 5).to_u8() } else { 20 }) } }
+    assert plain_share(frame) == 0.8
+}

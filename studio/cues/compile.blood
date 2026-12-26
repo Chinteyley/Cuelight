@@ -141,6 +141,7 @@ pub fn compile(source: str, inputs: Inputs = Inputs {}) -> Sheet fails { Error }
         })
     }
     let slug = text(raw, "slug", "")? ?? slug_of(title)
+    let direction = read_direction(raw, "", grid.fps, grid.beat_sec, total_frames, events, sheet_acts)?
     Sheet {
         title: move title
         slug: move slug
@@ -156,6 +157,7 @@ pub fn compile(source: str, inputs: Inputs = Inputs {}) -> Sheet fails { Error }
         master_target_lufs: num(raw, "masterTargetLufs", "")? ?? -13.5
         loops: flag(raw, "loop", "")? ?? false
         treatment: move treatment
+        direction: move direction
         acts: move sheet_acts
         events: move events
         score: move score

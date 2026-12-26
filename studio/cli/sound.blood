@@ -4,8 +4,10 @@ namespace studio.cli
 /// A film's cue sheet: as written, and compiled with the voice takes and music it has right now.
 struct Script { raw: std.json.Value, sheet: cues.Sheet }
 
-fn load_script(dir: str) -> Script needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
-    let source = read_text("$dir/cues.json")?
+fn load_script(dir: str) -> Script needs { std.sys.Fs } fails { Stop, std.sys.IoError } { script_of(dir, read_text("$dir/cues.json")?)? }
+
+/// The same when `source` is what its `cues.json` says.
+fn script_of(dir: str, source: str) -> Script needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
     let manifest = text_or_empty("$dir/assets/voice/manifest.json")?
     let feel = text_or_empty("$dir/assets/music/track-feel.json")?
     try {
@@ -107,6 +109,12 @@ pub fn make_soundtrack(dir: str, library: str) needs { std.sys.Fs, std.sys.Proce
         studio.audio.Error { at, message } => fail Stop { why: "$at: $message" }
         e => fail e
     }
+}
+
+/// Why the sheet's sounds can't be made (a name no library has, a kit its palette can't play), or "".
+/// Whether its files are there is another matter.
+fn unplayable(sheet: cues.Sheet) -> str {
+    try { let _ = studio.audio.Film.from_sheet(sheet)?.recordings()?; "" } catch { studio.audio.Error { at, message } => "$at: $message" }
 }
 
 /// Makes the soundtrack unless it is newer than everything it's made from.
