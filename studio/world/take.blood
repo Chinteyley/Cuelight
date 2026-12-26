@@ -288,13 +288,15 @@ pub fn Take.handheld(k: Take, seconds: f64, much: f64 = 1.0) -> Take { Take { ha
 /// a slower camera than on a wide shot.
 pub fn Take.carry(k: Take, t: f64, over: f64, before: f64 -> Take) -> Take {
     let (a, b) = (before(0.0), before(-0.001))
-    let q = k.coming(a, b, 0.0, over)
-    // A subject with little room beside it would stand held at the edge of it: such a coast is shorter
-    let (safe, most) = (std.f64.min(over, 0.5), over)
+    // A subject with little room beside it would stand held at the edge of it: such a coast is shorter. Told
+    // by where the shot settles, so that it is the same all through it.
+    let still = Take { turn: 0.0, near: 0.0, back: 0.0, side: 0.0, rise: 0.0, drift: 0.0, ..k }
+    let q = still.coming(a, b, 0.0, over)
+    let (safe, most) = (std.f64.min(over, 0.25), over)
     if q.within().drift != q.drift {
         for _i in 0..16u64 {
             let mid = (safe + most) * 0.5
-            q = k.coming(a, b, 0.0, mid)
+            q = still.coming(a, b, 0.0, mid)
             if q.within().drift == q.drift { safe = mid } else { most = mid }
         }
         most = safe
@@ -364,12 +366,13 @@ priv fn Take.spare(k: Take) -> f64 {
 }
 
 /// Two slides may carry the subject further across than it can stand whole: it then stops there gently.
-/// Never short of where it was asked to stand, though: with no drift left it has to be there.
+/// Never short of where it was asked to stand, though: with no drift left it has to be there. And one that
+/// fills the frame may still move a little, for which the camera stands back a little.
 fn Take.within(k: Take) -> Take {
     let room = k.across()
     let at = k.angle.x + k.drift
     let (far, soft) = (std.f64.abs(at), 0.05 * room)
-    let most = std.f64.max(room, std.f64.abs(k.angle.x) + soft)
+    let most = std.f64.max(std.f64.max(room, 0.12), std.f64.abs(k.angle.x) + soft)
     if k.drift == 0.0 || far <= most - soft { return k }
     let held = if far >= most + soft { most } else { far - std.f64.pow(far - most + soft, 2.0) / (4.0 * soft) }
     Take { drift: (if at < 0.0 { -held } else { held }) - k.angle.x, ..k }
