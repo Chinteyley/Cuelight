@@ -44,8 +44,8 @@ test "a whoosh is judged by its crest, a tap by its start" {
 }
 
 /// Two cues, `a` with its sound `sfx` on 90 and another with a click on `b`; what the foley stem and the mix really hold.
-priv fn two(sfx: str, b: u64, foley: [f32], mix: [f32]) -> Sync fails { std.json.Bad } {
-    let film = Film.parse(SHEET.replace("\"click\"}", "\"$sfx\"}").replace("\"visual\": {\"kind\": \"cut\"}}", "\"visual\": {\"kind\": \"cut\"}}, {\"id\": \"other\", \"frame\": $b, \"t\": 1.6, \"audio\": {\"sfx\": \"click\"}, \"visual\": {\"kind\": \"cut\"}}"))?
+priv fn two(sfx: str, b: u64, foley: [f32], mix: [f32], loose: u64 = 2) -> Sync fails { std.json.Bad } {
+    let film = Film.parse(SHEET.replace("\"click\"}", "\"$sfx\"}").replace("\"visual\": {\"kind\": \"cut\"}}", "\"visual\": {\"kind\": \"cut\"}}, {\"id\": \"other\", \"frame\": $b, \"t\": 1.6, \"sync\": {\"toleranceFrames\": $loose}, \"audio\": {\"sfx\": \"click\"}, \"visual\": {\"kind\": \"cut\"}}"))?
     let still = Vec.filled<f64>(180, 0.0)
     Sync.check(film, Motion { level: still.clone(), mean: still, boxes: [[], []] }, Tracks { foley: .Some([x for x in foley]), mix: [x for x in mix], voice: .None, score: .None }, 180, true)
 }
@@ -82,6 +82,12 @@ test "a sound that is missing or late fails with a neighbour close by, too" {
     let early = hits([(95, 0.8)])
     for i in 0..early.len() { early[i] += drum[i] }
     assert two("click", 96, hits([(90, 0.1), (95, 0.8)]), early)?.rows[0].status == .Fail
+    // The same with a neighbour that is allowed three frames
+    let loose = hits([(95, 0.8)])
+    for i in 0..loose.len() { loose[i] += drum[i] }
+    assert two("click", 98, hits([(90, 0.08), (95, 0.8)]), loose, 3)?.rows[0].status == .Fail
+    let both = hits([(90, 0.08), (95, 0.8)])
+    assert two("click", 98, both, both, 3)?.fails == 0
     // One click between two cues is only one of them
     let one = hits([(92, 0.5)])
     assert two("click", 94, one, one)?.fails == 1

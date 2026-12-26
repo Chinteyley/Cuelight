@@ -143,17 +143,17 @@ priv struct Ear {
     voice: Option<Envelopes>
     /// Frames each spoken line covers.
     lines: Vec<(i64, i64)>
-    /// The frames other sounds are put on.
-    struck: Vec<i64>
+    /// The frames other sounds are put on, and how many frames early each may be.
+    struck: Vec<(i64, i64)>
 }
 
 /// The frames round a cue in which no other cue sounds: a loud neighbour must not pass for it. What the
 /// cue's own tolerance allows is always in, short of the neighbour's frame.
 priv fn Ear.alone(ear: Ear, e: Film.Event) -> (i64, i64) {
     let (lo, hi) = (e.frame - 18, e.frame + 18)
-    for f in ear.struck {
+    for (f, early) in ear.struck {
         if f < e.frame { lo = std.num.max(lo, std.num.min(f + 3, std.num.max(e.frame - e.tolerance, f + 1))) }
-        if f > e.frame { hi = std.num.min(hi, std.num.max(f - 3, std.num.min(e.frame + e.tolerance, f - 1))) }
+        if f > e.frame { hi = std.num.min(hi, std.num.max(f - early - 1, std.num.min(e.frame + e.tolerance, f - 1))) }
     }
     (lo, hi)
 }
@@ -226,7 +226,7 @@ priv fn judge_audio(mut v: Verdict, mut taken: Vec<(i64, i64)>, ear: Ear, tracks
     let stem = stem_attack(ear, e, speech)
     if !speech && ear.foley.is_some() { if stem.frame is .Some(at) {
         // One hit can't be two cues, unless they are as good as together
-        if taken.any({ t => t.0 == at && gap(t.1 - e.frame) > 2 }) { stem = NONE } else { taken.push((at, e.frame)) }
+        if taken.any({ t => t.0 == at && gap(t.1 - e.frame) > 2 }) { stem = NONE } else if gap(stem.delta) <= tol + 1 { taken.push((at, e.frame)) }
     } }
     let on_stem = stem.frame.is_some() && gap(stem.delta) <= tol
     let ad = heard.delta
@@ -301,7 +301,7 @@ priv fn judge_audio(mut v: Verdict, mut taken: Vec<(i64, i64)>, ear: Ear, tracks
     let at = stem.frame ?? e.frame
     // Up to the next sound, which may be a little early: that one being there proves nothing about this one
     let next = at + 10
-    if !speech { for f in ear.struck { if f > at { next = std.num.min(next, std.num.max(f - 2, at + 1)) } } }
+    if !speech { for (f, early) in ear.struck { if f > at { next = std.num.min(next, std.num.max(f - early, at + 1)) } } }
     let .Some(g) = carried(stem_audio, tracks.mix, at, ear.per_frame, ear.rate, (next - at).to_u64()) else { return }
     if g < 0.15 {
         v.fail = true
@@ -352,8 +352,8 @@ pub fn Sync.check(film: Film, motion: Motion, tracks: Tracks, frames: u64, audio
     requires motion.level.len() == frames && motion.mean.len() == frames && motion.boxes.len() == film.events.len() {
     let fps = film.fps.to_f64()
     let lines: Vec<(i64, i64)> = []
-    let struck: Vec<i64> = []
-    for e in film.events { if e.audio is .Some(a) { if a.speech { lines.push((e.frame, e.end_frame)) } else { struck.push(e.frame) } } }
+    let struck: Vec<(i64, i64)> = []
+    for e in film.events { if e.audio is .Some(a) { if a.speech { lines.push((e.frame, e.end_frame)) } else { struck.push((e.frame, std.num.max(e.tolerance, 2))) } } }
     let voice: Option<Envelopes> = .None
     if tracks.voice is .Some(y) { if lines.len() > 0 { voice = .Some(Envelopes.of(y, film.rate, film.fps, frames)) } }
     let foley: Option<Envelopes> = .None
