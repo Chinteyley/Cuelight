@@ -1,0 +1,143 @@
+/// `cue instruments`: the recordings behind the live palettes, fetched once into the cache folder.
+///
+/// Every file is pinned: a git commit or an archive's sha256 says which one, and the sha256 of what
+/// arrives has to be the one it was measured with. Only then is it cut, into a WAV the engine reads.
+namespace studio.cli
+
+priv const NO_INSTRUMENTS: str = "this film plays recorded instruments, and they aren't on this machine yet. Run `cue instruments` once: it downloads 620 MB and keeps 540 MB in the cache folder"
+
+/// Files ffmpeg cuts in one go.
+priv const CUTS: u64 = 24
+
+pub fn instruments(move args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let w = Words { list: args }
+    w.done("cue instruments")?
+    let archive = studio.audio.Archive.new()
+    let sources = studio.audio.sources()
+    std.sys.Fs.make_dir_all(cache())?
+    // Two at once would download everything twice; the second waits, and finds it all here
+    let got = std.sys.Fs.with_lock("${cache()}/instruments.lock", .Exclusive) { => fetch_missing(archive, sources)? }?
+    let text = "The recordings Cuelight's live palettes play. All free for commercial use without credit.\n\n"
+    for s in sources { text.push("${s.name}\n  ${s.url}\n  ${s.licence}\n") }
+    std.sys.write_text("${cache()}/${studio.audio.ARCHIVE_DIR}SOURCES.txt", text)?
+    say(if got == 0 { "every instrument is here: ${cache()}/instruments" } else { "$got recordings -> ${cache()}/instruments" })?
+}
+
+/// Fetches every instrument that isn't whole, and says how many recordings that was.
+priv fn fetch_missing(archive: studio.audio.Archive, sources: Vec<studio.audio.Source>) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let raw = staging("${cache()}/instruments.raw")?
+    defer delete_tree(raw)
+    let got: u64 = 0
+    for g in archive.groups {
+        let missing = false
+        for id in g.from..g.until { if !std.sys.Fs.exists("${cache()}/${archive.file(id)}")? { missing = true } }
+        if !missing { continue }
+        let .Some(from) = sources.find_index({ s => s.name == g.source }) else { fail Stop { why: "${g.instrument} has no source called ${g.source}" } }
+        say("${g.instrument}: ${g.until - g.from} recordings")?
+        fetch_group(archive, g, sources[from], raw)?
+        got += g.until - g.from
+    }
+    got
+}
+
+/// An empty folder in `all` for everything this run makes, in place of what a run that was killed left
+/// behind. It has a name of its own, because a killed run's curl may still be writing under the old one.
+fn staging(all: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    delete_tree(all)
+    let (pid, nonce) = std.sys.Fs.temp_seed("instruments")
+    let dir = "$all/$pid-$nonce"
+    std.sys.Fs.make_dir_all(dir)?
+    dir
+}
+
+priv fn fetch_group(archive: studio.audio.Archive, g: studio.audio.Group, source: studio.audio.Source, raw: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let files: Vec<str> = []
+    if source.sha256 == "" {
+        // Named by number: nothing on disk is called what a stranger called it
+        let dir = "$raw/${source.name}"
+        std.sys.Fs.make_dir_all(dir)?
+        let wanted: Vec<(str, str)> = []
+        for id in g.from..g.until {
+            wanted.push(("${source.url}/${url_path(archive.paths[id])}", "$dir/$id"))
+            files.push("$dir/$id")
+        }
+        download(wanted)?
+    } else {
+        let packed = "$raw/${source.name}.archive"
+        let dir = "$raw/${source.name}"
+        if !std.sys.Fs.exists(packed)? {
+            std.sys.Fs.make_dir_all(dir)?
+            download([(source.url.clone(), packed.clone())])?
+            if std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read(packed)?)) != source.sha256 { delete(packed); fail Stop { why: "${source.url} isn't the file it was; nothing was kept" } }
+            let done = unpack(packed, dir)
+            if !done.ok { fail Stop { why: "couldn't open ${source.url}: ${done.err.trim()}" } }
+        }
+        for id in g.from..g.until { files.push("$dir/${archive.paths[id]}") }
+    }
+    let sums: Vec<str> = []
+    for file in files { sums.push(std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read(file)?))) }
+    if std.enc.hex_str(std.crypto.sha256(std.text.join(sums, "\n"))) != g.digest {
+        fail Stop { why: "the ${g.instrument} recordings from ${source.url} aren't the ones that were measured; nothing was kept" }
+    }
+    cut(archive, g, files, raw, cache())?
+    if source.sha256 == "" { for file in files { delete(file) } }
+}
+
+/// Cuts a group's `files` into the WAVs the engine reads and moves them, whole, into the library in
+/// `home`. They are made in `raw`: the ffmpeg of a run that was killed may still be writing under any
+/// name two runs would share.
+fn cut(archive: studio.audio.Archive, g: studio.audio.Group, files: Vec<str>, raw: str, home: str) needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$home/${studio.audio.ARCHIVE_DIR}${g.instrument}")?
+    let at: u64 = 0
+    while at < files.len() {
+        let end = std.num.min(files.len(), at + CUTS)
+        let args: Vec<str> = []
+        for i in at..end { args.push("-i"); args.push(files[i].clone()) }
+        for i in at..end {
+            let t = archive.takes[g.from + i]
+            let part = "aresample=${g.rate},atrim=start_sample=${t.start}:end_sample=${t.start + t.frames}"
+            for a in ["-map", "${i - at}:a:0", "-af", part, "-c:a", "pcm_s24le", "$raw/${g.instrument}-$i.wav"] { args.push(a.clone()) }
+        }
+        ffmpeg("cut ${g.instrument}", args)?
+        for i in at..end { std.sys.Fs.rename("$raw/${g.instrument}-$i.wav", "$home/${archive.file(g.from + i)}")? }
+        at = end
+    }
+}
+
+/// Opens a zip or a tar into `dir`. The system's own tar, because it refuses an entry that would land
+/// anywhere else: through `..`, through a link, or by a full path.
+fn unpack(packed: str, dir: str) -> Ran needs { std.sys.Process } { quiet("/usr/bin/tar", ["-xf", packed.clone(), "-C", dir.clone()]) }
+
+/// Fetches each `(url, file)`, several at a time.
+priv fn download(wanted: Vec<(str, str)>) needs { std.sys.Process } fails { Stop, std.sys.IoError } {
+    let c = std.sys.command("curl")
+    for a in ["-q", "--parallel", "--parallel-max", "12", "--config", "-"] { std.sys.arg(mut c, a) }
+    let config = ""
+    for i in 0..wanted.len() {
+        // Each file is its own request, so each needs its own settings
+        if i > 0 { config.push("next\n") }
+        config.push("silent\nshow-error\nfail\nlocation\ngloboff\nretry = 5\nretry-all-errors\nconnect-timeout = 20\nspeed-limit = 1000\nspeed-time = 30\nmax-time = 600\nproto = \"=https\"\nurl = ${curl_quoted(wanted[i].0)}\noutput = ${curl_quoted(wanted[i].1)}\n")
+    }
+    let child = std.sys.spawn_stdin(c) catch { std.sys.IoError { kind, .. } => fail Stop { why: "can't run curl: $kind" } }
+    child.write_all(std.bytes.of_str(config)) catch { std.sys.IoError { .. } => {} }
+    let done = child.close()?
+    // It says the same for every file it was fetching
+    let said = done.stderr.trim().split("\n")
+    if !(done.status is .Code { code: 0 }) { fail Stop { why: "couldn't fetch the instruments: ${said[said.len() - 1]}. Run `cue instruments` again; it carries on where it stopped" } }
+}
+
+/// A path as a URL spells it: a sharp is `#`, and folders have spaces.
+fn url_path(path: str) -> str {
+    let out = ""
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '.' || c == '-' || c == '_'
+        if plain { out.push(path[i..i + 1]) } else { out.push("%${hex_digit(c / 16)}${hex_digit(c % 16)}") }
+    }
+    out
+}
+
+priv fn hex_digit(x: u8) -> str {
+    let digits = "0123456789ABCDEF"
+    digits[x.to_u64()..x.to_u64() + 1].clone()
+}

@@ -1,0 +1,600 @@
+/// How the live palettes play a score: the same sections, chords, bass and melody every palette
+/// gets, given to players. A section's pattern says how much is going on, and that decides who
+/// plays and how busily.
+namespace studio.audio
+
+/// The palettes played on recorded instruments.
+@derive(Copy, Eq)
+pub enum Ensemble {
+    /// Drum kit, picked bass, piano, hand percussion, strings and brass.
+    Band
+    /// Upright bass, brushes, pizzicato, marimba and clarinet.
+    Playful
+}
+
+/// A section on the beat grid. `level` is how much is going on: `0` nothing, `5` everything.
+@derive(Copy)
+priv struct Part { first: f64, last: f64, level: u64, gain: f64, fill: bool, breath: f64 }
+
+/// Beats to samples.
+@derive(Copy)
+priv struct Beats { origin: f64, len: f64, swing: f64, bar: f64 }
+
+/// How much the kit has going on. At `gain` 0 it is as silent as in `none`, so nothing leads into it either.
+fn Part.kit(x: Part) -> u64 { if x.gain > 0.0 { x.level } else { 0 } }
+
+fn Beats.at(t: Beats, beat: f64) -> f64 { t.origin + beat * t.len }
+
+/// Where sixteenth `step` of the bar at `bar` falls. Off-beats swing, and the sixteenths between
+/// lag a little, as hands do.
+fn Beats.step(t: Beats, bar: f64, step: u64) -> f64 {
+    let late = match step % 4 { 0 => 0.0, 2 => t.swing * 0.5, _ => t.swing * 0.25 + 0.025 }
+    t.at(bar + step.to_f64() / 4.0 + late)
+}
+
+/// The beat a sample falls on. The sheet's times are whole frames, up to 8 ms off the grid the
+/// drums play on, so a time that close to a sixteenth means that sixteenth.
+fn Beats.of(t: Beats, sample: f64) -> f64 {
+    let b = (sample - t.origin) / t.len
+    let whole = std.f64.floor(b + 0.1)
+    let grid: [f64; 7] = [0.0, 0.25 + t.swing * 0.25, 0.25, 0.5 + t.swing * 0.5, 0.5, 0.75 + t.swing * 0.25, 0.75]
+    for part in grid {
+        if std.f64.abs(b - whole - part) * t.len < 420.0 { return whole + part }
+    }
+    b
+}
+
+priv fn level_of(pattern: str) -> Option<u64> {
+    match pattern {
+        "none" => .Some(0)
+        "heartbeat" => .Some(1)
+        "half" => .Some(2)
+        "groove" | "broken" => .Some(3)
+        "four" => .Some(4)
+        "drive" => .Some(5)
+        _ => .None
+    }
+}
+
+priv fn read_parts(film: Film, t: Beats) -> Vec<Part> fails { Error } {
+    let spf = film.samples_per_frame.to_f64()
+    let out: Vec<Part> = []
+    for s in film.sections {
+        let .Some(level) = level_of(s.drums) else {
+            fail Error { at: "score.sections", message: "a live palette plays its own kit; \"${s.drums}\" isn't one of: none, heartbeat, half, groove, broken, four, drive" }
+        }
+        let first = std.f64.floor(t.of(s.from.to_f64() * spf) + 0.5)
+        let last = std.f64.floor(t.of(s.to.to_f64() * spf) + 0.5)
+        // Where a breath empties the end of this section, a fill has nothing to say
+        let breath = last
+        for d in film.dynamics {
+            let from = t.of((d.from * film.samples_per_frame).to_f64())
+            let to = t.of((d.to * film.samples_per_frame).to_f64())
+            if d.gain_db < -3.0 && std.f64.abs(to - last) < 0.3 && from > first { breath = std.f64.floor(from + 0.5) }
+        }
+        out.push(Part { first, last, level, gain: s.gain, fill: s.fill, breath })
+    }
+    out
+}
+
+/// Plays the whole score.
+fn Plan.perform(mut p: Plan, film: Film, who: Ensemble) fails { Error } {
+    let t = Beats { origin: film.offset_sec * SR, len: 60.0 / film.bpm * SR, swing: p.palette.swing, bar: film.beats_per_bar.to_f64() }
+    let parts = read_parts(film, t)?
+    if !film.is_muted("sections") {
+        for i in 0..parts.len() {
+            let next: u64 = if i + 1 < parts.len() { parts[i + 1].kit() } else { 0 }
+            let before: u64 = if i > 0 { parts[i - 1].kit() } else { 0 }
+            p.beat(t, parts[i], before, next, i + 1 == parts.len(), who)
+        }
+    }
+    // A player told `gain` 0 doesn't play: the least a hand can do is still a sound
+    let chords = film.chords.filter { c => c.gain > 0.0 && !c.midi.is_empty() }
+    let bassline = film.bassline.filter { b => b.gain > 0.0 }
+    let melody = film.melody.filter { m => m.gain > 0.0 }
+    if !film.is_muted("chords") {
+        for i in 0..chords.len() {
+            let c = chords[i]
+            let from = c.from * film.samples_per_frame.to_i64()
+            if c.instrument is .Some(name) {
+                if !is_recorded(name) { p.chord(from, (c.to - c.from).to_f64() / film.fps.to_f64(), c.midi, c.gain, name)?; continue }
+            }
+            let start = t.of(from.to_f64())
+            let end = t.of((c.to * film.samples_per_frame.to_i64()).to_f64())
+            let at = part_at(parts, start)
+            let h = Harmony { from: start, to: end, midi: c.midi.clone(), root: c.root ?? c.midi[0], gain: c.gain / 0.21 }
+            if c.instrument is .Some(name) {
+                for m in c.midi { p.strike(name, t.at(start), 0.6, Touch { midi: m, hold: (end - start) * t.len / SR, gain: h.gain }) }
+                continue
+            }
+            // The last chord of a film whose drums have stopped is where it lands
+            if i + 1 == chords.len() && i > 0 && at is .Some(x) && x.level == 0 {
+                let bass = bassline.any { b => t.of(b.sample.to_f64()) < end - 0.1 && t.of(b.sample.to_f64() + b.dur_sec * SR) > start + 0.1 }
+                p.land(t, h, who, !film.is_muted("sections") && x.gain > 0.0, !film.is_muted("bassline") && bass)
+            } else { p.comp(t, h, at ?? Part { first: start, last: end, level: 1, gain: 0.8, fill: false, breath: end }, next_level(parts, end), who) }
+        }
+    }
+    if !film.is_muted("bassline") {
+        for i in 0..bassline.len() {
+            let b = bassline[i]
+            if b.instrument is .Some(name) { if !is_recorded(name) { p.bass(b.sample, b.dur_sec, midi_hz(b.midi), b.midi, b.gain, name)?; continue } }
+            let beat = t.of(b.sample.to_f64())
+            let level = level_at(parts, beat)
+            let force = std.f64.clamp(b.gain / 0.26 * (0.5 + 0.1 * level.to_f64()), 0.1, 1.0)
+            let name = b.instrument ?? (if who == .Playful { "upright" } else { "bass" })
+            p.strike(name, t.at(beat), force, Touch { bus: .Bass, midi: b.midi, hold: b.dur_sec, release: if i + 1 == bassline.len() { .Some(1.2) } else { .None }, loose: 5.0 })
+            // Under the fullest sections a plain low sine holds what a string can't
+            if who == .Band && level >= 4 {
+                let id = p.patch(Patch.SubBass { hz: midi_hz(b.midi), sec: b.dur_sec })
+                p.centred(.Bass, nearest(t.at(beat)), id, 0.07 * force)
+            }
+        }
+    }
+    if !film.is_muted("melody") {
+        for i in 0..melody.len() {
+            let m = melody[i]
+            if m.instrument is .Some(name) { if !is_recorded(name) { p.lead(m.sample, m.dur_sec, m.midi, m.gain, m.pan, name)?; continue } }
+            let beat = t.of(m.sample.to_f64())
+            if m.instrument is .Some(name) {
+                p.tune(t, melody, i, name)
+            } else {
+                p.hook(t, beat, m, level_at(parts, beat), who)
+            }
+        }
+    }
+}
+
+/// Whether a note may name `instrument`: one with pitches of its own.
+priv fn is_recorded(instrument: str) -> bool {
+    for name in RECORDED { if name == instrument { return true } }
+    false
+}
+
+priv const RECORDED: [str; 21] = [
+    "piano", "glock", "marimba", "vibraphone", "vibraphone-hard", "kalimba", "violins", "violins-spic", "violins-pizz", "violas", "violas-pizz", "cellos", "cellos-spic"
+    "horn", "trombone-stab", "trumpet-stab", "clarinet", "clarinet-sus", "bassoon", "bass", "upright"
+]
+
+priv fn part_at(parts: Vec<Part>, beat: f64) -> Option<Part> {
+    for x in parts { if beat >= x.first - 0.1 && beat < x.last - 0.1 { return .Some(x) } }
+    .None
+}
+
+priv fn level_at(parts: Vec<Part>, beat: f64) -> u64 { if part_at(parts, beat) is .Some(x) { x.level } else { 1 } }
+
+priv fn next_level(parts: Vec<Part>, beat: f64) -> Option<u64> { if part_at(parts, beat) is .Some(x) { .Some(x.level) } else { .None } }
+
+// ── Drums ──
+
+/// A bar of one instrument: a digit is a stroke that hard, sixteenth by sixteenth.
+priv struct Line { instrument: str, steps: str, gain: f64 = 1.0, midi: f64 = 0.0 }
+
+priv fn line(instrument: str, steps: str) -> Line { Line { instrument: instrument.clone(), steps: steps.clone() } }
+
+/// What the kit plays in a bar. `odd` is every second bar, which answers the first.
+priv fn bar_lines(who: Ensemble, level: u64, odd: bool) -> Vec<Line> {
+    if who == .Playful {
+        return match level {
+            0 => []
+            1 => [line("snap", "....6.......6..."), line("brush-hat", if odd { "..4...4...4..34." } else { "..4...4...4...4." })]
+            2 => [
+                line("kick", if odd { "6.........5....." } else { "6.......5......." }), line("brush", if odd { "....6......36..." } else { "....6..3....6..." })
+                line("snap", "....6.......6..."), line("brush-hat", "5.4.6.4.5.4.6.4.")
+            ]
+            3 => [
+                line("kick", if odd { "7.....4.6.5....." } else { "7.......6......4" }), line("brush", if odd { "....7..3.3..7.3." } else { "....7..3.3..7..3" })
+                line("snap", "....7.......7..."), line("brush-hat", "6.436.436.436.43")
+                Line { instrument: "conga", steps: if odd { "..5....5..5....." } else { "..5.......5..5.." }, gain: 0.8, midi: 1.0 }
+            ]
+            _ => [
+                line("kick", if odd { "8.....5.7.6....." } else { "8.......7.....5." }), line("brush", if odd { "....8..3.3..8.35" } else { "....8..3.3..8..3" })
+                line("claps", "....7.......7..."), line("snap", "....7.......7..."), line("brush-hat", "7.547.547.547.54"), line("tambourine", "..6...6...6...6.")
+                Line { instrument: "conga", steps: if odd { "..6..5.6..6..5.." } else { "..6....6..6..6.." }, gain: 0.9, midi: 1.0 }
+            ]
+        }
+    }
+    match level {
+        0 => []
+        1 => [
+            line("kick", if odd { "7.........5....." } else { "7..............." }), line("snap", if odd { "....7.......7..5" } else { "....7.......7..." })
+            line("shaker", "4.3.5.3.4.3.5.3.")
+        ]
+        2 => [
+            line("kick", if odd { "8.....5...7....." } else { "8.........7....." }), line("rim", if odd { "....7..3....7.3." } else { "....7.......7..3" })
+            line("snap", "....7.......7..."), line("shaker", "5243524352435243")
+            Line { instrument: "conga", steps: if odd { "...5....5....5.." } else { "...5......5..5.." }, midi: 1.0 }
+            Line { instrument: "conga", steps: "......5.......6.", midi: 0.0 }
+        ]
+        3 => [
+            line("kick", if odd { "9.....6.7.6....." } else { "9......67......." }), line("snare", if odd { "....8..2.2..8.23" } else { "....8..2.2..8..2" })
+            line("clap", "....7.......7..."), line("hat", if odd { "7.5.7.537.5.7.5." } else { "7.5.7.5.7.537.5." }), line("shaker", "5243624352436243")
+            Line { instrument: "conga", steps: if odd { "...6..5.6....6.." } else { "...6....6.6..6.." }, midi: 1.0 }
+            Line { instrument: "conga", steps: "......6.......7.", midi: 0.0 }
+        ]
+        4 => [
+            line("kick", if odd { "9...8...9...8.6." } else { "9...8...9...8..." }), line("snare", if odd { "....9..2.2..9.23" } else { "....9..2.2..9..2" })
+            line("claps", "....8.......8..."), line("clap", "....7.......7..."), line("hat", "7353735373537353"), line("hat-open", "..7...7...7...7.")
+            line("tambourine", "4.6.4.6.4.6.4.6."), line("shaker", "6354635463546354")
+            Line { instrument: "conga", steps: if odd { "...6..6.6..6.6.." } else { "...6....6.6..6.." }, midi: 1.0 }
+        ]
+        _ => [
+            line("kick", if odd { "9...8..69...8.7." } else { "9...8...9..68..." }), line("snare", if odd { "....9..2.3..9.35" } else { "....9..3.2..9..3" })
+            line("claps", "....9.......9..."), line("clap", "....8.......8..."), line("hat", "8463846384638463"), line("hat-open", "..8...8...8...8.")
+            line("ride", "7...7...7...7..."), line("tambourine", "5.7.5.7.5.7.5.7."), line("shaker", "7465746574657465")
+            Line { instrument: "conga", steps: if odd { "...7..6.7..6.7.." } else { "...7....7.7..7.." }, midi: 1.0 }
+            Line { instrument: "tom-low", steps: if odd { "...........4..5." } else { "................" } }
+        ]
+    }
+}
+
+/// The last two beats before something bigger, as eight sixteenths.
+priv fn fill_lines(who: Ensemble, which: u64) -> Vec<Line> {
+    if who == .Playful {
+        return match which {
+            0 => [line("brush", "6..5678."), line("snap", "......6.")]
+            1 => [Line { instrument: "conga", steps: "6.66....", midi: 1.0 }, Line { instrument: "conga", steps: "....6.78", midi: 0.0 }]
+            _ => [line("brush", "7.7.7..."), line("claps", ".....7.8")]
+        }
+    }
+    match which {
+        0 => [line("snare", "7.67...."), line("tom-high", "....78.."), line("tom-low", "......89")]
+        1 => [line("snare", "8..8..56"), line("tom-low", ".7..7..."), line("tom-high", "..6..7.8")]
+        _ => [line("snare", "7...5678"), line("claps", "....6.78"), line("tom-low", "..7.....")]
+    }
+}
+
+/// One stroke of the kit, with the second microphone the kick and snare have.
+fn Plan.stroke(mut p: Plan, name: str, at: f64, force: f64, gain: f64, midi: f64) {
+    let n = Touch { bus: .Drums, midi, gain }
+    match name {
+        "kick" => {
+            p.strike("kick", at, force, Touch { hold: 0.1, loose: 1.5, tap: .Some(.KickTap), ..n })
+            p.twin("kick-air", at, force, Touch { hold: 0.12, loose: 0.0, ..n })
+        }
+        "snare" => {
+            // A hair behind the beat, and its ghosts further back
+            let when = at + (if force > 0.5 { 140.0 } else { 380.0 })
+            p.strike("snare", when, force, Touch { loose: 3.0, tap: if force > 0.5 { .Some(.SnareTap) } else { .None }, ..n })
+            p.twin("snare-air", when, force, Touch { loose: 0.0, ..n })
+        }
+        "brush" | "rim" => { p.strike(name, at + 200.0, force, Touch { tap: if force > 0.5 { .Some(.SnareTap) } else { .None }, ..n }) }
+        "snap" | "clap" | "claps" => { p.strike(name, at + 160.0, force, Touch { loose: 6.0, tap: .Some(.SnareTap), ..n }) }
+        "hat-open" => { p.strike(name, at, force, Touch { hold: 0.17, ..n }) }
+        "tom-low" | "tom-high" => { p.strike(name, at, force, Touch { hold: 0.12, ..n }) }
+        "shaker" => {
+            // It is pushed on the eighths and pulled between them, which are different recordings
+            p.strike(name, at, force, Touch { loose: 5.0, pick: .Some(midi * 0.6), midi: 0.0, ..n })
+        }
+        _ => { p.strike(name, at, force, n) }
+    }
+}
+
+/// Plays `lines` in the bar at beat `bar`, only from `first` up to `last`.
+fn Plan.bar(mut p: Plan, t: Beats, bar: f64, lines: Vec<Line>, first: f64, last: f64, gain: f64) {
+    let steps = (t.bar * 4.0).to_u64()
+    for l in lines {
+        for s in 0..steps {
+            let c = l.steps.byte(s % l.steps.len())
+            if c < '1' || c > '9' { continue }
+            let beat = bar + s.to_f64() / 4.0
+            if beat < first - 0.01 || beat >= last - 0.01 { continue }
+            let force = (c - '0').to_f64() / 9.0 * (0.94 + 0.12 * p.band.rng.draw())
+            // A ghost note is a habit, not a rule
+            if c <= '3' && l.instrument != "shaker" && p.band.rng.draw() < 0.25 { continue }
+            p.stroke(l.instrument, t.step(bar, s), force, gain * l.gain, if l.instrument == "shaker" { (s % 2).to_f64() } else { l.midi })
+        }
+    }
+}
+
+fn Plan.beat(mut p: Plan, t: Beats, x: Part, before: u64, next: u64, closing: bool, who: Ensemble) {
+    let gain = x.gain / 0.9
+    if x.last <= x.first || gain <= 0.0 { return }
+    // A section that opens up is marked on its first beat
+    if x.level >= 3 && x.level > before && (x.first > 0.5 || x.level >= 4) {
+        if who == .Band { p.stroke("crash", t.at(x.first), 0.55 + 0.08 * x.level.to_f64(), gain, 0.0) }
+    }
+    // The quiet section before the big one builds: hands and snare from quarters to sixteenths
+    let builds = who == .Band && x.level <= 2 && next >= 4 && x.last - x.first >= 2.0
+    let build_from = if builds { hi(x.first, x.last - t.bar) } else { x.last }
+    let fills = x.fill && !closing && x.last - x.first >= 4.0 && x.breath >= x.last && !builds
+    let fill_from = if fills { x.last - 2.0 } else { x.last }
+    let until = lo(lo(fill_from, build_from + (if builds { 1.0 } else { 0.0 })), x.breath)
+    let bar = std.f64.floor(x.first / t.bar) * t.bar
+    let k: u64 = 0
+    while bar < x.last {
+        p.bar(t, bar, bar_lines(who, x.level, k % 2 == 1), x.first, until, gain)
+        // The recorded kick has the weight of a real drum; a short low tone gives it the last octave
+        if who == .Band && x.level >= 3 {
+            for l in bar_lines(who, x.level, k % 2 == 1) {
+                if l.instrument != "kick" { continue }
+                for s in 0..(t.bar * 4.0).to_u64() {
+                    let c = l.steps.byte(s % l.steps.len())
+                    let beat = bar + s.to_f64() / 4.0
+                    if c < '1' || c > '9' || beat < x.first - 0.01 || beat >= until - 0.01 { continue }
+                    let id = p.patch(Patch.Kick { punch: 1.0 })
+                    p.centred(.Drums, nearest(t.step(bar, s)), id, 0.13 * gain * (c - '0').to_f64() / 9.0)
+                }
+            }
+        }
+        bar += t.bar
+        k += 1
+    }
+    if fills {
+        // Time keeps going under the fill
+        let keep: Vec<Line> = []
+        for l in bar_lines(who, x.level, false) { if l.instrument == "kick" || l.instrument == "shaker" || l.instrument == "brush-hat" { keep.push(Line { instrument: l.instrument.clone(), steps: l.steps.clone() }) } }
+        p.bar(t, std.f64.floor(fill_from / t.bar) * t.bar, keep, fill_from, x.last, gain)
+        let which = (p.band.rng.draw() * 3.0).to_u64()
+        for l in fill_lines(who, which) {
+            for s in 0..8u64 {
+                let c = l.steps.byte(s)
+                if c < '1' || c > '9' { continue }
+                // A small section gets a small fill
+                let force = (c - '0').to_f64() / 9.0 * (0.62 + 0.09 * next.to_f64())
+                p.stroke(l.instrument, t.step(fill_from, s), lo(1.0, force), gain, l.midi)
+            }
+        }
+    }
+    if builds {
+        let end = lo(x.breath, x.last)
+        let long = hi(1.0, x.last - build_from)
+        for s in 0..(long * 4.0).to_u64() {
+            let into = s.to_f64() / 4.0
+            let u = into / long
+            // Eighths in the first half, then every sixteenth
+            if u < 0.5 && s % 2 == 1 { continue }
+            if build_from + into >= end - 0.01 { break }
+            let accent = if s % 4 == 0 { 1.0 } else { 0.8 }
+            p.stroke("snare", t.step(build_from, s), (0.25 + 0.6 * u) * accent, gain, 0.0)
+            if s % 2 == 0 { p.stroke("clap", t.step(build_from, s), 0.4 + 0.5 * u, gain, 0.0) }
+        }
+    }
+    // Cymbals rise into anything a good deal bigger
+    if next >= 3 && next > x.level && who == .Band {
+        p.strike("swell", t.at(x.last), 0.35 + 0.1 * next.to_f64(), Touch { bus: .Drums, hold: 0.05, reach: lo(2.6, (x.last - x.first) * t.len / SR), swell: 0.0, loose: 0.0 })
+    }
+}
+
+// ── Harmony ──
+
+priv struct Harmony { from: f64, to: f64, midi: Vec<f64>, root: f64, gain: f64 }
+
+/// `m` moved by octaves into the octave that starts at `low`.
+priv fn from_low(m: f64, low: f64) -> f64 { low + (m - low) - 12.0 * std.f64.floor((m - low) / 12.0) }
+
+/// Repeats `steps` from the chord's start to its end, and hands each stroke its length in beats.
+priv fn strokes(h: Harmony, t: Beats, steps: str, until: f64) -> Vec<(f64, f64, f64)> {
+    let out: Vec<(f64, f64, f64)> = []
+    let total = ((lo(h.to, until) - h.from) * 4.0 + 0.5).to_u64()
+    let n = steps.len()
+    // Lined up with the bar, not with the chord, so a chord that comes early doesn't turn the beat around
+    let skip = ((h.from - std.f64.floor(h.from / t.bar) * t.bar) * 4.0 + 0.5).to_u64()
+    for s in 0..total {
+        let c = steps.byte((s + skip) % n)
+        if c < '1' || c > '9' { continue }
+        let len: u64 = 1
+        while s + len < total && steps.byte((s + skip + len) % n) == '.' { len += 1 }
+        out.push((t.step(h.from, s), (c - '0').to_f64() / 9.0, len.to_f64() / 4.0))
+    }
+    out
+}
+
+/// The chord on one instrument, note by note. A hand never lands all at once: it rolls upward by a
+/// few milliseconds.
+fn Plan.voices(mut p: Plan, instrument: str, at: f64, force: f64, notes: Vec<f64>, n: Touch) {
+    let each = 1.0 / std.f64.sqrt(hi(1.0, notes.len().to_f64()))
+    for i in 0..notes.len() {
+        let top = i + 1 == notes.len()
+        p.strike(instrument, at + i.to_f64() * 130.0, lo(1.0, force * (if top { 1.06 } else { 0.94 })), Touch { midi: notes[i], gain: n.gain * each, ..n })
+    }
+}
+
+fn Plan.comp(mut p: Plan, t: Beats, h: Harmony, x: Part, next: Option<u64>, who: Ensemble) {
+    let sec = t.len / SR
+    let long = (h.to - h.from) * sec
+    let until = lo(x.breath, h.to)
+    let level = x.level
+    // Into a bigger section the held parts grow
+    let grows = if next is .Some(n) { n > level && std.f64.abs(h.to - x.last) < 0.1 } else { false }
+    let swell = if grows { 0.35 } else { 0.8 }
+    let low = from_low(h.root, 36.0)
+    if who == .Playful {
+        let plucks = match level {
+            0 => "5...............", 1 => "....6.......6...", 2 => "....7.......7..5", _ => "..6...7...6...7."
+        }
+        for (at, force, _) in strokes(h, t, plucks, until) { p.voices("violas-pizz", at, force, h.midi, Touch { gain: h.gain }) }
+        if level >= 3 {
+            for (at, force, len) in strokes(h, t, "....6..4....6...", until) { p.voices("piano", at, force * 0.75, h.midi, Touch { gain: h.gain * 0.8, hold: lo(len, 0.6) * sec }) }
+        }
+        if level >= 4 {
+            let high: Vec<f64> = [h.midi[h.midi.len() - 1] + 12.0]
+            for (at, force, _) in strokes(h, t, "..6...6...6..6..", until) { p.voices("violins-pizz", at, force, high, Touch { gain: h.gain }) }
+            for (at, force, len) in strokes(h, t, "7.....5.7.......", until) { p.strike("bassoon", at, force, Touch { midi: low + 12.0, gain: h.gain, hold: lo(len, 0.45) * sec }) }
+        }
+        if level == 1 || level == 2 { p.strike("cellos", t.at(h.from), 0.45, Touch { midi: low + 12.0, hold: long - 0.1, gain: h.gain * 0.6, swell: 0.6, reach: 0.2 }) }
+        return
+    }
+    let keys = match level {
+        0 => "6...............", 1 => "6.......4.......", 2 => "7.....6.....5...", 3 => "8..6..7...6.7...", _ => "8.6.7.6.8.6.7.6."
+    }
+    for (at, force, len) in strokes(h, t, keys, until) {
+        let hold = if level <= 2 { len * sec } else { lo(len, 0.75) * sec * 0.8 }
+        p.voices("piano", at, force * (0.68 + 0.07 * level.to_f64()), h.midi, Touch { gain: h.gain, hold })
+    }
+    if level >= 3 {
+        // The left hand marks the chord
+        p.strike("piano", t.at(h.from), 0.8, Touch { midi: low, gain: h.gain, hold: lo(long, 2.0 * sec) })
+        p.strike("piano", t.at(h.from), 0.75, Touch { midi: low + 12.0, gain: h.gain * 0.8, hold: lo(long, 2.0 * sec) })
+    }
+    if level == 1 || level == 2 {
+        // Plucked strings walk through the chord
+        let order: [u64; 4] = [0, 2, 1, 2]
+        let k: u64 = 0
+        for (at, force, _) in strokes(h, t, if level == 1 { "..5...5...5...5." } else { "..6..5..6..5..6." }, until) {
+            p.strike("violas-pizz", at, force, Touch { midi: h.midi[std.num.min(order[k % 4], h.midi.len() - 1)] + 12.0, gain: h.gain })
+            k += 1
+        }
+    }
+    if level >= 3 {
+        let k: u64 = 0
+        for (at, force, _) in strokes(h, t, if level >= 4 { "8.567.568.567.56" } else { "7.5.6.5.7.5.6.5." }, until) {
+            p.strike("cellos-spic", at, force, Touch { midi: low + 12.0 + (if k % 4 == 3 { 7.0 } else { 0.0 }), gain: h.gain, hold: 0.22, reach: 0.05 })
+            k += 1
+        }
+    }
+    if level >= 4 {
+        let k: u64 = 0
+        for (at, force, _) in strokes(h, t, "7.557.557.557.55", until) {
+            p.strike("violins-spic", at, force, Touch { midi: h.midi[h.midi.len() - 1 - std.num.min(k % 2, h.midi.len() - 1)] + 12.0, gain: h.gain, hold: 0.2, reach: 0.045 })
+            k += 1
+        }
+        for (at, force, _) in strokes(h, t, if level >= 5 { "9.....8...7....." } else { "9.....8........." }, until) {
+            p.strike("trombone-stab", at, force, Touch { midi: low + 12.0, gain: h.gain, reach: 0.04 })
+            p.voices("trumpet-stab", at, force * 0.95, h.midi, Touch { gain: h.gain, reach: 0.04 })
+        }
+    }
+    // Held strings: from two lines to the whole section
+    let held = 0.36 + 0.1 * level.to_f64()
+    let note = Touch { hold: hi(0.2, long - 0.06), gain: h.gain, swell, reach: 0.18 }
+    if level >= 1 { p.strike("cellos", t.at(h.from), held, Touch { midi: low + (if level >= 4 { 0.0 } else { 12.0 }), ..note }) }
+    if level >= 2 { p.voices("violas", t.at(h.from), held, h.midi, note) }
+    if level >= 4 {
+        p.strike("violins", t.at(h.from), held, Touch { midi: h.midi[h.midi.len() - 1] + 12.0, ..note })
+        p.strike("violins", t.at(h.from), held, Touch { midi: h.midi[0] + 24.0, ..note })
+        p.strike("horn", t.at(h.from), held, Touch { midi: h.midi[h.midi.len() / 2], ..note })
+    }
+}
+
+/// The last chord: everyone together on the beat, then the room. `kit` and `bass` say whether the
+/// sheet has the drums and the bass sounding here.
+fn Plan.land(mut p: Plan, t: Beats, h: Harmony, who: Ensemble, kit: bool, bass: bool) {
+    let at = t.at(h.from)
+    let low = from_low(h.root, 36.0)
+    let sec = t.len / SR
+    let ring = lo((h.to - h.from) * sec, 3.2)
+    if kit { p.stroke("kick", at, 0.9, 1.0, 0.0) }
+    if who == .Playful {
+        p.voices("violas-pizz", at, 0.85, h.midi, Touch { gain: h.gain })
+        p.strike("violins-pizz", at, 0.8, Touch { midi: h.midi[h.midi.len() - 1] + 12.0, gain: h.gain })
+        if kit { p.stroke("claps", at, 0.7, 1.0, 0.0) }
+        p.voices("piano", at, 0.6, h.midi, Touch { gain: h.gain, hold: ring, release: .Some(0.5) })
+        p.strike("cellos", at, 0.5, Touch { midi: low + 12.0, gain: h.gain, hold: 0.4, release: .Some(ring), reach: 0.1 })
+        // One last wink, after everyone has stopped
+        p.strike("marimba", t.step(h.from + 3.0, 2), 0.7, Touch { midi: low + 43.0, gain: h.gain })
+        p.strike("marimba", t.at(h.from + 4.0), 0.85, Touch { midi: low + 48.0, gain: h.gain })
+        if bass { p.strike("upright", t.at(h.from + 4.0), 0.75, Touch { bus: .Bass, midi: low, hold: 0.8 }) }
+        if kit { p.stroke("snap", t.at(h.from + 4.0), 0.8, 1.0, 0.0) }
+        return
+    }
+    if kit {
+        p.stroke("crash", at, 0.75, 0.9, 0.0)
+        p.stroke("tom-low", at, 0.8, 0.8, 0.0)
+    }
+    for m in [low - 12.0, low] { p.strike("piano", at, 0.85, Touch { midi: m, gain: h.gain, hold: ring, release: .Some(0.6) }) }
+    p.voices("piano", at, 0.8, h.midi, Touch { gain: h.gain * 1.1, hold: ring, release: .Some(0.6) })
+    p.strike("trombone-stab", at, 0.8, Touch { midi: low + 12.0, gain: h.gain, reach: 0.04 })
+    p.voices("trumpet-stab", at, 0.75, h.midi, Touch { gain: h.gain, reach: 0.04 })
+    let held = Touch { gain: h.gain, hold: 0.5, release: .Some(hi(1.0, ring)), reach: 0.15 }
+    p.strike("cellos", at, 0.7, Touch { midi: low, ..held })
+    p.voices("violas", at, 0.65, h.midi, held)
+    p.strike("violins", at, 0.65, Touch { midi: h.midi[h.midi.len() - 1] + 12.0, ..held })
+    p.strike("horn", at, 0.6, Touch { midi: h.midi[0], ..held })
+}
+
+// ── Melody ──
+
+/// The tune, on more instruments the more is going on, always led by one with a clear attack.
+fn Plan.hook(mut p: Plan, t: Beats, beat: f64, m: Note, level: u64, who: Ensemble) {
+    let at = t.at(beat)
+    // Notes on the beat lean, the ones between don't
+    let on = std.f64.abs(beat - std.f64.floor(beat + 0.5)) < 0.05
+    let g = m.gain / 0.24
+    let force = (if on { 0.78 } else { 0.66 }) + 0.03 * level.to_f64()
+    let sec = m.dur_sec
+    let n = Touch { midi: m.midi, gain: g, tap: .Some(.MotifTap), loose: 3.0 }
+    if who == .Playful {
+        let reed = if sec > 0.55 { "clarinet-sus" } else { "clarinet" }
+        let blown = Touch { midi: m.midi - 12.0, hold: hi(0.12, sec * 0.92), reach: 0.06, ..n }
+        match level {
+            0 | 1 => {
+                p.strike(reed, at, force * 0.85, blown)
+                if level == 0 { p.strike("glock", at, force * 0.7, Touch { midi: m.midi + 12.0, ..n }) }
+            }
+            2 => {
+                p.strike("marimba", at, force, n)
+                p.strike("violins-pizz", at, force * 0.7, n)
+            }
+            _ => {
+                p.strike("marimba", at, force, n)
+                p.strike(reed, at, force * 0.9, blown)
+                if level >= 4 {
+                    p.strike("glock", at, force * 0.75, Touch { midi: m.midi + 12.0, ..n })
+                    p.strike("violins-pizz", at, force * 0.7, n)
+                }
+            }
+        }
+        return
+    }
+    // The fullest band is thick enough to bury a tune, so there it leads by a little more
+    if level >= 4 { g *= 1.3 }
+    let n = Touch { gain: g, ..n }
+    p.strike("piano", at, lo(1.0, force * (0.9 + 0.04 * level.to_f64())), Touch { hold: hi(0.25, sec), gain: g * 1.25, ..n })
+    if level <= 1 { p.strike("violins-pizz", at, force * 0.8, n) }
+    if level == 2 || level == 3 { p.strike("marimba", at, force * 0.9, n) }
+    if level >= 3 {
+        p.strike("glock", at, force * 0.75, Touch { midi: m.midi + 12.0, ..n })
+        p.strike("piano", at, force * 0.85, Touch { midi: m.midi + 12.0, hold: hi(0.25, sec), ..n })
+    }
+    if level >= 4 {
+        p.strike("piano", at, force * 0.85, Touch { midi: m.midi - 12.0, hold: hi(0.25, sec), ..n })
+        if sec > 0.6 {
+            // A long note needs someone who can hold it
+            p.strike("violins", at, 0.8, Touch { hold: sec, reach: 0.12, gain: g * 1.3, ..n })
+            p.strike("horn", at, 0.8, Touch { midi: m.midi - 12.0, hold: sec, reach: 0.1, gain: g * 1.2, ..n })
+        } else {
+            p.strike("violins-spic", at, force * 0.9, Touch { hold: 0.25, reach: 0.045, ..n })
+        }
+    }
+    if level == 0 { p.strike("glock", at, force * 0.6, n) }
+}
+
+/// Note `i` of a tune the sheet gives to `name` alone. `gain` is how hard it's played, not only how
+/// loud: 0.24 is an even mezzo-forte, and half that is a softer stroke with a softer sound.
+fn Plan.tune(mut p: Plan, t: Beats, notes: Vec<Note>, i: u64, name: str) {
+    let m = notes[i]
+    let beat = t.of(m.sample.to_f64())
+    // The beat leans, the eighths carry, the sixteenths between are lighter, and a line that climbs grows
+    let part = beat - std.f64.floor(beat + 0.05)
+    let force = 0.72 * std.f64.pow(hi(0.01, m.gain / 0.24), 0.74)
+    force *= if part < 0.05 { 1.06 } else if std.f64.abs(part - 0.5) < 0.12 { 1.0 } else { 0.93 }
+    if i > 0 && notes[i - 1].midi < m.midi { force *= 1.03 }
+    // Whoever the sheet names is the soloist: closer than the band, because a room favours some notes over
+    // others and a tune alone shows it. A bar rings until it's struck again. Only a vibraphone has a pedal, so only there its length counts
+    let hold = if !is_struck(name) || name.starts_with("vibraphone") { hi(0.1, m.dur_sec) } else { 0.0 }
+    let release: Option<f64> = .None
+    for k in (i + 1)..notes.len() {
+        if notes[k].midi != m.midi { continue }
+        let gap = (notes[k].sample - m.sample).to_f64() / SR
+        if is_struck(name) && gap > 0.02 && (hold == 0.0 || gap < hold + 0.4) { hold = gap; release = .Some(0.07) }
+        break
+    }
+    p.strike(name, t.at(beat), lo(1.0, force), Touch { midi: m.midi, hold, release, gain: 1.3, room: 0.45, pan: if m.pan == 0.0 { .None } else { .Some(m.pan) }, tap: .Some(.MotifTap), loose: 3.0 })
+}
+
+/// A composed answer to an event: the band hits the chord, or a bright instrument its top note.
+/// It is a cue, so all of it is on the effects' stem, where the sync check listens.
+fn Plan.live_hit(mut p: Plan, e: Event, hit: str) {
+    let at = e.sample.to_f64()
+    let n = Touch { bus: .Foley, gain: e.hit_gain, loose: 0.0, reach: 0.04 }
+    if hit == "stab" {
+        p.voices("piano", at, 0.9, e.hit_midi, Touch { hold: 0.32, ..n })
+        p.voices("trumpet-stab", at, 0.8, e.hit_midi, n)
+        p.strike("trombone-stab", at, 0.85, Touch { midi: e.hit_midi[0] - 12.0, ..n })
+        p.strike("kick", at, 0.8, n)
+    } else if hit == "accent" {
+        let top = e.hit_midi[0]
+        for m in e.hit_midi { top = hi(top, m) }
+        p.strike("glock", at, 0.85, Touch { midi: top + 24.0, pan: .Some(e.pan), ..n })
+        p.strike("piano", at, 0.8, Touch { midi: top + 12.0, pan: .Some(e.pan), hold: 0.7, ..n })
+    }
+}

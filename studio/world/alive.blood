@@ -64,15 +64,18 @@ priv fn Swing3.now(a: Swing3) -> math.Vec3 { v3(a.x.0, a.y.0, a.z.0) }
 const FINE: f64 = 240.0
 
 /// A performance worked out ahead. See [[Actor.alive]].
-pub struct Alive { from: f64, poses: Vec<Pose>, arms: (str, str), chest: str, head: str, hips: str }
+pub struct Alive { from: f64, first: f64, last: f64, poses: Vec<Pose>, arms: (str, str), chest: str, head: str, hips: str }
 
 /// Loosens what `each` poses between two seconds. It is asked for every moment from a second before `from`,
-/// so that nothing starts from rest in view.
+/// so that nothing starts from rest in view. Outside the two seconds it stands as at the nearer one.
 pub fn Actor.alive(a: Actor, from: f64, to: f64, each: f64 -> Pose) -> Alive {
     let start = from - 1.0
-    let n = std.f64.ceil((to - start + 0.1) * FINE).to_u64() + 2
+    let end = std.f64.max(to, from)
+    let n = std.f64.ceil((end - start + 0.1) * FINE).to_u64() + 2
     let said = Vec.with_capacity<Pose>(n)
     for i in 0..n { said.push(each(start + i.to_f64() / FINE)) }
+    // Three turns and none are the same way to stand: going from one to the other mustn't unwind them
+    for i in 1..n { said[i].yaw += 360.0 * std.f64.floor((said[i - 1].yaw - said[i].yaw) / 360.0 + 0.5) }
     let feels: [(str, Feel); 8] = [
         (a.chest.clone(), Feel { hz: 5.0, damp: 0.8, late: 2.0 }), (a.head.clone(), Feel { hz: 3.5, damp: 0.6, late: 4.0 }),
         (a.arms.1.clone(), Feel { hz: 4.0, damp: 0.6, late: 1.0 }), (a.arms.0.clone(), Feel { hz: 3.6, damp: 0.55, late: 4.0 }),
@@ -87,12 +90,12 @@ pub fn Actor.alive(a: Actor, from: f64, to: f64, each: f64 -> Pose) -> Alive {
     for l in a.loose { swing_loose(mut out, a, l) }
     let poses = Vec.with_capacity<Pose>(n / 2 + 1)
     for i in 0..n { if i % 2 == 0 { poses.push(out[i].clone()) } }
-    Alive { from: start, poses: move poses, arms: a.arms.clone(), chest: a.chest.clone(), head: a.head.clone(), hips: a.hips.clone() }
+    Alive { from: start, first: from, last: end, poses: move poses, arms: a.arms.clone(), chest: a.chest.clone(), head: a.head.clone(), hips: a.hips.clone() }
 }
 
 /// How it stands at a second.
 pub fn Alive.at(a: Alive, t: f64) -> Pose {
-    let u = std.f64.clamp((t - a.from) * FINE * 0.5, 0.0, (a.poses.len() - 1).to_f64())
+    let u = (std.f64.clamp(t, a.first, a.last) - a.from) * FINE * 0.5
     let i = std.num.min(u.to_u64(), a.poses.len() - 2)
     a.poses[i].toward(a.poses[i + 1], u - i.to_f64())
 }
@@ -190,11 +193,11 @@ priv fn bend(deg: f64) -> f64 { 50.0 * std.f64.tanh(deg / 50.0) }
 pub fn Alive.stiff(a: Alive) -> str {
     let out: Vec<str> = []
     let first = FINE.to_u64() / 2
-    let n = a.poses.len()
+    let n = std.num.min(((a.last - a.from) * FINE * 0.5).to_u64() + 1, a.poses.len())
     let tee: u64 = 0
     let dead: u64 = 0
     let last_snap = -100.0
-    for i in first..n - 2 {
+    for i in first..std.num.max(n, first + 2) - 2 {
         if (i - first) % 2 == 1 { continue }
         let (p, q) = (a.poses[i].clone(), a.poses[i + 2].clone())
         let t = a.from + i.to_f64() * 2.0 / FINE
