@@ -12,6 +12,10 @@ test "nothing in an address or a file name can add a curl setting" {
     assert settings == ["silent", "show-error", "globoff", "proto", "max-time", "write-out", "url", "output", "header", "header", "data-binary"]
 }
 
+test "a recording's path survives being an address" {
+    assert url_path("Strings/A#3 v1_rr2.wav") == "Strings/A%233%20v1_rr2.wav"
+}
+
 test "timed characters become words, without the audio tags" {
     let words = spoken_words(json("""
         {

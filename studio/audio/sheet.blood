@@ -47,7 +47,7 @@ pub struct Track { pub file: str, pub gain: f64 = 0.8, pub start_sec: f64 = 0.0,
 
 pub struct Section { pub from: i64, pub to: i64, pub drums: str, pub fill: bool, pub gain: f64 }
 
-pub struct Chord { pub from: i64, pub to: i64, pub midi: Vec<f64>, pub instrument: Option<str>, pub gain: f64 }
+pub struct Chord { pub from: i64, pub to: i64, pub midi: Vec<f64>, pub instrument: Option<str>, pub gain: f64, pub root: Option<f64> }
 
 pub struct Note { pub sample: i64, pub dur_sec: f64, pub midi: f64, pub gain: f64, pub pan: f64, pub instrument: Option<str> }
 
@@ -84,9 +84,13 @@ pub struct Event {
 
 pub fn Film.samples(f: Film) -> u64 { f.total_frames * f.samples_per_frame }
 
+/// How this film's mix should be mastered.
+pub fn Film.finish(f: Film) -> Finish { Finish { gentle: f.style.starts_with("live-") } }
+
 pub fn Film.is_muted(f: Film, part: str) -> bool { f.mute.contains(part) }
 
 /// Every audio file the film places, once each, as the sheet names it (relative to the film's folder).
+/// The recordings a live palette plays are in [[Film.recordings]].
 pub fn Film.files(f: Film) -> Vec<str> {
     let out: Vec<str> = []
     if f.track is .Some(t) { out.push(t.file.clone()) }
@@ -204,6 +208,7 @@ priv fn read_chords(score: std.json.Cursor) -> Vec<Chord> fails { std.json.Bad }
             midi: read_f64s(c, "midi")?
             instrument: c.opt_str("instrument")?
             gain: c.f64_or("gain", 0.15)?
+            root: c.opt_f64("root")?
         })
     }
     out

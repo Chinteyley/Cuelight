@@ -10,7 +10,8 @@ priv fn follow(env: f64, x: f64, release: f64) -> f64 { if x > env { x } else { 
 priv fn mix(t: Take, kick: [f32], film: Film, pal: Palette, pool: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
     let n = t.samples
     let out: Vec<f32> = Vec.with_capacity(n * 2)
-    let depth = 1.0 - db(-film.sidechain_db)
+    // A band in a room makes way for its kick by a hair; it doesn't pump
+    let depth = 1.0 - db(-film.sidechain_db * (if pal.live.is_some() { 0.3 } else { 1.0 }))
     let under = 1.0 - db(-film.voice_duck_db)
     let k_env = 0.0
     let f_env = 0.0
@@ -72,7 +73,7 @@ priv fn mix(t: Take, kick: [f32], film: Film, pal: Palette, pool: [f32]) -> Vec<
             let at = tile * TILE + i / 2
             // A 0.22 s fade so the tail never clicks
             let tail = if at + 10560 > n { (n - at).to_f64() / 10560.0 } else { 1.0 }
-            chunk[i] = (soft(chunk[i].to_f64() * drive) * tail).to_f32()
+            chunk[i] = ((if drive > 0.0 { soft(chunk[i].to_f64() * drive) } else { chunk[i].to_f64() }) * tail).to_f32()
         }
     }
     out

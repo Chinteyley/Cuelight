@@ -124,7 +124,7 @@ priv fn read_event(v: std.json.Value) -> Film.Event {
 }
 
 /// These sounds build up to their cue, so it is their crest that lands there, not their start.
-priv fn swells(a: Option<Film.Audio>) -> bool { if a is .Some(x) { x.sfx.starts_with("whoosh.") || x.sfx == "riser" } else { false } }
+priv fn swells(a: Option<Film.Audio>) -> bool { if a is .Some(x) { x.sfx.starts_with("whoosh") || x.sfx == "riser" || x.sfx == "swish" || x.sfx == "swell" } else { false } }
 
 /// Reads a compiled cue sheet.
 pub fn Film.parse(source: str) -> Film fails { std.json.Bad } {
