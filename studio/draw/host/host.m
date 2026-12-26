@@ -6,10 +6,11 @@
 #import <ImageIO/ImageIO.h>
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <VideoToolbox/VideoToolbox.h>
 
 // The first ids belong to layers and surfaces drawn inside a frame; pictures follow.
 enum { SLOTS = 128, IN_FLIGHT = 3 };
-enum { CMD_DRAW = 1, CMD_LAYER_BEGIN, CMD_LAYER_END, CMD_BACKDROP, CMD_SURFACE_BEGIN, CMD_SURFACE_END, CMD_SHADER, CMD_MESH, CMD_SWARM };
+enum { CMD_DRAW = 1, CMD_LAYER_BEGIN, CMD_LAYER_END, CMD_BACKDROP, CMD_SURFACE_BEGIN, CMD_SURFACE_END, CMD_SHADER, CMD_MESH, CMD_SWARM, CMD_LOOK };
 
 static const char shader_abi[] = {
 #embed "abi.h"
@@ -23,8 +24,18 @@ static const char shader_draw[] = {
 static const char shader_motes[] = {
 #embed "motes.metal"
     , 0};
+static const char shader_look[] = {
+#embed "look.metal"
+    , 0};
+static const char shader_master[] = {
+#embed "master.metal"
+    , 0};
 
 typedef struct { id<MTLBuffer> buffer; NSUInteger offset; } Slice;
+
+// What Blood calls the codecs (`film.blood`), and the curve of an HDR file.
+enum { H264 = 0, HEVC, PRORES_4444, PRORES_422HQ };
+enum { SDR = 0, HLG, PQ };
 
 @implementation Studio {
     @public
@@ -37,8 +48,10 @@ typedef struct { id<MTLBuffer> buffer; NSUInteger offset; } Slice;
     NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *_kernels;
     id<MTLLibrary> _library;
     NSMutableArray<id<MTLTexture>> *_images;
-    NSMutableDictionary<NSString *, NSNumber *> *_imageByPath;
+    NSMutableDictionary<NSString *, NSNumber *> *_imageByPath, *_lutByPath;
+    NSMutableArray<id<MTLTexture>> *_luts;
     id<MTLTexture> _blank, _base, _sum, _final;
+    id<MTLTexture> _plain;     // stands in for a LUT where there is none
     id<MTLTexture> _edges;     // four samples a pixel, only ever on the GPU's own tiles
     id<MTLBuffer> _motes;
     NSMutableDictionary<NSString *, NSMutableArray<id<MTLTexture>> *> *_free;
@@ -62,7 +75,7 @@ typedef struct { id<MTLBuffer> buffer; NSUInteger offset; } Slice;
     dispatch_queue_t _serial;
     CMTime _step;
     int64_t _frames;
-    bool _bgra;
+    uint32_t _codec, _hdr;
     // Contact sheet
     id<MTLTexture> _sheet;
 }
@@ -79,8 +92,9 @@ static Studio *shared;
     return [_device newTextureWithDescriptor:d];
 }
 
-- (instancetype)initWithWidth:(uint32_t)w height:(uint32_t)h scale:(float)scale {
+- (instancetype)initWithWidth:(uint32_t)w height:(uint32_t)h scale:(float)scale hdr:(uint32_t)hdr {
     self = [super init];
+    _hdr = hdr;
     _device = MTLCreateSystemDefaultDevice();
     if (!_device) { _error = @"this Mac has no Metal device"; return self; }
     _queue = [_device newCommandQueue];
@@ -91,6 +105,8 @@ static Studio *shared;
     _outlines = [[Outlines alloc] initWithDevice:_device];
     _images = [NSMutableArray new];
     _imageByPath = [NSMutableDictionary new];
+    _lutByPath = [NSMutableDictionary new];
+    _luts = [NSMutableArray new];
     _kernels = [NSMutableDictionary new];
     _programs = [NSMutableArray new];
     _programByText = [NSMutableDictionary new];
@@ -117,10 +133,11 @@ static Studio *shared;
     NSString *abi = [[NSString stringWithUTF8String:shader_abi] stringByReplacingOccurrencesOfString:@"#pragma once" withString:@""];
     // `fx` leans on two colour curves that the canvas's own shaders define first.
     NSString *source = [NSString stringWithFormat:@"%@\n#line 1 \"draw.metal\"\n%s\n#line 1 \"%@\"\n%@", abi, shader_draw, film ? @"film" : @"motes.metal",
-        film ?: [NSString stringWithUTF8String:shader_motes]];
+        film ?: [NSString stringWithFormat:@"%s\n#line 1 \"look.metal\"\n%s\n#line 1 \"master.metal\"\n%s", shader_motes, shader_look, shader_master]];
     source = [source stringByReplacingOccurrencesOfString:@"#include \"prelude.metal\"" withString:[NSString stringWithFormat:@"#line 1 \"prelude.metal\"\n%s\n#line 1 \"draw.metal\"", shader_prelude]];
     MTLCompileOptions *o = [MTLCompileOptions new];
     o.languageVersion = MTLLanguageVersion3_2;
+    if (_hdr) o.preprocessorMacros = @{@"HDR" : @1};
     NSError *e = nil;
     id<MTLLibrary> lib = [_device newLibraryWithSource:source options:o error:&e];
     if (!lib) *error = e.localizedDescription;
@@ -496,6 +513,28 @@ typedef struct { id<MTLTexture> target; float w, h; } Target;
                 at += 10;
                 break;
             }
+            case CMD_LOOK: { // slot, LUT, the 28 numbers of `Develop`
+                SHUT();
+                id<MTLTexture> t = stack[depth--].target, b = [self borrow:t.width height:t.height mips:false];
+                uint32_t lut = cmds[at + 2];
+                if (!_plain) {
+                    MTLTextureDescriptor *d = [MTLTextureDescriptor new];
+                    d.textureType = MTLTextureType3D;
+                    _plain = [_device newTextureWithDescriptor:d];
+                }
+                id<MTLComputeCommandEncoder> c = [_cb computeCommandEncoder];
+                [c setBytes:f + at + 3 length:28 * 4 atIndex:0];
+                float scale = globals.size.z;
+                [c setBytes:&scale length:4 atIndex:1];
+                [c setTexture:t atIndex:0];
+                [c setTexture:b atIndex:1];
+                [c setTexture:lut ? _luts[lut - 1] : _plain atIndex:2];
+                [self kernel:@"look" on:c grid:MTLSizeMake(t.width, t.height, 1)];
+                [c endEncoding];
+                slot[cmds[at + 1]] = b;
+                at += 31;
+                break;
+            }
             case CMD_SURFACE_END: {
                 SHUT();
                 id<MTLTexture> t = stack[depth--].target;
@@ -631,41 +670,64 @@ typedef struct { id<MTLTexture> target; float w, h; } Target;
 
 // --- video ----------------------------------------------------------------------------------
 
+// 24 and 4 bytes, big-endian (HEVC annex D): a 1000-nit P3 screen, and how bright the brightest pixel may be.
+// How bright a whole frame gets isn't known before the film is drawn, and 0 says so.
+static NSData *mastering(void) {
+    uint16_t xy[8] = {13250, 34500, 7500, 3000, 34000, 16000, 15635, 16450}; // green, blue, red, white; in 1/50000
+    uint32_t nits[2] = {1000 * 10000, 1};                                    // most and least, in 1/10000
+    for (int k = 0; k < 8; k++) xy[k] = CFSwapInt16HostToBig(xy[k]);
+    for (int k = 0; k < 2; k++) nits[k] = CFSwapInt32HostToBig(nits[k]);
+    NSMutableData *d = [NSMutableData dataWithBytes:xy length:sizeof xy];
+    [d appendBytes:nits length:sizeof nits];
+    return d;
+}
+static NSData *brightest(void) {
+    uint16_t v[2] = {CFSwapInt16HostToBig(1000), 0};
+    return [NSData dataWithBytes:v length:sizeof v];
+}
+
 - (bool)record:(NSString *)path codec:(uint32_t)codec quality:(float)quality fps:(uint32_t)num per:(uint32_t)den
          sound:(NSString *)sound from:(double)from length:(double)length {
     NSURL *url = [NSURL fileURLWithPath:path];
     [NSFileManager.defaultManager removeItemAtURL:url error:nil];
     NSError *e = nil;
-    _bgra = codec >= 2;
-    _writer = [AVAssetWriter assetWriterWithURL:url fileType:_bgra ? AVFileTypeQuickTimeMovie : AVFileTypeMPEG4 error:&e];
+    _codec = codec;
+    bool prores = codec >= PRORES_4444;
+    _writer = [AVAssetWriter assetWriterWithURL:url fileType:prores ? AVFileTypeQuickTimeMovie : AVFileTypeMPEG4 error:&e];
     if (!_writer) { [self fail:[NSString stringWithFormat:@"can't write %@: %@", path, e.localizedDescription]]; return false; }
-    _writer.shouldOptimizeForNetworkUse = !_bgra;
-    NSMutableDictionary *s = [@{
-        AVVideoCodecKey : codec == 1 ? AVVideoCodecTypeHEVC : codec == 2 ? AVVideoCodecTypeAppleProRes4444 : AVVideoCodecTypeH264,
-        AVVideoWidthKey : @(_w), AVVideoHeightKey : @(_h),
-        AVVideoColorPropertiesKey : @{
-            AVVideoColorPrimariesKey : AVVideoColorPrimaries_ITU_R_709_2,
-            AVVideoTransferFunctionKey : AVVideoTransferFunction_ITU_R_709_2,
-            AVVideoYCbCrMatrixKey : AVVideoYCbCrMatrix_ITU_R_709_2,
-        },
-    } mutableCopy];
-    if (!_bgra) {
+    _writer.shouldOptimizeForNetworkUse = !prores;
+    NSString *kind[] = {AVVideoCodecTypeH264, AVVideoCodecTypeHEVC, AVVideoCodecTypeAppleProRes4444, AVVideoCodecTypeAppleProRes422HQ};
+    NSMutableDictionary *s = [@{AVVideoCodecKey : kind[codec], AVVideoWidthKey : @(_w), AVVideoHeightKey : @(_h)} mutableCopy];
+    if (!prores) {
+        // ProRes takes its colours from each frame (`tag:`): with ten bits or more the writer refuses them here.
+        s[AVVideoColorPropertiesKey] = @{
+            AVVideoColorPrimariesKey : _hdr ? AVVideoColorPrimaries_ITU_R_2020 : AVVideoColorPrimaries_ITU_R_709_2,
+            AVVideoTransferFunctionKey : _hdr == HLG ? AVVideoTransferFunction_ITU_R_2100_HLG : _hdr == PQ ? AVVideoTransferFunction_SMPTE_ST_2084_PQ : AVVideoTransferFunction_ITU_R_709_2,
+            AVVideoYCbCrMatrixKey : _hdr ? AVVideoYCbCrMatrix_ITU_R_2020 : AVVideoYCbCrMatrix_ITU_R_709_2,
+        };
         NSMutableDictionary *c = [@{
             AVVideoQualityKey : @(quality),
             AVVideoExpectedSourceFrameRateKey : @((double)num / den),
             AVVideoMaxKeyFrameIntervalDurationKey : @2,
         } mutableCopy];
-        if (codec == 0) {
+        if (codec == H264) {
             c[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel;
             c[AVVideoH264EntropyModeKey] = AVVideoH264EntropyModeCABAC;
+        } else c[AVVideoProfileLevelKey] = (__bridge NSString *)kVTProfileLevel_HEVC_Main10_AutoLevel;
+        if (_hdr == PQ) {
+            c[(__bridge NSString *)kVTCompressionPropertyKey_MasteringDisplayColorVolume] = mastering();
+            c[(__bridge NSString *)kVTCompressionPropertyKey_ContentLightLevelInfo] = brightest();
         }
+        // Or the encoder adds Dolby Vision data of its own to HLG, and screens that know it change the picture.
+        if (_hdr == HLG) c[(__bridge NSString *)kVTCompressionPropertyKey_HDRMetadataInsertionMode] = (__bridge NSString *)kVTHDRMetadataInsertionMode_None;
         s[AVVideoCompressionPropertiesKey] = c;
     }
     _input = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:s];
     _input.expectsMediaDataInRealTime = NO;
     _input.mediaTimeScale = (CMTimeScale)num;
+    OSType pixels[] = {kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, kCVPixelFormatType_4444AYpCbCr16, kCVPixelFormatType_422YpCbCr16BiPlanarVideoRange};
     _adaptor = [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:_input sourcePixelBufferAttributes:@{
-        (id)kCVPixelBufferPixelFormatTypeKey : @(_bgra ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+        (id)kCVPixelBufferPixelFormatTypeKey : @(pixels[codec]),
         (id)kCVPixelBufferWidthKey : @(_w), (id)kCVPixelBufferHeightKey : @(_h),
         (id)kCVPixelBufferMetalCompatibilityKey : @YES, (id)kCVPixelBufferIOSurfacePropertiesKey : @{},
     }];
@@ -679,6 +741,16 @@ typedef struct { id<MTLTexture> target; float w, h; } Target;
     _step = CMTimeMake(den, (int32_t)num);
     _frames = 0;
     return true;
+}
+
+// Says what the numbers in a ProRes frame mean; the file is tagged from it.
+- (void)tag:(CVPixelBufferRef)px {
+    CVBufferSetAttachment(px, kCVImageBufferColorPrimariesKey, _hdr ? kCVImageBufferColorPrimaries_ITU_R_2020 : kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(px, kCVImageBufferTransferFunctionKey, _hdr == HLG ? kCVImageBufferTransferFunction_ITU_R_2100_HLG : _hdr == PQ ? kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ : kCVImageBufferTransferFunction_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(px, kCVImageBufferYCbCrMatrixKey, _hdr ? kCVImageBufferYCbCrMatrix_ITU_R_2020 : kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    if (_hdr != PQ) return;
+    CVBufferSetAttachment(px, kCVImageBufferMasteringDisplayColorVolumeKey, (__bridge CFDataRef)mastering(), kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(px, kCVImageBufferContentLightLevelInfoKey, (__bridge CFDataRef)brightest(), kCVAttachmentMode_ShouldPropagate);
 }
 
 // Opens the soundtrack as the film's audio track: AAC, from `from` seconds in.
@@ -748,20 +820,24 @@ typedef struct { id<MTLTexture> target; float w, h; } Target;
     CVMetalTextureRef a = NULL, b = NULL;
     id<MTLComputeCommandEncoder> c = [_cb computeCommandEncoder];
     [c setTexture:_final atIndex:0];
-    if (_bgra) {
-        CVMetalTextureCacheCreateTextureFromImage(NULL, _cache, px, NULL, MTLPixelFormatBGRA8Unorm, _w, _h, 0, &a);
+    // Twelve bits is the most ProRes 4444 keeps.
+    struct { uint32_t curve, rows; float step; } m = {_hdr, _codec == PRORES_422HQ ? 1 : 2, _codec == PRORES_4444 ? 16 : 64};
+    [c setBytes:&m length:sizeof m atIndex:0];
+    if (_codec == PRORES_4444) {
+        CVMetalTextureCacheCreateTextureFromImage(NULL, _cache, px, NULL, MTLPixelFormatRGBA16Unorm, _w, _h, 0, &a);
         [c setTexture:CVMetalTextureGetTexture(a) atIndex:1];
-        simd_uint2 o = 0;
-        [c setBytes:&o length:sizeof o atIndex:0];
-        [self kernel:@"to_rgba8" on:c grid:MTLSizeMake(_w, _h, 1)];
+        [self kernel:@"to_ayuv" on:c grid:MTLSizeMake(_w, _h, 1)];
     } else {
-        CVMetalTextureCacheCreateTextureFromImage(NULL, _cache, px, NULL, MTLPixelFormatR8Unorm, _w, _h, 0, &a);
-        CVMetalTextureCacheCreateTextureFromImage(NULL, _cache, px, NULL, MTLPixelFormatRG8Unorm, _w / 2, _h / 2, 1, &b);
+        bool eight = _codec == H264;
+        NSUInteger ch = _h / m.rows;
+        CVMetalTextureCacheCreateTextureFromImage(NULL, _cache, px, NULL, eight ? MTLPixelFormatR8Unorm : MTLPixelFormatR16Unorm, _w, _h, 0, &a);
+        CVMetalTextureCacheCreateTextureFromImage(NULL, _cache, px, NULL, eight ? MTLPixelFormatRG8Unorm : MTLPixelFormatRG16Unorm, _w / 2, ch, 1, &b);
         [c setTexture:CVMetalTextureGetTexture(a) atIndex:1];
         [c setTexture:CVMetalTextureGetTexture(b) atIndex:2];
-        [self kernel:@"to_nv12" on:c grid:MTLSizeMake(_w / 2, _h / 2, 1)];
+        [self kernel:eight ? @"to_nv12" : @"to_planes" on:c grid:MTLSizeMake(_w / 2, ch, 1)];
     }
     [c endEncoding];
+    if (_codec >= PRORES_4444) [self tag:px];
     if (_last) CVPixelBufferRelease(_last);
     _last = CVPixelBufferRetain(px);
     int64_t n = _frames++;
@@ -842,9 +918,10 @@ static NSString *text(const uint8_t *p, size_t n) {
     return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] ?: @"";
 }
 
-uint32_t studio_open(uint32_t w, uint32_t h, float scale) {
+// `hdr` is the curve of the file to come: 1 HLG, 2 PQ. Only then is light above white kept.
+uint32_t studio_open(uint32_t w, uint32_t h, float scale, uint32_t hdr) {
     @autoreleasepool {
-        shared = [[Studio alloc] initWithWidth:w height:h scale:scale];
+        shared = [[Studio alloc] initWithWidth:w height:h scale:scale hdr:hdr];
         return shared->_error == nil;
     }
 }
@@ -860,6 +937,8 @@ void studio_close(void) {
 
 uint32_t studio_width(void) { return shared->_w; }
 uint32_t studio_height(void) { return shared->_h; }
+float studio_scale(void) { return shared ? shared->_scale : 1; }
+uint32_t studio_hdr(void) { return shared ? shared->_hdr : 0; }
 
 // Copies the first failure, if any. Later calls keep running so one bad asset reports once.
 size_t studio_error(uint8_t *out, size_t room) {
@@ -888,6 +967,19 @@ uint32_t studio_image(const uint8_t *path, size_t n, uint32_t *w, uint32_t *h) {
         *w = (uint32_t)t.width;
         *h = (uint32_t)t.height;
         return hit.unsignedIntValue;
+    }
+}
+
+// A `.cube` file's number, or 0 after a failure.
+id<MTLTexture> lut_read(NSString *path, id<MTLDevice> device, NSString **wrong);
+uint32_t studio_lut(const uint8_t *path, size_t n) {
+    @autoreleasepool {
+        NSString *p = text(path, n), *wrong = nil;
+        if (shared->_lutByPath[p]) return shared->_lutByPath[p].unsignedIntValue;
+        id<MTLTexture> t = lut_read(p, shared.device, &wrong);
+        if (t) [shared->_luts addObject:t]; else [shared fail:wrong];
+        shared->_lutByPath[p] = @(t ? shared->_luts.count : 0);
+        return shared->_lutByPath[p].unsignedIntValue;
     }
 }
 
@@ -927,7 +1019,7 @@ uint32_t studio_bake(uint32_t into, uint32_t w, uint32_t h, const uint32_t *cmds
         Slice i = [shared put:insts length:ni * sizeof *insts];
         Slice p = [shared put:paints length:np * sizeof *paints];
         Slice c = [shared put:clips length:nc * sizeof *clips];
-        struct Globals g = {{w, h, 1, 0}, {0, 0, 1, 0}};
+        struct Globals g = {{w, h, MAX(shared->_scale, 1), 0}, {0, 0, 1, 0}}; // `world.screen` draws them finer too
         [shared drawInto:t cmds:cmds count:ncmds insts:i paints:p clips:c globals:g opaque:true];
         if (t.mipmapLevelCount > 1) {
             id<MTLBlitCommandEncoder> b = [shared->_cb blitCommandEncoder];

@@ -17,6 +17,15 @@ pub bundle Live = { Native, World.Metal }
 @derive(Copy, Eq)
 pub enum Quality { Draft, Final }
 
+/// The lens a shot is seen through. It works on the light itself, so a lamp glows and paper doesn't, and
+/// it ends with the shot: type and interface drawn over it stay clean.
+///
+/// `Clean` is a modern lens, felt more than seen. `Vintage` glows more, warms the rim of strong light,
+/// and is softer and darker in the corners. `Anamorphic` draws a faint blue line through lamps and
+/// makes what is out of focus oval, higher than wide.
+@derive(Copy, Eq)
+pub enum Optics { None, Clean, Vintage, Anamorphic }
+
 @derive(Copy)
 pub struct Shot {
     pub quality: Quality = .Final
@@ -30,6 +39,9 @@ pub struct Shot {
     /// along), else the studio's own, which is a little rougher in dim light; `cue` says which one ran.
     /// `LAUNCH_DENOISER=own` keeps to the studio's own, for the same pixels on every machine.
     pub denoise: f64 = 1.0
+    pub optics: Optics = .None
+    /// How much of the lens: 0.5 is half of everything it does, 2 the most.
+    pub optics_by: f64 = 1.0
 }
 
 /// The frame at `seconds` of a shot made with Bloodshot, for smoke and steam that need a real
@@ -53,6 +65,8 @@ pub service World {
     /// The film's shutter, for every shot that doesn't choose its own. 0 turns blur off everywhere.
     fn shutter(share: f64) -> ();
     fn film_shutter() -> f64;
+    /// Pixels of the file to one unit of the canvas: 2 for a master twice the film's size.
+    fn film_scale() -> f64;
     /// What took the grain out of the shots so far, or nothing if none was drawn. Open Image Denoise
     /// when this Mac has it, else the studio's own.
     fn denoiser() -> str;
@@ -122,7 +136,7 @@ priv fn facing_apart(p: math.Transform, q: math.Transform) -> f64 {
 /// Draws a picture for a display inside the scene, right away: `screen("app", 1512.0, 982.0) { c => .. }`.
 /// (`Canvas.surface` pictures don't exist until the frame is drawn, which is too late for 3D.)
 pub fn screen(name: str, w: f64, h: f64, paint: (mut draw.Canvas) -> () fails E) -> draw.Image needs { World } fails E {
-    let c = draw.Canvas.new(w, h)
+    let c = draw.Canvas.new(w, h, draw.sheet_scale(w, h, World.film_scale()))
     paint(mut c)?
     World.paint(name, c)
 }

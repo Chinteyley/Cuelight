@@ -102,6 +102,7 @@ c.image(pic, rect(0.0, 0.0, c.w, c.h))
 - A frame takes 0.3 to 0.7 s at 1080×1350, so a 3-second 3D shot at 60 fps takes one to two minutes. `--draft` is about ten times faster. Hold the shot still where you can: an unchanged world isn't traced again.
 - A shot takes 32 samples a pixel. Give one that holds still or sits in low light 128 to 256 (`world.shot("desk", at, c.w, c.h, samples: 128) { ... }`): grain shows most when nothing moves.
 - Motion blur follows the film's `--shutter`; `Shot.shutter` overrides it for one shot.
+- **A lens**: `optics: .Clean`, `.Vintage` or `.Anamorphic` on the shot (`world.shot("desk", at, c.w, c.h, optics: .Clean)`) adds the glow, soft corners and colour edges of real glass, from the light itself, so only what is truly bright glows. Anamorphic also draws a faint line through lamps and makes out-of-focus discs oval. `optics_by` weakens it. Off by default; it never touches 2D over the shot.
 - Light and roughness follow the same rules as in Blender: `baku-3d.md` §3.
 - Weak spots: thin rims fray a little, glass throws no focused light, and there are no people or ready-made rooms.
 - `studio/world/examples/shots` is one film with seven shots to copy from, an event each, and `examples/looks` is seven more for the parts below.
@@ -121,6 +122,16 @@ c.image(pic, rect(0.0, 0.0, c.w, c.h))
 - Looks, bends and particles are ready parts: `kit.effects` (lens blurs, glass, liquid, prints, screens, grades, mesh gradients, dissolves), `kit.warps` (corner pin, mesh warp, flag, fold, page curl) and `kit.particles` (`spray`, `scatter`, `gather`, `reform`). Most wrap a closure and treat what it draws as one picture. `studio/kit/examples/harbour` shows each once. One per scene, with a reason, is plenty.
 - `whip_to`, `zoom_through`, `dissolve_to`, `melt_to`, `glass_wipe` and `turn_page` in `kit.cuts` are over at 0, with the next scene whole and at rest. To start on a cue, pass `t - over`.
 - `draw.Stage.program(source, "name")` with `c.shade(...)` runs a Metal shader of your own over a rectangle, and `c.effect(...)` runs it over anything drawn. It takes several pictures, 32 numbers and any amount of `data:`, and has noise, shapes and colour in `fx::`; `cue parts draw.Canvas.effect` and the top of `studio/draw/shade.blood` list them. Keep it a pure function of what it is given, time included (`t:`). `cue check` names a mistake by the scene's file and line.
+
+## Grade, HDR and master files
+
+- `c.look(at, draw.PRINT) { mut c => ... }` grades all that is drawn inside: a whole film, or one shot. `PRINT`, `GOLDEN` and `OVERCAST` leave white, black and strong brand colours alone. Mix your own from `draw.Look { exposure, warmth, green, lift, gamma, gain, contrast, saturation, dark_saturation, light_saturation, darks, lights, lut, by, grain }`: `draw.Look { warmth: 0.05, ..draw.PRINT }`. `cue parts draw.Look` says what each does.
+- A LUT from another tool: `lut: .Some(draw.Stage.lut("assets/film.cube"))`, 3D `.cube` files for Rec.709 pictures. It changes white and brand colours if its maker did, so look at them.
+- `grain: 0.015` is film grain that moves. It is off unless asked for, and makes files bigger. Post the film without it if the site compresses hard.
+- One grade and one lens for the whole film. If you can name the effect in a still, halve it.
+- `cue render <film>` is H.264, 8 bits, for posting. Masters, each with its own `--out master.mov` so the posting file stays (`.mp4` for HEVC): `--codec hevc` (10 bits), `--codec prores-hq` (4:2:2, 10 bits), `--codec prores` (4444, 12 bits, `--alpha` keeps transparency). Dark gradients have no steps in them.
+- `--hdr hlg` or `--hdr pq` with a master codec keeps the light above white in 3D shots, up to 1000 nits. White paper, text and interface stay at ordinary white, 203 nits. HLG also plays on ordinary screens; PQ is what HDR10 delivery asks for. Nothing in a scene changes. The `kit.effects` that repaint a picture stop at white, so keep a lamp that should glow out of them.
+- `--scale 2` draws everything again at twice the size (2160x2700), type, sheets and 3D included; it isn't enlarged. It takes about four times as long. Photos and footage need the pixels themselves.
 
 ## Blood in a scene
 

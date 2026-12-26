@@ -19,7 +19,7 @@ struct Ask {
 
 priv const SOUND: str = "assets/soundtrack.wav"
 priv const USAGE: str = "usage:
-  render <out.mp4> [--from T] [--to T] [--draft] [--quality 0.78] [--codec h264|hevc|prores] [--alpha] [--shutter 0.5]
+  render <out.mp4> [--from T] [--to T] [--draft] [--quality 0.78] [--codec h264|hevc|prores|prores-hq] [--hdr hlg|pq] [--scale 2] [--alpha] [--shutter 0.5]
   still  <out.png> <T> [--scale 1]
   check  -
   sheet  <out.png> <T or T..T/n>... [--cols 6] [--tile 320]
@@ -48,7 +48,8 @@ pub fn Ask.read(args: Vec<str>) -> Ask fails { Wrong } {
             "--shutter" => ask.how.shutter = std.num.clamp(number(v)?, 0.0, 1.0),
             "--cols" => ask.cols = std.num.clamp(number(v)?, 1.0, 40.0).to_u32(),
             "--tile" => ask.tile = std.num.clamp(number(v)?, 32.0, 2160.0).to_u32(),
-            "--codec" => ask.how.codec = match v { "h264" => .H264, "hevc" => .Hevc, "prores" => .ProRes, _ => fail oops("--codec is h264, hevc or prores") },
+            "--codec" => ask.how.codec = match v { "h264" => .H264, "hevc" => .Hevc, "prores" => .ProRes, "prores-hq" => .ProResHq, _ => fail oops("--codec is h264, hevc, prores or prores-hq") },
+            "--hdr" => ask.how.hdr = match v { "hlg" => .Hlg, "pq" => .Pq, _ => fail oops("--hdr is hlg or pq") },
             _ => fail oops("$flag is not an option\n$USAGE"),
         }
     }
