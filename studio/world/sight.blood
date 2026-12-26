@@ -115,7 +115,7 @@ priv fn Dots.take(mut d: Dots, o: Outline, p: (f64, f64), clear: f64) {
 }
 
 /// Whether a point is on the sheet and at least `room` from its edge.
-priv fn Outline.holds(o: Outline, p: (f64, f64), room: f64) -> bool {
+fn Outline.holds(o: Outline, p: (f64, f64), room: f64) -> bool {
     let inside = false
     for l in o.loops {
         for i in 0..l.len() {
