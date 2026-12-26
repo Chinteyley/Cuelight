@@ -335,3 +335,18 @@ test "an empty picture leaves no dust" {
         assert seen.all({ x => x > 250.0 })
     }
 }
+
+test "copy that has risen is whole, also where lines are set close" {
+    provide { std.sys.Host, draw.Live } {
+        let seen: Vec<Vec<f64>> = []
+        for risen in [true, false] {
+            seen.push(reds("risen") { mut c =>
+                c.fill(ink(BLACK))
+                let l = lay("\u{C9}it", rect(4.0, 30.0, 120.0, 60.0), font("DIN Condensed", 60.0, weight: 700.0), leading: 0.7)
+                if risen { reveal(mut c, l, ink(WHITE), 2.0) } else { show(mut c, l, ink(WHITE)) }
+            }?)
+        }
+        for i in 0..seen[0].len() { if seen[0][i] != seen[1][i] { std.r#test.fail_msg("x ${i % 128}, y ${i / 128}: ${seen[0][i]} for ${seen[1][i]}") } }
+        assert seen[0].any({ x => x > 250.0 })
+    }
+}

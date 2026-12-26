@@ -31,6 +31,8 @@ pub struct Lines {
     pub align: draw.Align
     /// Whether the copy reads from right to left.
     pub rtl: bool
+    /// How far letters may reach out of their line, above and below, when lines are set close.
+    priv over: f64
 }
 
 @derive(Copy)
@@ -147,7 +149,7 @@ pub fn lay(text: str, r: draw.Rect, face: draw.Type, how: Setting = Setting {}) 
             x += w2[i] + sp
         }
     }
-    Lines { words: move out, face: move f, bounds: rect(left, top, std.f64.max(right - left, 0.0), high), line_height: lh, ascent, align: how.align, rtl }
+    Lines { words: move out, face: move f, bounds: rect(left, top, std.f64.max(right - left, 0.0), high), line_height: lh, ascent, align: how.align, rtl, over: std.f64.max(m.ascent.to_f64() + m.descent.to_f64() - lh, 0.0) * 0.5 }
 }
 
 /// Copy on one line at its own size, starting at 0 with its baseline at 0: for [[letters]] under a
@@ -329,6 +331,7 @@ pub fn reveal(mut c: draw.Canvas, l: Lines, p: draw.Paint, t: f64, how: Reveal =
     for b in sets { count += b.len() }
     let letter_turn = ranks(count, how.order, how.seed)
     let n: u64 = 0
+    let tall = l.line_height + 2.0 * l.over
     for i in 0..l.words.len() {
         let w = l.words[i]
         let mine = turn[if how.by is .Line { w.line } else { i }]
@@ -341,9 +344,10 @@ pub fn reveal(mut c: draw.Canvas, l: Lines, p: draw.Paint, t: f64, how: Reveal =
         if gone >= 1.0 { continue }
         let away = motion.ease_at(motion.Ease.exit(), gone.to_f32()).to_f64()
         c.save()
-        // Room for a descender and an overhanging italic.
-        if how.style is .Rise || gone > 0.0 { c.clip(rect(w.x - l.face.size * 0.12, w.y - l.ascent, w.w + l.face.size * 0.24, l.line_height * 1.06)) }
-        if gone > 0.0 { c.shift(0.0, -l.line_height * 1.08 * away) }
+        // Room for a descender, an overhanging italic, and an accent some faces don't count in their height
+        let head = l.face.size * 0.28 * (1.0 - away)
+        if how.style is .Rise || gone > 0.0 { c.clip(rect(w.x - l.face.size * 0.12, w.y - l.ascent - l.over - head, w.w + l.face.size * 0.24, tall * 1.06 + head)) }
+        if gone > 0.0 { c.shift(0.0, -tall * 1.08 * away) }
         if how.by is .Letter {
             for k in 0..sets[i].len() {
                 let b = sets[i][k]
@@ -362,7 +366,7 @@ priv fn enter(mut c: draw.Canvas, l: Lines, t: f64, style: Entrance, cx: f64, y:
     c.save()
     match style {
         .Cut => {}
-        .Rise => c.shift(0.0, l.line_height * 1.08 * (1.0 - motion.ease_at(motion.Ease.snap(), clamp01(t / 0.5).to_f32()).to_f64()))
+        .Rise => c.shift(0.0, (l.line_height + 2.0 * l.over) * 1.08 * (1.0 - motion.ease_at(motion.Ease.snap(), clamp01(t / 0.5).to_f32()).to_f64()))
         .Slam => {
             c.zoom(lerp(1.22, 1.0, spring(t, 260.0, weight: .Light, bounce: 0.12)), cx, y - l.face.size * 0.35)
             c.fade(t / 0.05)
