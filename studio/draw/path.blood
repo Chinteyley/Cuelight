@@ -171,11 +171,14 @@ priv fn Piece.param(p: Piece, d: f64) -> f64 {
     let start = k.to_f64() / 8.0
     let part = p.sums[k + 1] - p.sums[k]
     let t = start + (if part > 0.0 { (d - p.sums[k]) / part } else { 0.0 }) / 8.0
-    for _ in 0..3 {
+    // Two or three turns do, except beside an end with its handle on it, where the curve starts from rest.
+    for _ in 0..12 {
         let v = p.slope(t)
         let speed = std.f64.hypot(v.0, v.1)
         if speed < 1e-9 { break }
-        t = std.f64.max(start, std.f64.min(start + 0.125, t - (p.sums[k] + p.run(start, t) - d) / speed))
+        let off = p.sums[k] + p.run(start, t) - d
+        if std.f64.abs(off) < 1e-6 * p.sums[8] { break }
+        t = std.f64.max(start, std.f64.min(start + 0.125, t - off / speed))
     }
     t
 }

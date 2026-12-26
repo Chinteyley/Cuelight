@@ -206,7 +206,8 @@ pub fn Canvas.clip(mut c: Canvas, r: Rect, radius: f64 = 0.0) {
 }
 
 /// Hides everything outside a path until the group ends. For the shape of a word, draw into a
-/// [[Canvas.layer]] and then the word with blend `.Keep`, which clears the rest of the layer.
+/// [[Canvas.layer]] and then the word with blend `.Keep`, which clears the rest of the layer. Each
+/// draw clears it again, so several words go in a layer of their own: `c.layer(blend: .Keep) { .. }`.
 pub fn Canvas.clip_path(mut c: Canvas, p: Path) needs { Stage } {
     let (shape, bounds) = c.trace(p, 0.0, 0, 0, [], 0.0)
     c.cut(bounds, 0.0, FLAG_OUTLINE, shape)
@@ -515,11 +516,13 @@ pub fn Canvas.layer(mut c: Canvas, how: Layer, draw: (mut Canvas) -> () fails E)
     c.cmd([CMD_LAYER_BEGIN, slot])
     c.pen.alpha = 1.0
     c.pen.blend = 0
+    // The finished group is what gets clipped, or its blur would run past the edge and pale beside it.
+    c.pen.clip = 0
     draw(mut c)?
     let k = c.reach_of(pen.m)
     c.cmd([CMD_LAYER_END, slot, bits(how.blur * k), bits(how.saturation), bits(how.brightness), bits(how.contrast),
         bits(how.tint.r), bits(how.tint.g), bits(how.tint.b), bits(how.tint.a)])
-    c.pen = Pen { m: IDENTITY, alpha: pen.alpha * clamp01(how.opacity), clip: 0, blend: blend_code(how.blend), smooth: false }
+    c.pen = Pen { m: IDENTITY, alpha: pen.alpha * clamp01(how.opacity), clip: pen.clip, blend: blend_code(how.blend), smooth: false }
     c.whole(slot)
     c.pen = pen
 }
@@ -583,6 +586,7 @@ fn motion_between(a: Canvas, b: Canvas) -> Option<f64> {
     }
     for i in 1..a.clips.len() {
         let (p, q) = (a.clips[i], b.clips[i])
+        if std.simd.u32x4.lane(p.meta, 2) != std.simd.u32x4.lane(q.meta, 2) { worst = std.f64.max(worst, BENDS) }
         worst = std.f64.max(worst, gap(rows(p.n0, p.n1, p.n2).inverse(), box_of(p.rect), rows(q.n0, q.n1, q.n2).inverse(), box_of(q.rect)))
     }
     .Some(std.f64.max(worst, motion_inside(a, b)))

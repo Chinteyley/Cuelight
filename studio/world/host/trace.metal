@@ -802,6 +802,7 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
 
     float cone = 2 * e0.w / f.size.y; // footprint per metre travelled
     float width = 0;
+    float air = 1;                         // how much of what is seen gets through the fog
     float3 thr = 1, thr_d = 0, thr_s = 0; // after the first hit, split by how it left the surface
     float last = -1;                       // chance of the last bounce; below 0 lights count in full
     float hue = -1;                        // where in the rainbow, once glass has split the light
@@ -852,6 +853,7 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
             }
             float left = exp(-fog_along(f, o, d, end, mist.two().x));
             thr *= left;
+            if (first) air *= left;
             if (first && end > 1e8 && !(f.seed.w & FRAME_SKY)) z.clean.a += 1 - left;
         }
         if (hit_lamp >= 0) {
@@ -891,7 +893,8 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
             if (!first) { // to everything else it is a mid-grey floor
                 s.base = 0.3; s.metal = 0; s.trans = 0; s.coat = 0; s.fuzz_w = 0; s.glow = 0; s.f0 = 0;
             } else if (!gather) {
-                z.catch_cover += 1;
+                z.catch_cover += air;
+                z.clean.a += 1 - air;
                 z.normal += float4(s.n, h.distance);
                 return;
             } else {
@@ -913,7 +916,8 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
                 full += c;
                 got += c * luma(reach(w, p, l, 1e6));
                 z.catcher += float2(got, full);
-                z.catch_cover += 1;
+                z.catch_cover += air;
+                z.clean.a += 1 - air;
                 z.normal += float4(s.n, h.distance);
                 return;
             }

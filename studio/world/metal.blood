@@ -224,7 +224,8 @@ priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h
             deep: f3(if deep { linear(m.deep_color, m.deep) } else { math.Vec3.ZERO }, m.film)
             prism: [if clear { m.prism.to_f32() } else { 0.0 }, 0.0, 0.0, 0.0]
         })
-        if m.shader.is_some() { for k in keys { if k.things[i].matter.shader is .Some(x) { for q in x.dials { dials.push(q) } } } }
+        // The shader is the one the shutter opens on, with its numbers wherever a later moment has none
+        if m.shader is .Some(own) { for k in keys { for q in (k.things[i].matter.shader ?? own).dials { dials.push(q) } } }
         let item = items.len().to_u32() - 1
         if t.crowd.is_empty() {
             bodies.push(GpuBody { item, tint: 0xFFFFFFFF })

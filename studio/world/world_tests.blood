@@ -401,3 +401,49 @@ test "a shape that changes while the shutter is open is blurred like a thing tha
         for i in 0u64..64 { assert std.f64.abs(moved_[i] - changed_[i]) < 1.5 }
     }
 }
+
+priv fn plain(color: draw.Color) -> Scene {
+    let s = Scene.new(Camera { at: (0.0, 0.0, 1.0), to: (0.0, 0.0, 0.0) })
+    s.behind = .Flat { color }
+    s
+}
+
+/// A small picture's pixels, transparency kept.
+priv fn pixels(name: str, paint: (cues.Time, mut draw.Canvas) -> ()) -> Vec<u8> needs { std.sys.Fs, draw.Host } fails { draw.Error, std.sys.IoError, image.Error } {
+    let path = "/tmp/studio-world-test-$name.png"
+    draw.Format { w: 64, h: 64, fps: 30, frames: 1 }.still(0, path, paint, alpha: true)?
+    let got = image.decode(std.sys.Fs.read(path)?.view_of(), image.Caps {})?
+    std.sys.Fs.remove(path)?
+    got.pixels
+}
+
+test "one name at two sizes in a frame is two pictures" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let seen = pixels("sizes") { t, mut c =>
+            let a = shot("both", t, 32.0, 64.0, samples: 1) { _ => plain(draw.hex(0xFF0000)) }
+            c.image(a, draw.rect(0.0, 0.0, 32.0, 64.0))
+            let b = shot("both", t, 16.0, 32.0, samples: 1) { _ => plain(draw.hex(0x00FF00)) }
+            c.image(b, draw.rect(32.0, 0.0, 32.0, 64.0))
+        }?
+        let row = 32u64 * 64
+        assert seen[(row + 8) * 4] > 200 && seen[(row + 8) * 4 + 1] < 50
+        assert seen[(row + 56) * 4] < 50 && seen[(row + 56) * 4 + 1] > 200
+    }
+}
+
+test "fog lies over a shadow floor as thick as it does beside it" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let seen = pixels("fog") { t, mut c =>
+            let p = shot("fog", t, 64.0, 64.0, samples: 32, denoise: 0.0) { _ =>
+                let s = Scene.new(Camera { at: (0.0, 0.3, 2.0), to: (0.0, 0.3, 0.0) })
+                s.fog = .Some(Fog { density: 0.8, reach: 2.0 })
+                s.shadow_floor()
+                s
+            }
+            c.image(p, draw.rect(0.0, 0.0, 64.0, 64.0))
+        }?
+        // Just above and just below where the floor meets the sky
+        let (above, below) = (seen[(28u64 * 64 + 32) * 4 + 3], seen[(36u64 * 64 + 32) * 4 + 3])
+        assert above > 200 && below > 200
+    }
+}

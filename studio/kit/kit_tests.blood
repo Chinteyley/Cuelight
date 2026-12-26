@@ -303,3 +303,35 @@ test "a cut that runs up to its cue shows only the old scene before it and only 
         }
     }
 }
+
+/// The red of every pixel of a small picture.
+priv fn reds(name: str, paint: (mut draw.Canvas) -> ()) -> Vec<f64> needs { std.sys.Fs, draw.Host } fails { draw.Error, std.sys.IoError, image.Error } {
+    let path = "/tmp/studio-kit-test-$name.png"
+    draw.Format { w: 128, h: 64, fps: 30, frames: 1 }.still(0, path, { _, c => c.fill(ink(BLACK)); paint(mut c) })?
+    let got = image.decode(std.sys.Fs.read(path)?.view_of(), image.Caps {})?
+    std.sys.Fs.remove(path)?
+    [got.pixels[i * 4].to_f64() for i in 0u64..128 * 64]
+}
+
+test "a blurred group stops at the clip around it, full up to the edge" {
+    provide { std.sys.Host, draw.Live } {
+        let seen = reds("clip") { mut c =>
+            c.clip(rect(0.0, 0.0, 64.0, 64.0))
+            c.layer(draw.Layer { blur: 8.0 }) { mut c => c.fill(ink(WHITE)) }
+        }?
+        let row = 32u64 * 128
+        assert seen[row + 62] > 250.0 && seen[row + 66] < 5.0
+    }
+}
+
+test "an empty picture leaves no dust" {
+    provide { std.sys.Host, draw.Live } {
+        let seen = reds("dust") { mut c =>
+            let r = rect(10.0, 10.0, 64.0, 32.0)
+            let empty = c.capture(r) { _ => }
+            c.fill(ink(WHITE))
+            scatter(mut c, 0.45, empty, r, spread: 0.0, count: 1000, wind: 30.0)
+        }?
+        assert seen.all({ x => x > 250.0 })
+    }
+}
