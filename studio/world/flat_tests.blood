@@ -56,6 +56,21 @@ test "coming down from straight above to any side, the picture turns with the ca
     }
 }
 
+test "however the plane is tilted, the way to a camera that stands still never jumps, and one that stands up hardly rolls" {
+    for tilt in [0.0f64, -15.0, -30.0, -44.0, -46.0, -60.0, -75.0, -90.0] { for hero in [Camera { at: (0.0, 0.6, -0.2), to: (0.0, 0.0, 0.0), lens: 56.0 }, Camera { at: (0.25, 0.35, 0.5), to: (0.0, 0.0, 0.0), lens: 50.0 }, Camera { at: (-0.4, 0.5, 0.05), to: (0.0, 0.0, 0.0), lens: 35.0 }] {
+        let f = flat(1080.0, 1350.0, 0.30, place: HERE.pitch(tilt))
+        let was = f.toward(hero, hero, 0.0).project((0.05, 0.0, 0.0), 1080.0, 1350.0)
+        for i in 1..=600 {
+            let now = f.toward(hero, hero, i.to_f64() / 600.0).project((0.05, 0.0, 0.0), 1080.0, 1350.0)
+            assert std.f64.hypot(now.0 - was.0, now.1 - was.1) < 12.0
+            was = now
+        }
+        assert gap(f.toward(hero, hero, 0.0), f.camera()) < 1e-4 && gap(f.toward(hero, hero, 1.0), hero) < 1e-4
+    } }
+    let hero = Camera { at: (0.25, 0.35, 0.5), to: (0.0, 0.0, 0.0), lens: 50.0 }
+    for i in 0..=20 { assert std.f64.abs(flat(1080.0, 1350.0, 0.30).toward(hero, hero, i.to_f64() / 20.0).roll) < 3.0 }
+}
+
 test "a gradient over the whole canvas goes on through a piece of it" {
     provide { std.sys.Host, draw.Live, Live } {
         let path = "/tmp/studio-world-test-${std.sys.Clock.now()}.png"

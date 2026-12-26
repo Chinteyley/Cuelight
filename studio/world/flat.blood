@@ -70,13 +70,14 @@ pub fn Flat.toward(f: Flat, rest: Camera, b: Camera, k: f64, lens: f64 = 1700.0)
     let a = f.camera(lens)
     let c = a.toward(b, k)
     let p = a.eye(1.0, 1.0)
-    if std.f32.abs(p.z.y) < 0.7 { return c }
     let first = p.twist(rest.eye(1.0, 1.0))
     let more = p.twist(b.eye(1.0, 1.0)) - first
     let turn = first + more - std.f64.TAU * std.f64.round(more / std.f64.TAU)
     let e = Camera { roll: 0.0, ..c }.eye(1.0, 1.0)
     let x = carried(p.x, p.z, e.z)
-    Camera { roll: (std.f64.atan2(x.dot(e.y).to_f64(), x.dot(e.x).to_f64()) + turn * k) * 180.0 / std.f64.PI, ..c }
+    let roll = std.f64.atan2(x.dot(e.y).to_f64(), x.dot(e.x).to_f64()) + turn * k
+    // Never a whole turn too many, which a move from here on would unwind
+    Camera { roll: (roll - std.f64.TAU * std.f64.round(roll / std.f64.TAU)) * 180.0 / std.f64.PI, ..c }
 }
 
 /// What the picture turns by from one camera to another, beyond following where it goes: half a turn at most.
