@@ -68,7 +68,7 @@ All in `score` (`av-lock.md` §2):
 - **`bassline[]`:** `instrument` is one of `saw`, `sub`, `808`, `pluck`, or omitted.
 - **`melody[]`:** `instrument` is one of `bell`, `pluck`, `ep`, `felt-piano`, `marimba`, `glass`, `strings`, `supersaw`, or omitted.
 - **Dynamics:** `score.dynamics` spans shape the whole score: a breath before the payoff (`gainDb: -9`, `lowpassHz: 900` for one beat), or a lift on the peak (`gainDb: +2`). Foley and voice stay untouched, so the product's own sound carries the breath.
-- **Tuned cues:** `"audio": { "sfx": "confirm.chime", "tune": "root" }` moves a tonal cue onto the chord under it. Use `third` or `fifth` for a brighter or more open landing.
+- **Tuned cues:** `"audio": { "sfx": "confirm.chime", "tune": "root" }` moves a tonal cue onto the chord under it. Use `third` or `fifth` for a brighter or more open landing. A `pitch` on the cue moves it on from there.
 - **Room:** `reverbMix` overrides the palette's room. `sidechainDb` sets how hard music pumps under the kick. `voiceDuckDb` sets how far music drops under a voice line (default 8).
 
 **Harmony.** Choose the key and mode from the brand's mood, then voice the chords yourself. Don't copy the last film's MIDI numbers.
