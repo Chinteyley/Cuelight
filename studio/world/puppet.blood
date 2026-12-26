@@ -13,9 +13,9 @@
 /// isn't there is answered with those that are.
 namespace world
 
-/// A bone turned and moved from where it rests. The parts that hang on it come along.
+/// A bone turned, moved and grown from where it rests, by nothing at first. The parts that hang on it come along.
 @derive(Copy)
-struct Held { turn: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, shift: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+struct Held { turn: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, shift: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, grown: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
 
 /// The end of a limb taken somewhere: `by` is from its place at rest, `knee` where the middle joint points,
 /// `flat` keeps it turned as it was at rest, `k` is how much of the way.
@@ -34,6 +34,8 @@ pub struct Pose {
     reached: Vec<(str, Reached)> = []
     /// How tall it is squashed to, 1 at rest.
     tall: f64 = 1.0
+    /// Which way all of it faces, in degrees.
+    yaw: f64 = 0.0
 }
 
 /// How much about or along each of the three ways. Leave out the ones you don't need.
@@ -45,10 +47,10 @@ pub fn Pose.new() -> Pose { Pose {} }
 
 priv fn found<T>(l: [(str, T)], name: str) -> Option<u64> { for i in 0..l.len() { if l[i].0 == name { return .Some(i) } }; .None }
 
-priv fn Pose.hold(mut p: Pose, bone: str, by: Held) {
+fn Pose.hold(mut p: Pose, bone: str, by: Held) {
     if found(p.held, bone) is .Some(i) {
         let h = p.held[i].1
-        p.held[i].1 = Held { turn: h.turn.add(by.turn), shift: h.shift.add(by.shift) }
+        p.held[i].1 = Held { turn: h.turn.add(by.turn), shift: h.shift.add(by.shift), grown: h.grown.add(by.grown) }
     } else { p.held.push((bone.clone(), by)) }
 }
 
@@ -65,6 +67,13 @@ pub fn Pose.shift(move p: Pose, bone: str, by: Along = Along {}) -> Pose {
     p
 }
 
+/// Makes a bone and all that hangs on it bigger, by a share of its size each way: `grow("head", y: 0.1)` is a
+/// head a tenth taller. Below 0 it shrinks.
+pub fn Pose.grow(move p: Pose, bone: str, by: Along = Along {}) -> Pose {
+    p.hold(bone, Held { grown: v3(by.x, by.y, by.z) })
+    p
+}
+
 /// Points a bone, joint to joint, whatever way the file has it at rest: `(0.0, 1.0, 0.0)` is an arm straight
 /// up. It is said to the body, so a leaning body takes its arms along.
 pub fn Pose.aim(move p: Pose, bone: str, to: (f64, f64, f64), k: f64 = 1.0) -> Pose {
@@ -75,6 +84,9 @@ pub fn Pose.aim(move p: Pose, bone: str, to: (f64, f64, f64), k: f64 = 1.0) -> P
 
 /// Squashed (below 1) or stretched (above) from the ground up, as wide as keeps it the same weight.
 pub fn Pose.squash(move p: Pose, to: f64) -> Pose { p.tall *= to; p }
+
+/// Turns all of it where it stands, feet too, in degrees: to the viewer's right, and round again past 360.
+pub fn Pose.face(move p: Pose, by: f64) -> Pose { p.yaw += by; p }
 
 /// Shows `by` of a shape key: a smile, a blink. `blink` means `blink.L` and `blink.R` too.
 pub fn Pose.show(move p: Pose, key: str, by: f64) -> Pose {
@@ -104,18 +116,42 @@ priv fn Pose.goes(move p: Pose, bone: str, by: Reached) -> Pose {
     p
 }
 
-/// Both at once: turns, moves and shape keys add up, and where both place a hand or a foot `q` has it.
+/// Both at once: turns, moves and shape keys add up. Where both aim a limb `q` has it by as much as it says,
+/// and the same for a hand or a foot that both place.
 pub fn Pose.with(move p: Pose, q: Pose) -> Pose {
     for (bone, by) in q.held { p.hold(bone, by) }
     for (key, by) in q.keys { p = p.show(key, by) }
-    for (bone, a) in q.aimed { p = p.aim(bone, xyz(a.to), a.k) }
-    for (bone, by) in q.reached { p = p.goes(bone, by) }
-    p.squash(q.tall)
+    for (bone, a) in q.aimed {
+        if found(p.aimed, bone) is .Some(i) { p.aimed[i].1 = p.aimed[i].1.over(a) } else { p.aimed.push((bone.clone(), a)) }
+    }
+    for (bone, by) in q.reached { p = if found(p.reached, bone) is .Some(i) { let was = p.reached[i].1; p.goes(bone, was.over(by)) } else { p.goes(bone, by) } }
+    p.squash(q.tall).face(q.yaw)
 }
 
-/// Part of the way to another pose. A hand or foot only one of them places goes there by `k`.
+/// `b` laid over this one, as strongly as it is aimed.
+priv fn Aimed.over(a: Aimed, b: Aimed) -> Aimed {
+    let k = std.f64.clamp(b.k, 0.0, 1.0)
+    let all = a.k + (1.0 - a.k) * k
+    if all <= 0.0 { return b }
+    Aimed { to: (math.Quat {}).slerp(arc(a.to, b.to), (k / all).to_f32()).mul_vec3(a.to), k: all }
+}
+
+priv fn Reached.over(a: Reached, b: Reached) -> Reached {
+    let k = std.f64.clamp(b.k, 0.0, 1.0)
+    let all = a.k + (1.0 - a.k) * k
+    if k >= 1.0 || all <= 0.0 { return b }
+    let part = (k / all).to_f32()
+    Reached { by: a.by.lerp(b.by, part), knee: a.knee.lerp(b.knee, part), flat: if part < 0.5 { a.flat } else { b.flat }, k: all }
+}
+
+/// Every hand and foot it places, by that much of the way.
+fn Pose.lightly(move p: Pose, k: f64) -> Pose { for i in 0..p.reached.len() { p.reached[i].1.k *= k }; p }
+
+/// Part of the way to another pose; below 0 it draws back first, and above 1 it goes too far. A hand or foot only one of them places goes there by `k`.
 pub fn Pose.toward(p: Pose, q: Pose, k: f64) -> Pose {
-    let out = Pose { tall: p.tall + (q.tall - p.tall) * k }
+    let out = Pose { tall: p.tall + (q.tall - p.tall) * k, yaw: p.yaw + (q.yaw - p.yaw) * k }
+    // Past either end a face stays a face
+    let shown = std.f64.clamp(k, 0.0, 1.0)
     for (bone, a) in p.aimed {
         if found(q.aimed, bone) is .Some(i) {
             let b = q.aimed[i].1
@@ -123,10 +159,10 @@ pub fn Pose.toward(p: Pose, q: Pose, k: f64) -> Pose {
         } else { out = out.aim(bone, xyz(a.to), a.k * (1.0 - k)) }
     }
     for (bone, b) in q.aimed { if found(p.aimed, bone).is_none() { out = out.aim(bone, xyz(b.to), b.k * k) } }
-    for (bone, h) in p.held { out.hold(bone, Held { turn: h.turn.scale((1.0 - k).to_f32()), shift: h.shift.scale((1.0 - k).to_f32()) }) }
-    for (bone, h) in q.held { out.hold(bone, Held { turn: h.turn.scale(k.to_f32()), shift: h.shift.scale(k.to_f32()) }) }
-    for (key, by) in p.keys { out = out.show(key, by * (1.0 - k)) }
-    for (key, by) in q.keys { out = out.show(key, by * k) }
+    for (bone, h) in p.held { out.hold(bone, Held { turn: h.turn.scale((1.0 - k).to_f32()), shift: h.shift.scale((1.0 - k).to_f32()), grown: h.grown.scale((1.0 - k).to_f32()) }) }
+    for (bone, h) in q.held { out.hold(bone, Held { turn: h.turn.scale(k.to_f32()), shift: h.shift.scale(k.to_f32()), grown: h.grown.scale(k.to_f32()) }) }
+    for (key, by) in p.keys { out = out.show(key, by * (1.0 - shown)) }
+    for (key, by) in q.keys { out = out.show(key, by * shown) }
     for (bone, a) in p.reached {
         if found(q.reached, bone) is .Some(i) {
             let b = q.reached[i].1
@@ -145,9 +181,9 @@ pub fn puppet(path: str, move pose: Pose, t: f64 = 0.0, how: Play = Play {}) -> 
 
 fn Pose.key(p: Pose) -> u64 {
     let d = Digest {}
-    for (n, h) in p.held { d.word(name_key(n)); all_of(mut d, h.turn); all_of(mut d, h.shift) }
+    for (n, h) in p.held { d.word(name_key(n)); all_of(mut d, h.turn); all_of(mut d, h.shift); all_of(mut d, h.grown) }
     for (n, x) in p.keys { d.word(name_key(n)); d.num(x) }
-    d.num(p.tall)
+    d.num(p.tall); d.num(p.yaw)
     for (n, a) in p.aimed { d.word(name_key(n)); all_of(mut d, a.to); d.num(a.k) }
     for (n, r) in p.reached { d.word(name_key(n)); all_of(mut d, r.by); all_of(mut d, r.knee); d.num(r.k); d.word(if r.flat { 1 } else { 0 }) }
     d.h
@@ -211,6 +247,12 @@ priv fn is_key(name: str, key: str) -> bool {
     false
 }
 
+/// How much a node grows along each of its own ways, for what is said in the body's.
+priv fn as_it_lies(m: math.Transform, grown: math.Vec3) -> math.Vec3 {
+    let k = grown.add(math.Vec3.ONE)
+    v3(k.mul(m.x_axis.normalize_or_zero()).length().to_f64(), k.mul(m.y_axis.normalize_or_zero()).length().to_f64(), k.mul(m.z_axis.normalize_or_zero()).length().to_f64())
+}
+
 /// Puts the pose on top of how the nodes stand. The answer is a name the file doesn't have, with those it has.
 fn strike(mut all: Vec<Stance>, g: std.json.Value, pose: Pose) -> str {
     let n = all.len()
@@ -225,6 +267,7 @@ fn strike(mut all: Vec<Stance>, g: std.json.Value, pose: Pose) -> str {
         let deg = std.f64.PI / 180.0
         let by = spin(math.Vec3.Y, h.turn.y.to_f64() * deg).mul(spin(math.Vec3.X, h.turn.x.to_f64() * deg)).mul(spin(math.Vec3.Z, h.turn.z.to_f64() * deg))
         all[i].r = over.conjugate().mul(by).mul(over).mul(all[i].r).normalize_or_identity()
+        if h.grown.length() > 0.0 { all[i].s = all[i].s.mul(as_it_lies(rest[i], h.grown)) }
         all[i].t = all[i].t.add(if up[i] == i { h.shift } else { rest[up[i]].inverse().transform_vector3(h.shift) })
     }
     // From the body outward, as each stands on the one before
@@ -300,10 +343,11 @@ fn strike(mut all: Vec<Stance>, g: std.json.Value, pose: Pose) -> str {
         }
         if !hit { return "shape key \"$key\"; it has ${keys_of(g)}" }
     }
-    if pose.tall != 1.0 {
+    if pose.tall != 1.0 || pose.yaw != 0.0 {
         let k = std.f64.max(pose.tall, 0.05)
         let out = 1.0 / std.f64.sqrt(k)
-        for i in 0..n { if up[i] == i { all[i].fixed = .Some(math.Transform.from_scale(v3(out, k, out)).mul(all[i].place())) } }
+        let whole = math.Transform.from_scale_rotation_translation(v3(out, k, out), spin(math.Vec3.Y, pose.yaw * std.f64.PI / 180.0), math.Vec3.ZERO)
+        for i in 0..n { if up[i] == i { all[i].fixed = .Some(whole.mul(all[i].place())) } }
     }
     ""
 }

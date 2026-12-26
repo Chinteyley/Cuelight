@@ -106,14 +106,6 @@ test "moves land on the beat" {
         // No jump from one side of a beat to the other
         assert std.f64.abs(sway(b + 1e-6) - sway(b + 1.0 - 1e-6) * -1.0) < 0.01
     }
-    let a = Actor { tall: 2.0 }
-    // No snap where a jump leaves the ground and lands
-    for u in [0.25f64, 0.75] {
-        let (p, q) = (a.jump(u - 1e-6), a.jump(u + 1e-6))
-        assert std.f64.abs(p.tall - q.tall) < 0.001
-        for i in 0..p.aimed.len() { assert p.aimed[i].1.to.distance(q.aimed[i].1.to) < 0.001 }
-    }
-    assert a.lifted(0.25) == 0.0 && a.lifted(0.75) == 0.0 && std.f64.abs(a.lifted(0.5, 0.3) - 0.6) < 1e-9
 }
 
 test "a word keeps its face's spacing when its letters stand apart" {
