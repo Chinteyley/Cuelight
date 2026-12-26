@@ -42,7 +42,7 @@ test "notes on a render that are cut short or of another kind count as none" {
 
 test "only what a killed render of the same video left is swept away" {
     for file in ["out.mp4.cuelight-41-7", "out.mp4.cuelight-41-7.sb-fd7999dc-EFhTi7"] { assert left_over(file, "out.mp4") }
-    for file in ["out.mp4", "out.mp4.part-1-2", "out.mp4.cuelight-old", "out.mp4.cuelight-41-7.mp4", "out.mp4.cuelight-41-7.sb-backup", "out.mp4.cuelight-41-7.sb-fd7999dc-EFhTi7.mov", "my-out.mp4.cuelight-41-7"] { assert !left_over(file, "out.mp4") }
+    for file in ["out.mp4", "out.mp4.part-1-2", "out.mp4.cuelight-old", "out.mp4.cuelight-41-7.mp4", "out.mp4.cuelight-41-7.sb-backup", "out.mp4.cuelight-41-7.sb-original-backup", "out.mp4.cuelight-41-7.sb-fd7999dc-EFhT.7", "out.mp4.cuelight-41-7.sb-fd7999dc-EFhTi7.sb-fd7999dc-EFhTi7", "out.mp4.cuelight-41-7.sb-fd7999dc-EFhTi7.mov", "my-out.mp4.cuelight-41-7"] { assert !left_over(file, "out.mp4") }
 }
 
 test "a frame is named by the event before it" {

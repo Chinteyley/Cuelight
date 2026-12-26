@@ -204,13 +204,18 @@ pub fn Scene.display(mut s: Scene, w: f64, h: f64, r: f64, picture: Option<draw.
 priv fn tint(c: draw.Color, k: f64) -> math.Vec3 { v3(to_linear(c.r) * k, to_linear(c.g) * k, to_linear(c.b) * k) }
 priv fn p3(p: (f64, f64, f64)) -> math.Vec3 { v3(p.0, p.1, p.2) }
 
+/// Across and up on something that faces along `back`, from what it looks at to where it is.
+fn facing(back: math.Vec3) -> (math.Vec3, math.Vec3) {
+    let z = back.normalize_or_zero()
+    let x = (if std.f32.abs(z.y) > 0.999 { math.Vec3.X } else { math.Vec3.Y.cross(z) }).normalize_or_zero()
+    (x, z.cross(x))
+}
+
 /// A rectangular soft light `w` by `h` metres, facing `to`. Bigger and closer is softer.
 pub fn Scene.softbox(mut s: Scene, w: f64, h: f64, from: (f64, f64, f64), to: (f64, f64, f64), how: Light = Light {}) {
     let p = s.pen.m.transform_point3(p3(from))
     let q = s.pen.m.transform_point3(p3(to))
-    let z = p.sub(q).normalize_or_zero() // backwards, like a camera
-    let x = (if std.f32.abs(z.y) > 0.999 { math.Vec3.X } else { math.Vec3.Y.cross(z) }).normalize_or_zero()
-    let y = z.cross(x)
+    let (x, y) = facing(p.sub(q))
     let d = p.distance(q).to_f64()
     let a = w * h
     let fade = 1.0 - how.soft * 0.5

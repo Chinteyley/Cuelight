@@ -56,6 +56,14 @@ test "a crane never starts below what the subject stands on" {
     } } } }
 }
 
+test "a move ends on the framing it was given, however much room it needed on the way" {
+    for film in FILMS { for above in [0.0f64, 12.0] {
+        let k = subject(0.32, 0.22, 0.24).framed(film.0, film.1, turn: 0.0, above: above)
+        let end = p3(k.camera().at)
+        for m in [k.crane(4.0, 4.0), k.crane(4.0, 4.0).push(4.0, 4.0), k.orbit(4.0, 4.0, 70.0), k.slide(4.0, 4.0, 0.6)] { assert p3(m.camera().at).distance(end) < 0.00001 }
+    } }
+}
+
 /// How fast the picture moves at `t`, in frames a second: the quickest of points on and around the subject.
 priv fn pace(t: f64, o: Subject, film: f64 -> Camera) -> f64 {
     let (a, b) = (film(t - 0.0005), film(t + 0.0005))

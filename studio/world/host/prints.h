@@ -42,13 +42,16 @@ static void add_picture(Hash *h, uint32_t id) {
 
 // `drawn` is the whole description in the order `studio_world_render` puts it together; `cleaner` is what
 // takes the grain out.
-static Print shot_print(NSData *drawn, size_t ni, size_t nb, size_t ns, size_t nm, size_t nd, size_t all, size_t ne, Print cleaner) {
+static Print shot_print(NSData *drawn, size_t ni, size_t nb, size_t ns, size_t nm, size_t nd, size_t all, size_t ne, NSIndexSet *shading, bool moving, Print cleaner) {
     static Print ours;
     if (!print_sure(ours)) ours = print_of(engine, sizeof engine);
     Hash h = hash_new();
     hash_print(&h, ours);
     hash_print(&h, cleaner);
-    hash_add(&h, (size_t[7]){ni, nb, ns, nm, nd, all, ne}, 7 * sizeof(size_t));
+    // `moving` is found by comparing ids, so two shapes that are the same can still decide how it is drawn.
+    hash_add(&h, (size_t[8]){ni, nb, ns, nm, nd, all, ne, moving}, 8 * sizeof(size_t));
+    // Compiled together, one shader's macros reach the next.
+    for (Film3 *film in film_order(shading)) hash_print(&h, film->source ? shader_print(film->source, film->path) : (Print){0, 0});
 
     NSMutableData *plain = [drawn mutableCopy];
     struct Item *items = plain.mutableBytes;

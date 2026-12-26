@@ -176,19 +176,23 @@ priv fn Take.blur_of(k: Take, far: f64, near_: f64) -> f64 {
 /// What is still to go of a move by `by`.
 priv fn left(t: f64, over: f64, by: f64, how: Haul) -> f64 { -by * (1.0 - kit.dolly(t, over, how.weight)) }
 
-/// Steps back until the subject fits the frame all along a move, given how it stands at one end.
-priv fn Take.all_along(mut k: Take, from: Take) {
-    let reach = k.reach
-    for i in 0..=8u64 {
-        let u = i.to_f64() / 8.0
+/// How much further back a move has to start, as for `near`, so that the subject fits the frame all along
+/// it, given how it stands at one end. It eases away with the move, which so still ends on its framing.
+priv fn Take.room(k: Take, from: Take) -> f64 {
+    let more = 0.0
+    for i in 1..=16u64 {
+        let u = i.to_f64() / 16.0
         let q = from
         q.turn *= u
         q.side *= u
         q.rise *= u
-        reach = std.f64.max(reach, q.needs())
+        more = std.f64.max(more, std.f64.ln(q.needs() / k.reach) / late(u))
     }
-    k.reach = reach
+    more
 }
+
+/// Of what is still to go, most is kept until the move is well under way, so it starts no further back than it must.
+priv fn late(u: f64) -> f64 { 1.0 - std.f64.pow(1.0 - u, 3.0) }
 
 // --- moves ----------------------------------------------------------------------------------
 
@@ -209,7 +213,7 @@ pub fn Take.pull(k: Take, t: f64, over: f64, by: f64 = 0.35, how: Haul = Haul {}
 /// Goes round the subject by so many degrees, to the right above 0, at one distance.
 pub fn Take.orbit(k: Take, t: f64, over: f64, by: f64 = 30.0, how: Haul = Haul {}) -> Take {
     let q = k
-    q.all_along(Take { turn: -by, side: 0.0, rise: 0.0, near: 0.0, drift: 0.0, ..k })
+    q.near += k.room(Take { turn: -by, side: 0.0, rise: 0.0, near: 0.0, drift: 0.0, ..k }) * late(1.0 - kit.dolly(t, over, how.weight))
     q.turn += left(t, over, by, how)
     q
 }
@@ -228,7 +232,7 @@ pub fn Take.slide(k: Take, t: f64, over: f64, by: f64 = 0.3, how: Haul = Haul {}
     // The camera comes from the left, so the subject comes from the right
     let cross = std.f64.min(std.f64.max((room - sign * x0) * 0.95, 0.0), 2.0 * std.f64.abs(by)) * sign
     let pan = (2.0 * by - cross) * tx
-    q.all_along(Take { side: -pan, ..still })
+    q.near += k.room(Take { side: -pan, ..still }) * late(1.0 - kit.dolly(t, over, how.weight))
     q.drift -= left(t, over, cross, how)
     q.side += left(t, over, pan, how)
     q
@@ -245,13 +249,12 @@ pub fn Take.crane(k: Take, t: f64, over: f64, by: f64 = 0.4, how: Haul = Haul {}
     let (safe, most) = (0.0f64, by)
     for _i in 0..16u64 {
         let from = Take { rise: -rise, ..still }
-        let start = from
-        from.all_along(start)
+        from.near = k.room(from)
         if from.height() >= floor { safe = rise; if rise == by { break } } else { most = rise }
         rise = (safe + most) * 0.5
     }
     rise = safe
-    q.all_along(Take { rise: -rise, ..still })
+    q.near += k.room(Take { rise: -rise, ..still }) * late(1.0 - kit.dolly(t, over, how.weight))
     q.rise += left(t, over, rise, how)
     q
 }
