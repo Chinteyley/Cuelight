@@ -1,0 +1,109 @@
+namespace world
+
+priv fn swept(m: Mesh) -> f64 {
+    let sum = 0.0
+    for t in 0..(m.tris.len() / 3) { sum += D3.of(m.verts[m.tris[t * 3].to_u64()].p).dot(D3.of(m.verts[m.tris[t * 3 + 1].to_u64()].p).cross(D3.of(m.verts[m.tris[t * 3 + 2].to_u64()].p))) / 6.0 }
+    sum
+}
+/// A block of jelly 30 cm high, solved here and now, never from a record.
+priv fn cake(seconds: f64, how: Jelly, up: f64, movers: f64 -> Vec<Mover>) -> Soft needs { std.tasks.Tasks } {
+    let (s, job) = gelled([block(0.24, 0.3, 0.2, 0.04).mesh()], at(0.0, 0.15 + up, 0.0), seconds, how, movers)
+    s.moving(job.solve())
+}
+
+test "the cubes in a shape hold what it holds, and bend its skin only when they are bent" {
+    let skin = ball(0.1).mesh()
+    let l = Lattice.around(skin, 0.02)
+    let sum = 0.0
+    for f in l.full { sum += f * 0.02 * 0.02 * 0.02 }
+    assert std.f64.abs(sum / swept(skin) - 1.0) < 0.06
+    let same_ = l.carry(skin, l.points)
+    for i in 0..skin.verts.len() { assert same_.verts[i].p.distance(skin.verts[i].p) < 1e-6 && same_.verts[i].n.dot(skin.verts[i].n) > 0.9999 }
+}
+
+test "a block of jelly struck by a ball keeps its volume, gives way, and comes to rest where it was" {
+    provide { std.tasks.PoolTasks } {
+        let run = hops([landing(0.2, (0.02, 0.3, 0.0)), landing(0.7, (0.6, 0.0, 0.0))], give: 0.1)
+        let s = cake(1.6, Jelly { cubes: 6, rings: 0.3 }, 0.0) { t => [mover(.Ball { r: 0.05 }, run.place(t, 0.05, 0.0))] }
+        let calm_ = s.parts[0].posed(0.0)
+        let full = swept(calm_)
+        for k in 0..48u64 { assert std.f64.abs(swept(s.parts[0].posed(k.to_f64() / 30.0)) / full - 1.0) < 0.01 }
+        let least = 1e9
+        for v in s.parts[0].posed(0.24).verts { if std.f64.abs(v.p.x.to_f64() - 0.02) < 0.02 && std.f64.abs(v.p.z.to_f64()) < 0.02 && v.p.y > 0.15 { least = std.f64.min(least, v.p.y.to_f64()) } }
+        assert least < 0.3 - 0.6 * run.depth(0)
+        let after = s.parts[0].posed(1.6)
+        for i in 0..after.verts.len() { assert after.verts[i].p.distance(calm_.verts[i].p) < 0.002 }
+    }
+}
+
+test "a jelly sways as often as was asked, and the sway dies in its time" {
+    provide { std.tasks.PoolTasks } {
+        // Leaned on slowly from the left, and let go at 0.4 s
+        let s = cake(1.8, Jelly { cubes: 6, wobble: 4.0, rings: 0.5 }, 0.0) { t => [mover(.Box { w: 0.1, h: 0.1, d: 0.4 }, at(-0.17 + (if t < 0.4 { 0.05 * std.f64.smoothstep(0.0, 0.4, t) } else { -1.0 }), 0.28, 0.0))] }
+        let top: Vec<f64> = []
+        let upright = leaning(s, 0.0)
+        for k in 0..350u64 { top.push(leaning(s, 0.4 + k.to_f64() * 0.004) - upright) }
+        let crossed: Vec<u64> = []
+        for k in 1..top.len() { if (top[k - 1] > 0.0) != (top[k] > 0.0) { crossed.push(k) } }
+        assert crossed.len() >= 7
+        let hz = 3.0 / ((crossed[6] - crossed[0]).to_f64() * 0.004)
+        assert std.f64.abs(hz / 4.0 - 1.0) < 0.1
+        let (first, later): (f64, f64) = (0.0, 0.0)
+        for k in 0..63u64 { first = std.f64.max(first, std.f64.abs(top[k + 25])); later = std.f64.max(later, std.f64.abs(top[k + 150])) }
+        assert later / first > 0.25 && later / first < 0.5
+    }
+}
+/// How far right the middle of its top is.
+priv fn leaning(s: Soft, t: f64) -> f64 {
+    let (sum, n): (f64, f64) = (0.0, 0.0)
+    let x = s.parts[0].bake.at(t)
+    let start = s.parts[0].bake.at(0.0)
+    for i in 0..x.len() { if start[i].y > 0.25 { sum += x[i].x; n += 1.0 } }
+    sum / n
+}
+
+test "a moment of a jelly is the same alone, in any order, solved again, and back from the record" {
+    provide { std.tasks.PoolTasks } {
+        let run = hops([landing(0.1, (0.0, 0.3, 0.0))], give: 0.1)
+        let one = cake(0.4, Jelly { cubes: 6 }, 0.0) { t => [mover(.Ball { r: 0.05 }, run.place(t, 0.05))] }
+        let (two, job) = gelled([block(0.24, 0.3, 0.2, 0.04).mesh()], at(0.0, 0.15, 0.0), 0.4, Jelly { cubes: 6 }) { t => [mover(.Ball { r: 0.05 }, run.place(t, 0.05))] }
+        let again = two.moving(unpack(pack(job.solve())) ?? [])
+        for k in 0..13u64 {
+            let t = (k * 5 % 13).to_f64() / 32.0
+            let (a, b) = (one.parts[0].posed(t), again.parts[0].posed(t))
+            for i in 0..a.verts.len() { assert a.verts[i].p == b.verts[i].p && a.verts[i].n == b.verts[i].n }
+        }
+        let (_, other) = gelled([block(0.24, 0.3, 0.2, 0.04).mesh()], at(0.0, 0.15, 0.0), 0.4, Jelly { cubes: 6, grip: 0.5 }) { t => [mover(.Ball { r: 0.05 }, run.place(t, 0.05))] }
+        assert job.key() != other.key()
+    }
+}
+
+test "a jelly nobody holds falls, lands and stays on the floor" {
+    provide { std.tasks.PoolTasks } {
+        let s = cake(1.4, Jelly { cubes: 5, held: false, rings: 0.05 }, 0.25) { _ => [] }
+        // Half a gravity times the time squared, whatever the damping of its wobble
+        let (low, _) = ends_of(s.parts[0].posed(0.2))
+        assert std.f64.abs(low.y - (0.25 - 0.5 * 9.81 * 0.04)) < 0.003
+        for k in 0..14u64 { let (foot, _) = ends_of(s.parts[0].posed(k.to_f64() * 0.1)); assert foot.y > -0.008 }
+        let (foot, top) = ends_of(s.parts[0].posed(1.4))
+        assert std.f64.abs(foot.y) < 0.004 && top.y > 0.27 && top.y < 0.302
+    }
+}
+
+test "a foil balloon is full on time, keeps its threads their length and its letter's shape" {
+    provide { std.tasks.PoolTasks } {
+        let cut = plate(0.2, 0.3, 0.09).cut(plate(0.06, 0.14, 0.03))
+        let (flat, job) = foiled(stand_logo(cut.clone()), 1.2, 24) { _, t => std.f64.smoothstep(0.1, 0.5, t) }
+        let s = flat.moving(job.solve())
+        let part: view SoftPart = s.parts[0]
+        let full = swept(part.posed(1.2))
+        assert swept(part.posed(0.05)) < 0.05 * full
+        assert std.f64.abs(swept(part.posed(0.55)) / full - 1.0) < 0.05
+        assert part.posed(0.8).verts[7].p.distance(part.posed(1.2).verts[7].p) < 0.002
+        // As big as it was drawn, near enough, and hollow where it was hollow
+        let (low, high) = ends_of(part.posed(1.2))
+        assert std.f64.abs((high.x - low.x) / 0.2 - 1.0) < 0.12 && std.f64.abs((high.y - low.y) / 0.3 - 1.0) < 0.12
+        assert high.z - low.z > 0.05
+        for v in part.posed(1.2).verts { assert std.f64.hypot(v.p.x.to_f64(), v.p.y.to_f64() - 0.15) > 0.015 }
+    }
+}

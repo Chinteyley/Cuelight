@@ -1,0 +1,326 @@
+/// How jelly moves: cubes that hold their volume and pull back into shape, taken forward in thousands of
+/// small steps (extended position-based dynamics with one pass a step, after Macklin and Müller 2019 and
+/// 2021; both pulls of a cube are solved together, so at rest they cancel exactly). [[jelly]] is the way in.
+namespace world
+
+/// Moments a second the record keeps, and how often between two of them the movers are looked at.
+const GEL_RATE: f64 = 120.0
+const GEL_LOOKS: u64 = 20
+/// How much harder jelly is to press together than to bend.
+priv const FIRM: f64 = 50.0
+priv const WATER: f64 = 1000.0
+
+/// One soft body before anything has happened to it. `feelers` are the places on its skin that can touch.
+struct Gel { cell: f64, points: Vec<D3>, cubes: Vec<[u32; 8]>, full: Vec<f64>, feelers: Vec<Feeler> }
+@derive(Copy)
+struct Feeler { cube: u32, w: [f64; 8] }
+
+/// Everything the motion of a word depends on. `tall` is its tallest part, `floor` how high it stands.
+struct Wobbling { gels: Vec<Gel>, how: Jelly, tall: f64, floor: f64, when: Vec<Vec<Mover>> }
+
+fn Gel.new(l: Lattice, skin: Mesh) -> Gel {
+    let feelers: Vec<Feeler> = []
+    let seen = Vec.filled<bool>(l.cubes.len() * 8, false)
+    for i in 0..skin.verts.len() {
+        let s = D3.of(l.spot[i])
+        // One to each eighth of a cube
+        let eighth: u64 = (if s.x < 0.5 { 0 } else { 1 }) + (if s.y < 0.5 { 0 } else { 2 }) + (if s.z < 0.5 { 0 } else { 4 })
+        let mine = l.home[i].to_u64() * 8 + eighth
+        if seen[mine] { continue }
+        seen[mine] = true
+        let w: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        for q in 0..8u64 { w[q] = (if (q & 1) == 1 { s.x } else { 1.0 - s.x }) * (if (q & 2) == 2 { s.y } else { 1.0 - s.y }) * (if (q & 4) == 4 { s.z } else { 1.0 - s.z }) }
+        feelers.push(Feeler { cube: l.home[i], w })
+    }
+    Gel { cell: l.cell, points: l.points.clone(), cubes: l.cubes.clone(), full: l.full.clone(), feelers: move feelers }
+}
+
+fn Wobbling.sign(w: Wobbling, mut d: Digest) {
+    for g in w.gels {
+        d.word(g.points.len()); d.word(g.cubes.len()); d.word(g.feelers.len()); d.num(g.cell)
+        for p in g.points { d.num(p.x); d.num(p.y); d.num(p.z) }
+        for c in g.cubes { for k in c { d.word(k.to_u64()) } }
+        for f in g.full { d.num(f) }
+        for f in g.feelers { d.word(f.cube.to_u64()); for x in f.w { d.num(x) } }
+    }
+    for x in [w.how.wobble, w.how.rings, w.how.grip, w.tall, w.floor, if w.how.held { 1.0 } else { 0.0 }] { d.num(x) }
+    d.word(w.when.len())
+    for all in w.when { for m in all { m.sign(mut d) } }
+}
+fn Mover.sign(m: Mover, mut d: Digest) {
+    match m.solid {
+        .Box { w, h, d: deep } => { d.word(1); d.num(w); d.num(h); d.num(deep) }
+        .Ball { r } => { d.word(2); d.num(r) }
+        .Disc { r, h } => { d.word(3); d.num(r); d.num(h) }
+    }
+    for a in [m.m.x_axis, m.m.y_axis, m.m.z_axis, m.m.translation] { d.word(a.x.to_bits().to_u64()); d.word(a.y.to_bits().to_u64()); d.word(a.z.to_bits().to_u64()) }
+}
+
+fn Wobbling.solve(w: Wobbling) -> Vec<Bake> needs { std.tasks.Tasks } {
+    std.tasks.for_n_bounded(w.gels.len(), 8) { i => w.gels[i].run(w, w.gels[i].stiffness(w.how.wobble, w.tall)) }
+}
+
+/// How stiff it has to be to sway `wobble` times a second. Sway is as the root of stiffness, so pushing it
+/// once each way says how far off the first guess is, which is right for a plain beam.
+fn Gel.stiffness(g: Gel, wobble: f64, tall: f64) -> f64 {
+    let first = WATER * (4.0 * tall * wobble) * (4.0 * tall * wobble)
+    let slow = std.f64.min(g.sways(first, wobble, d3(1.0, 0.0, 0.0)), g.sways(first, wobble, d3(0.0, 0.0, 1.0)))
+    first * (wobble / slow) * (wobble / slow)
+}
+
+/// Steps between two moments of the record: what is stiff or finely divided shivers faster, and a step has
+/// to be a good deal shorter than a shiver, or a hard knock folds cubes inside out.
+priv fn Gel.steps(g: Gel, stiff: f64) -> u64 {
+    std.num.clamp(std.f64.ceil(std.f64.sqrt(12.0 * stiff / WATER) / g.cell / GEL_RATE / 0.4).to_u64(), 10, 400)
+}
+
+/// A body on the way: where its points are, were a step of `h` seconds ago, and how fast they go. `light` is
+/// one over a point's weight, 0 for one that is stuck.
+struct Pudding { h: f64, x: Vec<D3>, old: Vec<D3>, v: Vec<D3>, light: Vec<f64>, bend: Vec<f64>, press: Vec<f64>, turn: bool }
+
+priv fn Gel.start(g: Gel, stiff: f64, held: bool) -> Pudding {
+    let n = g.points.len()
+    let mass = Vec.filled<f64>(n, 0.0)
+    let size = g.cell * g.cell * g.cell
+    let bend: Vec<f64> = []
+    let press: Vec<f64> = []
+    let h = 1.0 / (GEL_RATE * g.steps(stiff).to_f64())
+    let foot = 1e30
+    for p in g.points { foot = std.f64.min(foot, p.y) }
+    for i in 0..g.cubes.len() {
+        for k in g.cubes[i] { mass[k.to_u64()] += WATER * size * g.full[i] / 8.0 }
+        bend.push(1.0 / (stiff * size * g.full[i] * h * h))
+        press.push(1.0 / (FIRM * stiff * size * g.full[i] * h * h))
+    }
+    let light: Vec<f64> = []
+    for i in 0..n { light.push(if held && g.points[i].y < foot + g.cell * 0.5 { 0.0 } else { 1.0 / mass[i] }) }
+    Pudding { h, x: g.points.clone(), old: g.points.clone(), v: Vec.filled(n, D0), light: move light, bend: move bend, press: move press, turn: false }
+}
+
+/// How many times a second it sways when its foot is held and it is nudged along `way`.
+fn Gel.sways(g: Gel, stiff: f64, near_: f64, way: D3) -> f64 {
+    let b = g.start(stiff, true)
+    let (foot, top): (f64, f64) = (1e30, -1e30)
+    for p in g.points { foot = std.f64.min(foot, p.y); top = std.f64.max(top, p.y) }
+    let push_: Vec<f64> = []
+    for i in 0..g.points.len() {
+        let k = (g.points[i].y - foot) / (top - foot)
+        push_.push(if b.light[i] > 0.0 { k / b.light[i] } else { 0.0 })
+        if b.light[i] > 0.0 { b.v[i] = way.times(k * k * 0.03 * (top - foot) * near_ * std.f64.TAU) }
+    }
+    let last: f64 = 0.0
+    for k in 0..(20.0 / near_ / b.h).to_u64() {
+        b.step(g, D0, 1.0)
+        let off: f64 = 0.0
+        for i in 0..push_.len() { off += push_[i] * b.x[i].minus(g.points[i]).dot(way) }
+        // Back in the middle: half a sway
+        if off <= 0.0 && last > 0.0 { return 0.5 / ((k.to_f64() + 1.0 - off / (off - last)) * b.h) }
+        last = off
+    }
+    0.025 * near_
+}
+
+fn Gel.run(g: Gel, w: Wobbling, stiff: f64) -> Bake {
+    let b = g.start(stiff, w.how.held)
+    let steps = g.steps(stiff)
+    let down = d3(0.0, -9.81, 0.0)
+    let keep = std.f64.exp(-2.0 * b.h / std.f64.max(w.how.rings, 0.02))
+    if w.how.held {
+        // It has been standing there for a while: sunk a little under its own weight
+        let calm = std.f64.exp(-20.0 * b.h)
+        for _ in 0..(1.2 / b.h).to_u64() { b.step(g, down, calm); b.touch(g, w.when[0], w.when[0], w) }
+        b.v = Vec.filled(b.x.len(), D0)
+    }
+    let all: Vec<D3> = [p for p in b.x]
+    let was = w.when[0].clone()
+    for k in 1..=((w.when.len() - 1) / GEL_LOOKS * steps) {
+        let now = w.at(k.to_f64() / steps.to_f64() * GEL_LOOKS.to_f64())
+        b.step(g, down, 1.0)
+        b.touch(g, was, now, w)
+        b.slow(keep, w.how.held)
+        was = move now
+        if k % steps == 0 { for p in b.x { all.push(p) } }
+    }
+    Bake.of(all, g.points.len(), GEL_RATE)
+}
+
+/// The movers `look` looks in, between two of them on a straight line.
+priv fn Wobbling.at(w: Wobbling, look: f64) -> Vec<Mover> {
+    let i = std.num.min(look.to_u64(), w.when.len() - 1)
+    let (a, b): (view Vec<Mover>, view Vec<Mover>) = (w.when[i], w.when[std.num.min(i + 1, w.when.len() - 1)])
+    let k = (look - i.to_f64()).to_f32()
+    let out: Vec<Mover> = []
+    for j in 0..a.len() {
+        let (p, q) = (a[j].m, b[std.num.min(j, b.len() - 1)].m)
+        out.push(Mover { solid: a[j].solid, m: math.Transform { x_axis: p.x_axis.lerp(q.x_axis, k), y_axis: p.y_axis.lerp(q.y_axis, k), z_axis: p.z_axis.lerp(q.z_axis, k), translation: p.translation.lerp(q.translation, k) } })
+    }
+    out
+}
+
+/// One step: fall, then let every cube pull its corners back. Speeds are what is left of the way made.
+fn Pudding.step(mut b: Pudding, g: Gel, down: D3, keep: f64) {
+    for i in 0..b.x.len() {
+        if b.light[i] == 0.0 { continue }
+        b.old[i] = b.x[i]
+        b.x[i] = b.x[i].with(b.v[i].times(keep).with(down, b.h), b.h)
+    }
+    let n = g.cubes.len()
+    b.turn = !b.turn
+    // There and back, so that neither end is always first
+    for i in 0..n { let k = if b.turn { i } else { n - 1 - i }; b.pull(g.cubes[k], g.cell, b.bend[k], b.press[k]) }
+    for i in 0..b.x.len() { if b.light[i] > 0.0 { b.v[i] = b.x[i].minus(b.old[i]).times(1.0 / b.h) } }
+}
+
+/// The three sides that meet in corner `q`, as they would run at a corner 0.
+@inline
+priv fn sides(x: [D3; 8], q: u64) -> (D3, D3, D3) {
+    (x[q | 1].minus(x[q & 6]), x[q | 2].minus(x[q & 5]), x[q | 4].minus(x[q & 3]))
+}
+
+/// Neo-Hookean: a cube wants its sides short and its volume kept, and rests where the two are even.
+priv fn Pudding.pull(mut b: Pudding, c: [u32; 8], cell: f64, bend: f64, press: f64) {
+    let x: [D3; 8] = [D0, D0, D0, D0, D0, D0, D0, D0]
+    let w: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for q in 0..8u64 { x[q] = b.x[c[q].to_u64()]; w[q] = b.light[c[q].to_u64()] }
+    let k = 1.0 / cell
+    // Which way each corner goes to make the sides longer, and to make the volume bigger
+    let long: [D3; 8] = [D0, D0, D0, D0, D0, D0, D0, D0]
+    let grow: [D3; 8] = [D0, D0, D0, D0, D0, D0, D0, D0]
+    let (sum, vol, least): (f64, f64, f64) = (0.0, 0.0, 1e30)
+    for q in 0..8u64 {
+        let (e, f, g) = sides(x, q)
+        let (ge, gf, gg) = (f.cross(g), g.cross(e), e.cross(f))
+        let own = e.dot(ge)
+        sum += e.dot(e) + f.dot(f) + g.dot(g)
+        vol += own
+        least = std.f64.min(least, own)
+        long[q | 1] = long[q | 1].plus(e); long[q & 6] = long[q & 6].minus(e)
+        long[q | 2] = long[q | 2].plus(f); long[q & 5] = long[q & 5].minus(f)
+        long[q | 4] = long[q | 4].plus(g); long[q & 3] = long[q & 3].minus(g)
+        grow[q | 1] = grow[q | 1].plus(ge); grow[q & 6] = grow[q & 6].minus(ge)
+        grow[q | 2] = grow[q | 2].plus(gf); grow[q & 5] = grow[q & 5].minus(gf)
+        grow[q | 4] = grow[q | 4].plus(gg); grow[q & 3] = grow[q & 3].minus(gg)
+    }
+    let (ll, lg, gg): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for q in 0..8u64 { ll += w[q] * long[q].dot(long[q]); lg += w[q] * long[q].dot(grow[q]); gg += w[q] * grow[q].dot(grow[q]) }
+    let far = k * std.f64.sqrt(std.f64.max(sum, 1e-30) / 8.0)
+    let (s, t) = (k * k / (8.0 * far), k * k * k / 8.0)
+    let (aa, ab, bb) = (s * s * ll + bend, s * t * lg, t * t * gg + press)
+    let (ca, cb) = (-far, 1.0 + 1.0 / FIRM - vol * t)
+    let det = aa * bb - ab * ab
+    let (ma, mb) = ((ca * bb - cb * ab) / det * s, (cb * aa - ca * ab) / det * t)
+    for q in 0..8u64 { x[q] = x[q].with(long[q], ma * w[q]).with(grow[q], mb * w[q]) }
+    // A corner pressed inside out has nothing else to bring it back
+    if least * k * k * k < 0.2 {
+        for q in 0..8u64 {
+            let (e, f, g) = sides(x, q)
+            let now = e.dot(f.cross(g)) * k * k * k
+            if now < 0.15 { fold_back(mut x, w, q, k, 0.15 - now, e.times(k), f.times(k), g.times(k)) }
+        }
+    }
+    for q in 0..8u64 { if w[q] > 0.0 { b.x[c[q].to_u64()] = x[q] } }
+}
+
+priv fn fold_back(mut x: [D3; 8], w: [f64; 8], q: u64, k: f64, by: f64, e: D3, f: D3, g: D3) {
+    let all: [D3; 8] = [D0, D0, D0, D0, D0, D0, D0, D0]
+    let (ge, gf, gg) = (f.cross(g).times(k), g.cross(e).times(k), e.cross(f).times(k))
+    all[q | 1] = all[q | 1].plus(ge); all[q & 6] = all[q & 6].minus(ge)
+    all[q | 2] = all[q | 2].plus(gf); all[q & 5] = all[q & 5].minus(gf)
+    all[q | 4] = all[q | 4].plus(gg); all[q & 3] = all[q & 3].minus(gg)
+    let ease_ = 0.0
+    for i in 0..8u64 { ease_ += w[i] * all[i].dot(all[i]) }
+    if ease_ < 1e-12 { return }
+    // No further than a tenth of a cube at once
+    for i in 0..8u64 { let d = all[i].times(w[i] * by / ease_); let l = d.len(); x[i] = x[i].with(d, std.f64.min(1.0, 0.1 / (k * std.f64.max(l, 1e-12)))) }
+}
+
+/// Keeps the skin out of the floor and out of what is moving, which drags it along.
+priv fn Pudding.touch(mut b: Pudding, g: Gel, before: [Mover], now: [Mover], w: Wobbling) {
+    let (low, high) = (d3(1e30, 1e30, 1e30), d3(-1e30, -1e30, -1e30))
+    for p in b.x { low = d3(std.f64.min(low.x, p.x), std.f64.min(low.y, p.y), std.f64.min(low.z, p.z)); high = d3(std.f64.max(high.x, p.x), std.f64.max(high.y, p.y), std.f64.max(high.z, p.z)) }
+    let close: Vec<(u64, math.Transform, D3, f64)> = []
+    for i in 0..now.len() {
+        let m = now[i].m
+        let mid = D3.of(m.translation)
+        let r = now[i].reach()
+        if mid.x + r < low.x || mid.x - r > high.x || mid.y + r < low.y || mid.y - r > high.y || mid.z + r < low.z || mid.z - r > high.z { continue }
+        if m.try_inverse() is .Some(back) { close.push((i, back, mid, r)) }
+    }
+    if close.is_empty() && low.y >= w.floor { return }
+    for f in g.feelers {
+        let c = g.cubes[f.cube.to_u64()]
+        let (p, was) = (D0, D0)
+        let (ease_, most): (f64, f64) = (0.0, 0.0)
+        for q in 0..8u64 {
+            let i = c[q].to_u64()
+            p = p.with(b.x[i], f.w[q])
+            was = was.with(b.old[i], f.w[q])
+            ease_ += f.w[q] * f.w[q] * b.light[i]
+            most = std.f64.max(most, b.light[i])
+        }
+        if ease_ == 0.0 { continue }
+        let start = p
+        for (i, back, mid, r) in close {
+            let off = p.minus(mid)
+            if off.dot(off) > r * r { continue }
+            let here = back.transform_point3(p.vec())
+            let (deep, out) = outside(now[i].solid, here)
+            if deep >= 0.0 { continue }
+            let skin = here.add(out.scale(-deep))
+            let to = D3.of(now[i].m.transform_point3(skin))
+            let gone = D3.of(before[std.num.min(i, before.len() - 1)].m.transform_point3(skin))
+            p = to.plus(dragged(gone.minus(was), to.minus(p), w.how.grip))
+        }
+        if p.y < w.floor {
+            let to = d3(p.x, w.floor, p.z)
+            p = to.plus(dragged(to.minus(was), to.minus(p), if w.how.held { 0.0 } else { 0.6 }))
+        }
+        let by = p.minus(start)
+        if by.dot(by) == 0.0 { continue }
+        let k = 1.0 / std.f64.max(ease_, 0.2 * most)
+        for q in 0..8u64 { let i = c[q].to_u64(); b.x[i] = b.x[i].with(by, f.w[q] * b.light[i] * k) }
+    }
+    for i in 0..b.x.len() { if b.light[i] > 0.0 { b.v[i] = b.x[i].minus(b.old[i]).times(1.0 / b.h) } }
+}
+
+/// What a grip takes back of a slide `slid`, given how hard it was pushed out: no more than all of it.
+priv fn dragged(slid: D3, pushed_: D3, grip: f64) -> D3 {
+    let hard = pushed_.len()
+    if hard < 1e-15 { return D0 }
+    let n = pushed_.times(1.0 / hard)
+    let side = slid.with(n, -slid.dot(n))
+    let far = side.len()
+    if far < 1e-15 { D0 } else { side.times(-std.f64.min(1.0, grip * hard / far)) }
+}
+
+/// How far from its middle a mover reaches.
+priv fn Mover.reach(m: Mover) -> f64 {
+    let r = match m.solid { .Box { w, h, d } => 0.5 * std.f64.sqrt(w * w + h * h + d * d), .Ball { r } => r, .Disc { r, h } => std.f64.hypot(r, h * 0.5) }
+    r * std.f64.max(m.m.x_axis.length().to_f64(), std.f64.max(m.m.y_axis.length().to_f64(), m.m.z_axis.length().to_f64()))
+}
+
+/// Takes the wobble out little by little, but not the fall or the tumble of a body that is free.
+priv fn Pudding.slow(mut b: Pudding, keep: f64, held: bool) {
+    if held { for v in mut b.v { v = v.times(keep) }; return }
+    let (mass, mid, go): (f64, D3, D3) = (0.0, D0, D0)
+    for i in 0..b.x.len() { let m = 1.0 / b.light[i]; mass += m; mid = mid.with(b.x[i], m); go = go.with(b.v[i], m) }
+    mid = mid.times(1.0 / mass)
+    go = go.times(1.0 / mass)
+    let spun = D0
+    let (xx, yy, zz, xy, xz, yz): (f64, f64, f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    for i in 0..b.x.len() {
+        let m = 1.0 / b.light[i]
+        let r = b.x[i].minus(mid)
+        spun = spun.with(r.cross(b.v[i].minus(go)), m)
+        xx += m * (r.y * r.y + r.z * r.z); yy += m * (r.x * r.x + r.z * r.z); zz += m * (r.x * r.x + r.y * r.y)
+        xy -= m * r.x * r.y; xz -= m * r.x * r.z; yz -= m * r.y * r.z
+    }
+    // Its turning, from the inertia it has just now (Cramer's rule)
+    let (a, c, e) = (d3(xx, xy, xz), d3(xy, yy, yz), d3(xz, yz, zz))
+    let det = a.dot(c.cross(e))
+    let turn = if std.f64.abs(det) < 1e-30 { D0 } else { c.cross(e).times(spun.x).plus(e.cross(a).times(spun.y)).plus(a.cross(c).times(spun.z)).times(1.0 / det) }
+    for i in 0..b.x.len() {
+        let whole = go.plus(turn.cross(b.x[i].minus(mid)))
+        b.v[i] = whole.with(b.v[i].minus(whole), keep)
+    }
+}

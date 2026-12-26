@@ -1,0 +1,305 @@
+/// How a foil balloon fills: two flat sheets joined all round their edge, cloth that can't stretch, and gas
+/// that pushes them apart until it can't any more. The puckers along the seam come by themselves: a flat
+/// edge has to get shorter to go round something fat. [[inflate]] is the way in.
+namespace world
+
+/// Moments a second the record keeps.
+const AIR_RATE: f64 = 60.0
+
+/// Two points and how far apart they were cut.
+@derive(Copy)
+struct Tie { a: u32, b: u32, long: f64 }
+
+/// One balloon lying flat. `ties` are its threads, `folds` span two triangles and keep it from creasing
+/// like silk.
+struct Foil { points: Vec<D3>, tris: Vec<[u32; 3]>, ties: Vec<Tie>, folds: Vec<Tie>, fine: f64 }
+
+/// Everything the filling of a word depends on. `fill` is how full each letter is meant to be, moment by
+/// moment.
+struct Filling { foils: Vec<Foil>, tall: f64, fill: Vec<Vec<f64>> }
+
+fn Filling.sign(f: Filling, mut d: Digest) {
+    d.num(f.tall)
+    for foil in f.foils {
+        d.word(foil.points.len()); d.word(foil.tris.len()); d.word(foil.ties.len()); d.word(foil.folds.len())
+        for p in foil.points { d.num(p.x); d.num(p.y); d.num(p.z) }
+        for t in foil.tris { for k in t { d.word(k.to_u64()) } }
+        for t in foil.ties { d.num(t.long) }
+        for t in foil.folds { d.num(t.long) }
+    }
+    for all in f.fill { for x in all { d.num(x) } }
+}
+
+fn Filling.solve(f: Filling) -> Vec<Bake> needs { std.tasks.Tasks } {
+    std.tasks.for_n_bounded(f.foils.len(), 8) { i => f.foils[i].run(f.fill[i], f.tall) }
+}
+
+// --- cutting the foil -----------------------------------------------------------------------
+
+/// How far a point is outside an outline (below 0: inside), and which way is out. A point inside an even
+/// number of loops is outside, and `hole` is the loop it is in the hole of.
+@derive(Copy)
+struct Shore { far: f64, x: f64, y: f64, hole: Option<u64> }
+
+fn Outline.side(o: Outline, x: f64, y: f64) -> Shore {
+    let (best, qx, qy): (f64, f64, f64) = (1e30, 0.0, 0.0)
+    let (inside, last): (u64, u64) = (0, 0)
+    for l in 0..o.loops.len() {
+        let pts = o.loops[l]
+        let odd = false
+        for i in 0..pts.len() {
+            let (ax, ay) = pts[i]
+            let (bx, by) = pts[(i + 1) % pts.len()]
+            if (ay > y) != (by > y) { if x < (bx - ax) * (y - ay) / (by - ay) + ax { odd = !odd } }
+            let (dx, dy) = (bx - ax, by - ay)
+            let k = std.f64.clamp(((x - ax) * dx + (y - ay) * dy) / std.f64.max(dx * dx + dy * dy, 1e-30), 0.0, 1.0)
+            let (px, py) = (ax + dx * k, ay + dy * k)
+            let d = (x - px) * (x - px) + (y - py) * (y - py)
+            if d < best { best = d; qx = px; qy = py }
+        }
+        if odd { inside += 1; last = l }
+    }
+    let solid = inside % 2 == 1
+    let d = std.f64.sqrt(best)
+    let k = if d < 1e-12 { 0.0 } else if solid { -1.0 / d } else { 1.0 / d }
+    Shore { far: if solid { -d } else { d }, x: (x - qx) * k, y: (y - qy) * k, hole: if !solid && inside > 0 { .Some(last) } else { .None } }
+}
+
+/// How much wider to cut a letter so that it is as fat when full as it was drawn: a flat tube loses a third
+/// of its width as it turns round. Holes keep at least half their room.
+priv fn Outline.slack(o: Outline, step: f64) -> f64 {
+    let (area, edge): (f64, f64) = (0.0, 0.0)
+    for l in o.loops {
+        let own = 0.0
+        for i in 0..l.len() {
+            let (a, b) = (l[i], l[(i + 1) % l.len()])
+            own += (a.0 * b.1 - b.0 * a.1) * 0.5
+            edge += std.f64.hypot(b.0 - a.0, b.1 - a.1)
+        }
+        // A loop inside another is a hole, whichever way it runs
+        let inside: u64 = 0
+        for m in o.loops { if encloses(m, l[0].0, l[0].1) { inside += 1 } }
+        area += if inside % 2 == 0 { std.f64.abs(own) } else { -std.f64.abs(own) }
+    }
+    let wide = 0.28 * 2.0 * area / edge
+    let room = Vec.filled<f64>(o.loops.len(), 0.0)
+    let b = o.bounds()
+    for j in 0..((b.3 - b.1) / step).to_u64() { for i in 0..((b.2 - b.0) / step).to_u64() {
+        let s = o.side(b.0 + i.to_f64() * step, b.1 + j.to_f64() * step)
+        if s.hole is .Some(l) { room[l] = std.f64.max(room[l], s.far) }
+    } }
+    for r in room { if r > 0.0 { wide = std.f64.min(wide, r * 0.5) } }
+    wide
+}
+/// Whether a point is inside a loop, and not merely on it.
+priv fn encloses(l: [(f64, f64)], x: f64, y: f64) -> bool {
+    let odd = false
+    for i in 0..l.len() {
+        let (a, b) = (l[i], l[(i + 1) % l.len()])
+        if std.f64.abs(a.0 - x) + std.f64.abs(a.1 - y) < 1e-12 { return false }
+        if (a.1 > y) != (b.1 > y) { if x < (b.0 - a.0) * (y - a.1) / (b.1 - a.1) + a.0 { odd = !odd } }
+    }
+    odd
+}
+
+/// Triangles about `step` wide that fill an outline cut `wide` too big. A net of them is laid over it and its
+/// points shaken, so that folds have no grain to follow; those near the edge are pulled onto it and the rest
+/// is trimmed.
+fn Outline.tiled(o: Outline, step: f64, wide: f64) -> (Vec<(f64, f64)>, Vec<[u32; 3]>) {
+    let b = o.bounds()
+    let (x0, y0) = (b.0 - wide - 2.0 * step, b.1 - wide - 2.0 * step)
+    let up = step * 0.8660254037844386
+    let (across, rows) = (((b.2 - b.0 + 2.0 * wide) / step).to_u64() + 5, ((b.3 - b.1 + 2.0 * wide) / up).to_u64() + 5)
+    let at_: Vec<(f64, f64)> = []
+    let far: Vec<f64> = []
+    for j in 0..rows { for i in 0..across {
+        let x = x0 + (i.to_f64() + (if j % 2 == 1 { 0.5 } else { 0.0 }) + 0.3 * shaken(i, j, 1)) * step
+        let y = y0 + j.to_f64() * up + 0.3 * shaken(i, j, 2) * step
+        let s = o.side(x, y)
+        let d = s.far - wide
+        if std.f64.abs(d) < 0.3 * step { at_.push((x - s.x * d, y - s.y * d)); far.push(0.0) }
+        else { at_.push((x, y)); far.push(d) }
+    } }
+    let name = Vec.filled<u32>(at_.len(), u32.MAX)
+    let cuts: Map<u64, u32> = []
+    let points: Vec<(f64, f64)> = []
+    let tris: Vec<[u32; 3]> = []
+    for j in 0..rows - 1 { for i in 0..across - 1 {
+        let (a, r, u, v) = (j * across + i, j * across + i + 1, (j + 1) * across + i, (j + 1) * across + i + 1)
+        let two: [[u64; 3]; 2] = if j % 2 == 0 { [[a, r, u], [r, v, u]] } else { [[a, r, v], [a, v, u]] }
+        for t in two {
+            if far[t[0]] >= 0.0 && far[t[1]] >= 0.0 && far[t[2]] >= 0.0 { continue }
+            let poly: Vec<u32> = []
+            for k in 0..3u64 {
+                let (p, q) = (t[k], t[(k + 1) % 3])
+                if far[p] <= 0.0 {
+                    if name[p] == u32.MAX { name[p] = points.len().to_u32(); points.push(at_[p]) }
+                    poly.push(name[p])
+                }
+                if (far[p] < 0.0 && far[q] > 0.0) || (far[p] > 0.0 && far[q] < 0.0) {
+                    let key = std.num.min(p, q) * at_.len() + std.num.max(p, q)
+                    if cuts.lookup(key) is .Some(had) { poly.push(had) } else {
+                        let m = far[p] / (far[p] - far[q])
+                        cuts.insert(key, points.len().to_u32())
+                        poly.push(points.len().to_u32())
+                        points.push((at_[p].0 + (at_[q].0 - at_[p].0) * m, at_[p].1 + (at_[q].1 - at_[p].1) * m))
+                    }
+                }
+            }
+            for k in 2..poly.len() { tris.push([poly[0], poly[k - 1], poly[k]]) }
+        }
+    } }
+    (points, tris)
+}
+priv fn shaken(i: u64, j: u64, k: u64) -> f64 { std.f64.fract(std.f64.abs(std.f64.sin(i.to_f64() * 127.1 + j.to_f64() * 311.7 + k.to_f64() * 74.7) * 43758.5453)) - 0.5 }
+
+/// A letter cut out of foil twice and joined at the edge. Its skin has the points of the edge twice, so that
+/// light breaks on the seam; the second answer says which point of the foil each of the skin's is.
+fn Foil.cut(o: Outline, step: f64, place: Place) -> (Foil, Mesh, Vec<u32>) {
+    let (flat, one) = o.tiled(step, o.slack(step))
+    let n = flat.len()
+    // An edge that only one triangle has is the seam
+    let used: Map<u64, u32> = []
+    for t in one { for k in 0..3u64 { let key = pair(t[k], t[(k + 1) % 3]); used.insert(key, (used.lookup(key) ?? 0) + 1) } }
+    let seam = Vec.filled<bool>(n, false)
+    for t in one { for k in 0..3u64 { if used.lookup(pair(t[k], t[(k + 1) % 3])) == .Some(1) { seam[t[k].to_u64()] = true; seam[t[(k + 1) % 3].to_u64()] = true } } }
+    let points: Vec<D3> = []
+    let of: Vec<u32> = []
+    let skin = Mesh.new()
+    let out = D3.of(place.m.transform_vector3(math.Vec3.Z)).unit()
+    for back in [false, true] {
+        for i in 0..n {
+            let (x, y) = flat[i]
+            let p = D3.of(place.m.transform_point3(v3(x, y, 0.0)))
+            if back && seam[i] { of.push(i.to_u32()) } else {
+                // A breath of air, and nowhere quite the same: perfectly flat foil wouldn't know which way to fold
+                let puff = if seam[i] { 0.02 * shaken(i, 3, 5) } else { (if back { -1.0 } else { 1.0 }) * (0.2 + 0.1 * shaken(i, if back { 1 } else { 0 }, 7)) }
+                of.push(points.len().to_u32())
+                points.push(p.with(out, puff * step))
+            }
+            let _ = skin.put(p.vec(), out.times(if back { -1.0 } else { 1.0 }).vec(), math.Vec2.new(x.to_f32(), y.to_f32()))
+        }
+        for t in one { let m = if back { n.to_u32() } else { 0 }; if back { skin.tri(t[0] + m, t[2] + m, t[1] + m) } else { skin.tri(t[0], t[1], t[2]) } }
+    }
+    let tris: Vec<[u32; 3]> = []
+    for t in 0..skin.tris.len() / 3 { tris.push([of[skin.tris[t * 3].to_u64()], of[skin.tris[t * 3 + 1].to_u64()], of[skin.tris[t * 3 + 2].to_u64()]]) }
+    // Lengths are those of the flat sheet
+    let where_ = Vec.filled<D3>(points.len(), D0)
+    for i in 0..of.len() { where_[of[i].to_u64()] = D3.of(skin.verts[i].p) }
+    let tied: Map<u64, bool> = []
+    let ties: Vec<Tie> = []
+    let folds: Vec<Tie> = []
+    for back in 0..2u64 {
+        // One side at a time: over the seam the two are free to open
+        let across: Map<u64, u32> = []
+        for t in back * one.len()..(back + 1) * one.len() { for k in 0..3u64 {
+            let (a, b, c) = (tris[t][k], tris[t][(k + 1) % 3], tris[t][(k + 2) % 3])
+            let key = pair(a, b)
+            if across.lookup(key) is .Some(other) { folds.push(Tie { a: c, b: other, long: where_[c.to_u64()].minus(where_[other.to_u64()]).len() }) } else { across.insert(key, c) }
+            if tied.lookup(key) is .None { tied.insert(key, true); ties.push(Tie { a, b, long: where_[a.to_u64()].minus(where_[b.to_u64()]).len() }) }
+        } }
+    }
+    (Foil { points: move points, tris: move tris, ties: move ties, folds: move folds, fine: step }, move skin, move of)
+}
+priv fn pair(a: u32, b: u32) -> u64 { std.num.min(a, b).to_u64() * 0x100000000 + std.num.max(a, b).to_u64() }
+
+// --- filling it -----------------------------------------------------------------------------
+
+struct Pouch { x: Vec<D3>, old: Vec<D3>, v: Vec<D3>, push_: Vec<D3>, light: Vec<f64> }
+
+priv fn Foil.start(f: Foil) -> Pouch {
+    let mass = Vec.filled<f64>(f.points.len(), 0.0)
+    for t in f.tris {
+        let (a, b, c) = (f.points[t[0].to_u64()], f.points[t[1].to_u64()], f.points[t[2].to_u64()])
+        let third = b.minus(a).cross(c.minus(a)).len() / 6.0
+        for k in t { mass[k.to_u64()] += third }
+    }
+    let n = f.points.len()
+    let typical = 0.0
+    for m in mass { typical += m / n.to_f64() }
+    Pouch { x: f.points.clone(), old: f.points.clone(), v: Vec.filled(n, D0), push_: Vec.filled(n, D0), light: [1.0 / std.f64.max(m, 0.3 * typical) for m in mass] }
+}
+
+priv fn Pouch.volume(b: Pouch, f: Foil) -> f64 {
+    let sum = 0.0
+    for t in f.tris { sum += b.x[t[0].to_u64()].dot(b.x[t[1].to_u64()].cross(b.x[t[2].to_u64()])) }
+    sum / 6.0
+}
+
+priv fn Foil.run(f: Foil, fill: [f64], tall: f64) -> Bake {
+    // The finer the net, the shorter a step has to be for a thread to pull across all of it
+    let steps = std.num.clamp(std.f64.ceil(0.9 * tall / f.fine).to_u64(), 20, 400)
+    let h = 1.0 / (AIR_RATE * steps.to_f64())
+    // Gravities would be a poor measure: big and small balloons are to fill in the same time
+    let press = 200.0 * tall * h * h
+    // Blown up once to learn how much it holds, and to fit the pattern: cut as drawn, an O has so much foil down
+    // its sides that they cave in. Here threads creep to the length they end up at, and most of that is kept;
+    // the rest is what puckers.
+    let full = f.start()
+    let ties = f.ties.clone()
+    for k in 0..(0.8 / h).to_u64() {
+        full.step(f, ties, h, 1e9, press * std.f64.min(1.0, k.to_f64() * h / 0.2), 12.0)
+        if k % 8 == 0 { for i in 0..ties.len() {
+            let t = ties[i]
+            let own = f.ties[i].long
+            ties[i].long = std.f64.clamp(t.long + (full.x[t.a.to_u64()].minus(full.x[t.b.to_u64()]).len() - t.long) * 480.0 * h, 0.75 * own, 1.15 * own)
+        } }
+    }
+    for i in 0..ties.len() { ties[i].long = f.ties[i].long + (ties[i].long - f.ties[i].long) * 0.6 }
+    let holds = full.volume(f)
+    let b = f.start()
+    // Before it starts to fill, and once it is full and still, there is nothing to work out
+    let (first, last): (u64, u64) = (fill.len(), 0)
+    for k in 1..fill.len() { if fill[k] != fill[k - 1] { first = std.num.min(first, k); last = k } }
+    for _ in 0..(0.25 / h).to_u64() { b.step(f, ties, h, holds * fill[0] * 1.03, press, 20.0) }
+    let all: Vec<D3> = []
+    for _ in 0..std.num.min(first, fill.len()) { for p in b.x { all.push(p) } }
+    for k in first..fill.len() {
+        for i in 1..=steps {
+            let to = fill[k - 1] + (fill[k] - fill[k - 1]) * i.to_f64() / steps.to_f64()
+            b.step(f, ties, h, holds * to * 1.03, press, 9.0)
+        }
+        for p in b.x { all.push(p) }
+        let quick = 0.0
+        for v in b.v { quick = std.f64.max(quick, v.dot(v)) }
+        if k > last && quick < 0.0025 * tall * tall { break }
+    }
+    Bake.of(all, f.points.len(), AIR_RATE)
+}
+
+/// One step: gas up to `volume` but never harder than `press`, then every thread back to its length.
+priv fn Pouch.step(mut b: Pouch, f: Foil, ties: [Tie], h: f64, volume: f64, press: f64, still_: f64) {
+    let keep = std.f64.exp(-still_ * h)
+    for i in 0..b.x.len() { b.old[i] = b.x[i]; b.x[i] = b.x[i].with(b.v[i], h * keep); b.push_[i] = D0 }
+    let holds = 0.0
+    for t in f.tris {
+        let (i, j, k) = (t[0].to_u64(), t[1].to_u64(), t[2].to_u64())
+        let (p, q, r) = (b.x[i], b.x[j], b.x[k])
+        let qr = q.cross(r)
+        holds += p.dot(qr)
+        b.push_[i] = b.push_[i].plus(qr); b.push_[j] = b.push_[j].plus(r.cross(p)); b.push_[k] = b.push_[k].plus(p.cross(q))
+    }
+    let ease_ = 0.0
+    for i in 0..b.x.len() { ease_ += b.light[i] * b.push_[i].dot(b.push_[i]) }
+    let by = std.f64.clamp((volume - holds / 6.0) / std.f64.max(ease_ / 36.0, 1e-30), -0.2 * press, press) / 6.0
+    for i in 0..b.x.len() { b.x[i] = b.x[i].with(b.push_[i], by * b.light[i]) }
+    b.tighten(f.folds, 0.02, true)
+    // There and back in the same step. Once each way in turn, it shakes itself to pieces
+    b.tighten(ties, 1.0, true)
+    b.tighten(ties, 1.0, false)
+    for i in 0..b.x.len() { b.v[i] = b.x[i].minus(b.old[i]).times(1.0 / h) }
+}
+
+priv fn Pouch.tighten(mut b: Pouch, all: [Tie], firm: f64, there: bool) {
+    let n = all.len()
+    for q in 0..n {
+        let t = all[if there { q } else { n - 1 - q }]
+        let (i, j) = (t.a.to_u64(), t.b.to_u64())
+        let d = b.x[i].minus(b.x[j])
+        // How far off it is without a square root: the same to within a few in a thousand of what is missing
+        let (want, is_) = (t.long * t.long, d.dot(d))
+        let m = firm * 2.0 * (want / (is_ + want) - 0.5) / (b.light[i] + b.light[j])
+        b.x[i] = b.x[i].with(d, m * b.light[i])
+        b.x[j] = b.x[j].with(d, -m * b.light[j])
+    }
+}

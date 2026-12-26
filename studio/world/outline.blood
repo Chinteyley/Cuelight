@@ -133,6 +133,16 @@ pub fn Outline.tall(o: Outline, height: f64) -> Outline {
     o.centered().scale(height / std.f64.max(b.3 - b.1, 1e-9))
 }
 
+/// How high it reaches at `x`; its lowest point where there is nothing.
+fn Outline.height(o: Outline, x: f64) -> f64 {
+    let top = o.bounds().1
+    for l in o.loops { for i in 0..l.len() {
+        let (a, b) = (l[i], l[(i + 1) % l.len()])
+        if (a.0 > x) != (b.0 > x) { top = std.f64.max(top, a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0)) }
+    } }
+    top
+}
+
 fn area(l: [(f64, f64)]) -> f64 {
     let s = 0.0
     for i in 0..l.len() {

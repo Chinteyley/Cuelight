@@ -1,0 +1,109 @@
+/// The record of a simulation: where every corner was, many times a second, so that any moment can be
+/// read without the ones before it. [[jelly]] and [[inflate]] solve once, in the film's setup, and the
+/// record is kept in `.build/soft` under a name made from everything it depends on. The same film finds it
+/// there; a changed one works it out anew.
+namespace world
+
+/// Change this when a solver changes what it answers, so that no film shows an old record.
+priv const SOLVER: u64 = 6
+
+/// A point in metres, as fine as adding up thousands of tiny steps asks for.
+@derive(Copy)
+struct D3 { x: f64, y: f64, z: f64 }
+const D0: D3 = D3 { x: 0.0, y: 0.0, z: 0.0 }
+fn d3(x: f64, y: f64, z: f64) -> D3 { D3 { x, y, z } }
+fn D3.of(v: math.Vec3) -> D3 { D3 { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64() } }
+fn D3.vec(a: D3) -> math.Vec3 { v3(a.x, a.y, a.z) }
+fn D3.plus(a: D3, b: D3) -> D3 { D3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+fn D3.minus(a: D3, b: D3) -> D3 { D3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+fn D3.times(a: D3, k: f64) -> D3 { D3 { x: a.x * k, y: a.y * k, z: a.z * k } }
+/// `a` and `k` of `b`.
+fn D3.with(a: D3, b: D3, k: f64) -> D3 { D3 { x: a.x + b.x * k, y: a.y + b.y * k, z: a.z + b.z * k } }
+fn D3.dot(a: D3, b: D3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+fn D3.cross(a: D3, b: D3) -> D3 { D3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
+fn D3.len(a: D3) -> f64 { std.f64.sqrt(a.dot(a)) }
+fn D3.unit(a: D3) -> D3 { let l = a.len(); if l < 1e-30 { D0 } else { a.times(1.0 / l) } }
+
+/// `n` points at every step, 21 bits to a number: under a micrometre for anything a film shows.
+struct Bake { n: u64, rate: f64, low: D3, unit: f64, data: Vec<u64> }
+
+priv const FINEST: f64 = 2097151.0
+
+/// `all` holds the points of every step, one step after the other.
+fn Bake.of(all: [D3], n: u64, rate: f64) -> Bake {
+    let (low, high) = (d3(1e30, 1e30, 1e30), d3(-1e30, -1e30, -1e30))
+    for p in all {
+        low = d3(std.f64.min(low.x, p.x), std.f64.min(low.y, p.y), std.f64.min(low.z, p.z))
+        high = d3(std.f64.max(high.x, p.x), std.f64.max(high.y, p.y), std.f64.max(high.z, p.z))
+    }
+    let size = high.minus(low)
+    let unit = std.f64.max(std.f64.max(size.x, std.f64.max(size.y, size.z)), 1e-9) / FINEST
+    let data = Vec.with_capacity<u64>(all.len())
+    for p in all {
+        let q = p.minus(low).times(1.0 / unit)
+        data.push(std.f64.round(q.x).to_u64() | (std.f64.round(q.y).to_u64() << 21) | (std.f64.round(q.z).to_u64() << 42))
+    }
+    Bake { n, rate, low, unit, data: move data }
+}
+
+priv fn Bake.point(b: Bake, i: u64) -> D3 {
+    let w = b.data[i]
+    d3(b.low.x + (w & 0x1FFFFF).to_f64() * b.unit, b.low.y + ((w >> 21) & 0x1FFFFF).to_f64() * b.unit, b.low.z + ((w >> 42) & 0x1FFFFF).to_f64() * b.unit)
+}
+
+/// Every point at `seconds`: a smooth curve through the steps. Before the first it is the first, after
+/// the last the last.
+fn Bake.at(b: Bake, seconds: f64) -> Vec<D3> {
+    let last = b.data.len() / b.n - 1
+    let t = std.f64.clamp(seconds * b.rate, 0.0, last.to_f64())
+    let k = std.num.min(t.to_u64(), last)
+    let w = spline(t - k.to_f64())
+    let (k0, k2, k3) = (if k == 0 { 0 } else { k - 1 }, std.num.min(k + 1, last), std.num.min(k + 2, last))
+    let out = Vec.with_capacity<D3>(b.n)
+    for i in 0..b.n {
+        out.push(b.point(k0 * b.n + i).times(w.0).with(b.point(k * b.n + i), w.1).with(b.point(k2 * b.n + i), w.2).with(b.point(k3 * b.n + i), w.3))
+    }
+    out
+}
+
+/// The records as plain numbers, for the disk, and back. None when they aren't whole.
+fn pack(all: [Bake]) -> Vec<u64> {
+    let out: Vec<u64> = [SOLVER, all.len()]
+    for b in all {
+        for w in [b.n, b.data.len(), b.rate.to_bits(), b.low.x.to_bits(), b.low.y.to_bits(), b.low.z.to_bits(), b.unit.to_bits()] { out.push(w) }
+        for w in b.data { out.push(w) }
+    }
+    out
+}
+fn unpack(w: [u64]) -> Option<Vec<Bake>> {
+    if w.len() < 2 { return .None }
+    if w[0] != SOLVER { return .None }
+    let out: Vec<Bake> = []
+    let i: u64 = 2
+    for _ in 0..w[1] {
+        if i + 7 > w.len() { return .None }
+        let (n, len) = (w[i], w[i + 1])
+        if n == 0 || len < n || len > w.len() - i - 7 { return .None }
+        out.push(Bake {
+            n, rate: std.f64.from_bits(w[i + 2]), low: d3(std.f64.from_bits(w[i + 3]), std.f64.from_bits(w[i + 4]), std.f64.from_bits(w[i + 5]))
+            unit: std.f64.from_bits(w[i + 6]), data: w[i + 7..i + 7 + len].to_vec()
+        })
+        i += 7 + len
+    }
+    .Some(out)
+}
+
+/// Something to work out: a jelly, a balloon. [[World.settle]] looks for its record first.
+enum Job { Jelly { it: Wobbling }, Balloon { it: Filling } }
+
+fn Job.key(j: Job) -> u64 {
+    let d = Digest {}
+    d.word(SOLVER)
+    match j { .Jelly { it } => { d.word(1); it.sign(mut d) }, .Balloon { it } => { d.word(2); it.sign(mut d) } }
+    d.h
+}
+
+/// Works it out, one part to a core. Parts don't touch, so the answer never depends on which is first.
+fn Job.solve(j: Job) -> Vec<Bake> needs { std.tasks.Tasks } {
+    match j { .Jelly { it } => it.solve(), .Balloon { it } => it.solve() }
+}

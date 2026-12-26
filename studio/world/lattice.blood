@@ -1,0 +1,192 @@
+/// The inside of a closed shape as a stack of cubes. A soft body bends the cubes, and its skin goes along,
+/// smoothly from one cube to the next, however few there are.
+namespace world
+
+/// Corner `c` of a cube is at (c & 1, c >> 1 & 1, c >> 2 & 1).
+struct Lattice {
+    cell: f64
+    points: Vec<D3>
+    cubes: Vec<[u32; 8]>
+    /// How much of each cube is really inside the shape.
+    full: Vec<f64>
+    /// The cube each corner of the skin is in, and where in it, 0 to 1.
+    home: Vec<u32>, spot: Vec<math.Vec3>
+}
+
+@derive(Copy)
+priv struct Grid { low: D3, cell: f64, nx: u64, ny: u64, nz: u64 }
+priv fn Grid.len(g: Grid) -> u64 { g.nx * g.ny * g.nz }
+priv fn Grid.index(g: Grid, x: u64, y: u64, z: u64) -> u64 { x + g.nx * (y + g.ny * z) }
+/// Which cube a point is in, and where in it.
+priv fn Grid.find(g: Grid, p: math.Vec3) -> (u64, u64, u64, math.Vec3) {
+    let q = D3.of(p).minus(g.low).times(1.0 / g.cell)
+    let x = std.num.min(std.f64.max(q.x, 0.0).to_u64(), g.nx - 1)
+    let y = std.num.min(std.f64.max(q.y, 0.0).to_u64(), g.ny - 1)
+    let z = std.num.min(std.f64.max(q.z, 0.0).to_u64(), g.nz - 1)
+    (x, y, z, v3(q.x - x.to_f64(), q.y - y.to_f64(), q.z - z.to_f64()))
+}
+
+priv const NOWHERE: u32 = 0xFFFFFFFF
+/// Looks this many times along each side of a cube to see how full it is.
+priv const LOOKS: u64 = 4
+/// The least a cube counts for, so that no corner weighs next to nothing.
+priv const LEAST: f64 = 0.12
+
+fn Lattice.around(skin: Mesh, cell: f64) -> Lattice {
+    let (low, high) = ends_of(skin)
+    let size = high.minus(low).times(1.0 / cell)
+    let g = Grid { low, cell, nx: std.f64.max(std.f64.ceil(size.x - 0.02), 1.0).to_u64(), ny: std.f64.max(std.f64.ceil(size.y - 0.02), 1.0).to_u64(), nz: std.f64.max(std.f64.ceil(size.z - 0.02), 1.0).to_u64() }
+    // The foot is where the lowest cubes start; sideways they stick out evenly
+    g.low = d3(low.x - 0.5 * cell * (g.nx.to_f64() - size.x), low.y, low.z - 0.5 * cell * (g.nz.to_f64() - size.z))
+    let full = how_full(skin, g)
+    for v in skin.verts {
+        let (x, y, z, _) = g.find(v.p)
+        let i = g.index(x, y, z)
+        full[i] = std.f64.max(full[i], LEAST)
+    }
+    for i in 0..full.len() { if full[i] > 0.0 { full[i] = std.f64.max(full[i], LEAST) } }
+    hold_islands(mut full, g)
+    let l = Lattice { cell, points: [], cubes: [], full: [], home: [], spot: [] }
+    let which = Vec.filled<u32>(g.len(), NOWHERE)
+    let corner = Vec.filled<u32>((g.nx + 1) * (g.ny + 1) * (g.nz + 1), NOWHERE)
+    for z in 0..g.nz { for y in 0..g.ny { for x in 0..g.nx {
+        let i = g.index(x, y, z)
+        if full[i] <= 0.0 { continue }
+        let c: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+        for k in 0..8u64 {
+            let (px, py, pz) = (x + (k & 1), y + ((k >> 1) & 1), z + (k >> 2))
+            let at_ = px + (g.nx + 1) * (py + (g.ny + 1) * pz)
+            if corner[at_] == NOWHERE { corner[at_] = l.points.len().to_u32(); l.points.push(g.low.plus(d3(px.to_f64(), py.to_f64(), pz.to_f64()).times(cell))) }
+            c[k] = corner[at_]
+        }
+        which[i] = l.cubes.len().to_u32()
+        l.cubes.push(c)
+        l.full.push(full[i])
+    } } }
+    for v in skin.verts {
+        let (x, y, z, s) = g.find(v.p)
+        l.home.push(which[g.index(x, y, z)])
+        l.spot.push(s)
+    }
+    l
+}
+
+/// Looks through the shape from front to back along many lines: between going in and coming out is inside.
+priv fn how_full(skin: Mesh, g: Grid) -> Vec<f64> {
+    let (nx, ny) = (g.nx * LOOKS, g.ny * LOOKS)
+    let step = g.cell / LOOKS.to_f64()
+    let hits: Vec<Vec<f64>> = []
+    for _ in 0..nx * ny { hits.push([]) }
+    // Off the round numbers, so no line runs along an edge
+    let (ox, oy) = (g.low.x + step * 0.50137, g.low.y + step * 0.49729)
+    for t in 0..(skin.tris.len() / 3) {
+        let (a, b, c) = (D3.of(skin.verts[skin.tris[t * 3].to_u64()].p), D3.of(skin.verts[skin.tris[t * 3 + 1].to_u64()].p), D3.of(skin.verts[skin.tris[t * 3 + 2].to_u64()].p))
+        let area_ = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+        if std.f64.abs(area_) < 1e-16 { continue }
+        let (x0, x1) = (std.f64.min(a.x, std.f64.min(b.x, c.x)), std.f64.max(a.x, std.f64.max(b.x, c.x)))
+        let (y0, y1) = (std.f64.min(a.y, std.f64.min(b.y, c.y)), std.f64.max(a.y, std.f64.max(b.y, c.y)))
+        for j in first_line(y0, oy, step)..std.num.min(first_line(y1, oy, step), ny) {
+            for i in first_line(x0, ox, step)..std.num.min(first_line(x1, ox, step), nx) {
+                let (x, y) = (ox + i.to_f64() * step, oy + j.to_f64() * step)
+                let u = ((b.x - x) * (c.y - y) - (b.y - y) * (c.x - x)) / area_
+                let v = ((c.x - x) * (a.y - y) - (c.y - y) * (a.x - x)) / area_
+                if u < 0.0 || v < 0.0 || u + v > 1.0 { continue }
+                hits[i + nx * j].push(a.z * u + b.z * v + c.z * (1.0 - u - v))
+            }
+        }
+    }
+    let out = Vec.filled<f64>(g.len(), 0.0)
+    let part = 1.0 / (LOOKS * LOOKS * LOOKS).to_f64()
+    for j in 0..ny { for i in 0..nx {
+        let h = hits[i + nx * j].clone()
+        h.sort_by { (a: f64, b: f64) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+        for k in 0..(h.len() / 2) {
+            let oz = g.low.z + step * 0.5
+            for z in first_line(h[k * 2], oz, step)..std.num.min(first_line(h[k * 2 + 1], oz, step), g.nz * LOOKS) { out[g.index(i / LOOKS, j / LOOKS, z / LOOKS)] += part }
+        }
+    } }
+    out
+}
+/// The first of the lines at `from`, `from + step`, ... that is past `x`.
+priv fn first_line(x: f64, from: f64, step: f64) -> u64 { std.f64.max(std.f64.ceil((x - from) / step), 0.0).to_u64() }
+
+/// Loose pieces, like the dot of an i, get an unseen neck of thin jelly straight down to what is below them.
+priv fn hold_islands(mut full: Vec<f64>, g: Grid) {
+    let piece = Vec.filled<u64>(g.len(), 0)
+    let sizes: Vec<u64> = [0]
+    for start in 0..g.len() {
+        if full[start] <= 0.0 || piece[start] != 0 { continue }
+        let mine = sizes.len()
+        let count: u64 = 0
+        let next: Vec<u64> = [start]
+        piece[start] = mine
+        while !next.is_empty() {
+            let i = next.pop() ?? 0
+            count += 1
+            let (x, y, z) = (i % g.nx, i / g.nx % g.ny, i / (g.nx * g.ny))
+            for k in 0..27u64 {
+                let (a, b, c) = (x + k % 3, y + k / 3 % 3, z + k / 9) // one too many each
+                if a == 0 || b == 0 || c == 0 || a > g.nx || b > g.ny || c > g.nz { continue }
+                let n = g.index(a - 1, b - 1, c - 1)
+                if full[n] > 0.0 && piece[n] == 0 { piece[n] = mine; next.push(n) }
+            }
+        }
+        sizes.push(count)
+    }
+    if sizes.len() <= 2 { return }
+    let most = 1
+    for i in 1..sizes.len() { if sizes[i] > sizes[most] { most = i } }
+    for z in 0..g.nz { for x in 0..g.nx { for y in 1..g.ny {
+        let p = piece[g.index(x, y, z)]
+        if p == 0 || p == most || piece[g.index(x, y - 1, z)] != 0 { continue }
+        let below = y
+        while below > 0 { if piece[g.index(x, below - 1, z)] != 0 { break }; below -= 1 }
+        if below == 0 { continue }
+        for k in below..y { full[g.index(x, k, z)] = LEAST }
+    } } }
+}
+
+/// The skin with the lattice's points at `now`. Each point carries its surroundings along, stretched and
+/// turned as they are there, and between points these blend, so the skin has no kinks where cubes meet.
+fn Lattice.carry(l: Lattice, skin: Mesh, now: [D3]) -> Mesh {
+    let n = l.points.len()
+    let (fx, fy, fz) = (Vec.filled(n, D0), Vec.filled(n, D0), Vec.filled(n, D0))
+    let share = Vec.filled<f64>(n, 0.0)
+    for i in 0..l.cubes.len() {
+        let c = l.cubes[i]
+        let k = l.full[i]
+        for q in 0..8u64 {
+            let p = c[q].to_u64()
+            share[p] += k
+            fx[p] = fx[p].with(now[c[q | 1].to_u64()].minus(now[c[q & 6].to_u64()]), k)
+            fy[p] = fy[p].with(now[c[q | 2].to_u64()].minus(now[c[q & 5].to_u64()]), k)
+            fz[p] = fz[p].with(now[c[q | 4].to_u64()].minus(now[c[q & 3].to_u64()]), k)
+        }
+    }
+    // Per share of a cube's side from here on
+    for p in 0..n { let k = 1.0 / std.f64.max(share[p], 1e-12); fx[p] = fx[p].times(k); fy[p] = fy[p].times(k); fz[p] = fz[p].times(k) }
+    let verts = Vec.with_capacity<Vertex>(skin.verts.len())
+    for i in 0..skin.verts.len() {
+        let c = l.cubes[l.home[i].to_u64()]
+        let s = D3.of(l.spot[i])
+        let (wx, wy, wz) = (std.f64.smoothstep(0.0, 1.0, s.x), std.f64.smoothstep(0.0, 1.0, s.y), std.f64.smoothstep(0.0, 1.0, s.z))
+        let (gx, gy, gz) = (6.0 * s.x * (1.0 - s.x), 6.0 * s.y * (1.0 - s.y), 6.0 * s.z * (1.0 - s.z))
+        let (p, ax, ay, az) = (D0, D0, D0, D0)
+        for q in 0..8u64 {
+            let at_ = c[q].to_u64()
+            let (rx, ry, rz) = ((q & 1) == 1, (q & 2) == 2, (q & 4) == 4)
+            let (ux, uy, uz) = (if rx { wx } else { 1.0 - wx }, if ry { wy } else { 1.0 - wy }, if rz { wz } else { 1.0 - wz })
+            let to = now[at_].with(fx[at_], s.x - (if rx { 1.0 } else { 0.0 })).with(fy[at_], s.y - (if ry { 1.0 } else { 0.0 })).with(fz[at_], s.z - (if rz { 1.0 } else { 0.0 }))
+            let w = ux * uy * uz
+            p = p.with(to, w)
+            ax = ax.with(fx[at_], w).with(to, (if rx { gx } else { -gx }) * uy * uz)
+            ay = ay.with(fy[at_], w).with(to, (if ry { gy } else { -gy }) * ux * uz)
+            az = az.with(fz[at_], w).with(to, (if rz { gz } else { -gz }) * ux * uy)
+        }
+        let v = skin.verts[i]
+        let m = D3.of(v.n)
+        let turn = ay.cross(az).times(m.x).plus(az.cross(ax).times(m.y)).plus(ax.cross(ay).times(m.z)).unit()
+        verts.push(Vertex { p: p.vec(), n: turn.vec(), uv: v.uv })
+    }
+    Mesh { verts: move verts, tris: skin.tris.clone() }
+}

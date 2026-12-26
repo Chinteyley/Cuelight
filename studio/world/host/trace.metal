@@ -686,17 +686,22 @@ static Hit cast(constant World &w, ray r, uint mask, bool any) {
     return t.intersect(r, w.accel, mask);
 }
 
-// How much light gets from p toward d. Glass tints it instead of blocking it.
+// How much light gets from p toward d. Glass tints it instead of blocking it, and the more so the thicker it is.
 static float3 reach(constant World &w, float3 p, float3 d, float far) {
     ray r(p, d, 0, far);
     if (cast(w, r, SEE_SHADOW, true).type != intersection_type::none) return 0;
     float3 pass = 1;
     if (!(w.f.seed.w & FRAME_GLASS)) return pass;
-    for (int k = 0; k < 6; k++) {
+    uint within = 0; // the body the light is inside of, + 1
+    float from = 0;
+    for (int k = 0; k < 12; k++) {
         Hit h = cast(w, r, SEE_GLASS, false);
         if (h.type == intersection_type::none) break;
         Body b = w.bodies[h.instance_id];
-        pass *= sqrt(w.items[b.item].matter.base.rgb * tinted(b.tint)) * 0.94;
+        device const Item &it = w.items[b.item];
+        pass *= sqrt(it.matter.base.rgb * tinted(b.tint)) * 0.94;
+        if (within == h.instance_id + 1) { pass *= exp(-it.matter.absorb.rgb * (h.distance - from)); within = 0; }
+        else if (!(it.refs.w & ITEM_THIN)) { within = h.instance_id + 1; from = h.distance; }
         r.min_distance = h.distance + 2e-6;
         if (r.min_distance >= far) break;
     }
