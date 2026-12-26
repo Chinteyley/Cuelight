@@ -62,7 +62,7 @@ test "a group leaves nothing behind" {
     assert c.insts.len() == 1
 }
 
-test "a still stretch is held and a moving one is drawn at several instants" {
+test "a still stretch is held, a moving one is drawn at several instants, and a broken shader stops it" {
     provide { std.sys.Host, Live } {
         let dir = std.r#test.TempDir.with_prefix("render")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -76,5 +76,31 @@ test "a still stretch is held and a moving one is drawn at several instants" {
         assert got.held == 2
         assert got.instants == 1 + 3 * 5
         assert std.sys.Fs.exists(dir.join("a.mp4")?)?
+
+        // Tests run side by side and there is one host, so this can't be a test of its own.
+        let said = ""
+        let png = dir.join("b.png")?
+        try {
+            f.still(0, png) { _, mut c =>
+                c.shade(Stage.program("float4 fine(Spot s) { return float4(fx::mix_ok(1, 0, s.uv.x), 1); }", "fine"), rect(0.0, 0.0, 64.0, 64.0), [])
+                c.shade(Stage.program("float4 torn(Spot s) { return wrongg; }", "torn"), rect(0.0, 0.0, 64.0, 64.0), [])
+            }?
+        } catch { Error { message } => { said = message } }
+        assert said.contains("shader torn") && said.contains("wrongg")
     }
+}
+
+/// A shader told that things inside it moved by `d`, and a picture bent that much further.
+priv fn inside(moved: f64, pin: f64) -> Canvas {
+    let c = Canvas.new(400.0, 400.0, 2.0)
+    let numbers: Vec<f64> = [i.to_f64() for i in 0..100u64]
+    c.shade(Program { id: 1 }, rect(0.0, 0.0, 100.0, 100.0), [1.0], data: numbers, moved: moved)
+    c.mesh(Image { texture: 1, w: 100.0, h: 100.0 }, cols: 3, rows: 2) { u, v => Pin { x: 100.0 * u + pin * u, y: 100.0 * v } }
+    c
+}
+
+test "what moves inside a shader or a bent picture counts as motion" {
+    assert near(motion_between(inside(0.0, 0.0), inside(0.0, 0.0)) ?? -1.0, 0.0)
+    assert near(motion_between(inside(0.0, 0.0), inside(12.0, 0.0)) ?? 0.0, 24.0)
+    assert near(motion_between(inside(0.0, 0.0), inside(0.0, 9.0)) ?? 0.0, 18.0)
 }

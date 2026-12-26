@@ -1,6 +1,6 @@
 /// Parts for launch films, drawn on `draw.Canvas`. Each file holds one kind and opens
 /// with an example: `motion`, `type`, `product`, `code`, `messages`, `camera`, `hand`, `focus`,
-/// `clock`, `paper`, `data`, `cuts`, `ending`, `safe`.
+/// `clock`, `paper`, `data`, `cuts`, `effects`, `warps`, `particles`, `ending`, `safe`.
 ///
 /// Blood has no imports, so a scene file can open `namespace kit` and call every part by
 /// its bare name. Its one public function is what `main` hands to the renderer:

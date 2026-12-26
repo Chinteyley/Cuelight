@@ -191,3 +191,56 @@ test "dots fill a shape and leave its hole empty" {
         assert !(x > 130.0 && x < 170.0 && y > 130.0 && y < 170.0)
     }
 }
+
+test "a perspective pin and a mesh warp put every point where they were told" {
+    let r = rect(40.0, 60.0, 300.0, 200.0)
+    let to: [(f64, f64); 4] = [(50.0, 80.0), (420.0, 30.0), (390.0, 310.0), (20.0, 260.0)]
+    let m = pinned(r, to)
+    for (from, there) in [((r.x, r.y), to[0]), ((r.right(), r.y), to[1]), ((r.right(), r.bottom()), to[2]), ((r.x, r.bottom()), to[3])] {
+        let p = m.at(from.0, from.1)
+        assert near(p.0, there.0, 1e-6) && near(p.1, there.1, 1e-6)
+    }
+    let grid = mesh_points(r, 4, 3)
+    let p = through(grid, 4, 3, 0.37, 0.81)
+    assert near(p.0, r.x + 0.37 * r.w, 1e-6) && near(p.1, r.y + 0.81 * r.h, 1e-6)
+    grid[5] = (0.0, 0.0)
+    let q = through(grid, 4, 3, 1.0 / 3.0, 0.5)
+    assert near(q.0, 0.0, 1e-6) && near(q.1, 0.0, 1e-6)
+}
+
+test "a curled sheet lies on its back behind the roll" {
+    // The right edge travels left; the roll is at 300.
+    let sheet = Roll { r: rect(0.0, 0.0, 400.0, 400.0), dx: -1.0, dy: 0.0, line: -300.0, radius: 20.0 }
+    assert near(sheet.pin(0.25, 0.5).z, 0.0)
+    let edge = sheet.pin(1.0, 0.5)
+    assert near(edge.z, 40.0) && edge.x > 200.0 && edge.x < 300.0
+}
+
+/// How many times each scene is drawn by a cut at `t`.
+priv fn drawn(t: f64, cut: (mut draw.Canvas, f64, (mut draw.Canvas) -> (), (mut draw.Canvas) -> ()) -> ()) -> (u64, u64) {
+    let c = draw.Canvas.new(640.0, 360.0)
+    let (a, b) = (0u64, 0u64)
+    cut(mut c, t, { _ => a += 1 }, { _ => b += 1 })
+    (a, b)
+}
+
+test "a cut that runs up to its cue shows only the old scene before it and only the new one from 0" {
+    provide { draw.Live } {
+        let stage = rect(0.0, 0.0, 640.0, 360.0)
+        for k in 0..6u64 {
+            for (t, want) in [(-3.0f64, (1u64, 0u64)), (0.0, (0, 1)), (2.0, (0, 1))] {
+                let got = drawn(t) { mut c, t, before, after =>
+                    match k {
+                        0 => dissolve_to(mut c, stage, t, before, after),
+                        1 => melt_to(mut c, stage, t, before, after),
+                        2 => whip_to(mut c, stage, t, .Right, before, after),
+                        3 => zoom_through(mut c, stage, 320.0, 180.0, t, before, after),
+                        4 => glass_wipe(mut c, stage, t, .Left, before, after),
+                        _ => turn_page(mut c, stage, t, before, after),
+                    }
+                }
+                assert got == want
+            }
+        }
+    }
+}
