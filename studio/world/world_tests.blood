@@ -565,3 +565,46 @@ test "a shader edited between two renders is read again" {
         assert seen[0] < 5.0 && seen[1] > 100.0
     }
 }
+
+/// Four frames of a card with its own shader and a ball with a picture on it, rendered after `former`.
+priv fn over(dir: str, out: str, size: f64, former: Option<draw.Former>) -> draw.Stats needs { draw.Host, draw.Stage, World } fails { draw.Error } {
+    draw.Format { w: 64, h: 64, fps: 30, frames: 4 }.record("$dir/$out", { t, mut c =>
+        let p = shot("reuse", t, c.w, c.h, samples: 16) { _ =>
+            let s = shaded_card("$dir/own.metal")
+            s.add(ball(size), Material { picture: .Some(draw.Stage.image("$dir/p.png")) }, at(0.02 * t.frame.to_f64(), 0.0, 0.1))
+            s
+        }
+        c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
+    }, former: former.clone())?
+}
+
+priv fn dimmed(by: str) -> str { "void surface(thread Look &s, Spot p) { s.color *= $by; }\n" }
+
+test "a shot is taken from the last render until its picture, its shader or a shape in it changes" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let dir = "/tmp/studio-world-test-reuse"
+        std.sys.Fs.make_dir_all(dir)?
+        let flat = draw.Format { w: 8, h: 8, fps: 30, frames: 1 }
+        flat.still(0, "$dir/p.png", { _, mut c => c.fill(draw.ink(draw.hex(0xFF0000))) })?
+        std.sys.write_text("$dir/own.metal", dimmed("0.5"))?
+        let first = over(dir, "a.mp4", 0.02, .None)?
+        assert first.reused == 0 && !first.prints.any({ p => p == "" })
+        let old = draw.Former { path: "$dir/a.mp4", sum: draw.sum_of("$dir/a.mp4"), prints: first.prints.clone() }
+        assert over(dir, "b.mp4", 0.02, .Some(old.clone()))?.reused == 4
+        assert over(dir, "b.mp4", 0.03, .Some(old.clone()))?.reused == 0
+        std.sys.write_text("$dir/own.metal", dimmed("0.6"))?
+        assert over(dir, "b.mp4", 0.02, .Some(old.clone()))?.reused == 0
+        std.sys.write_text("$dir/own.metal", dimmed("0.5"))?
+        flat.still(0, "$dir/p.png", { _, mut c => c.fill(draw.ink(draw.hex(0xFE0000))) })?
+        assert over(dir, "b.mp4", 0.02, .Some(old))?.reused == 0
+        for x in ["a.mp4", "b.mp4", "own.metal", "p.png"] { std.sys.Fs.remove("$dir/$x")? }
+    }
+}
+
+test "every file of the 3D engine is part of its prints" {
+    provide { std.sys.Host } {
+        let host = "${std.sys.Env.var("LAUNCH_ROOT") ?? ".."}/studio/world/host"
+        let named = std.sys.Fs.read_text("$host/prints.h")?
+        for f in std.sys.Fs.list(host)? { if !named.contains("#embed \"${f.name}\"") { std.r#test.fail_msg(f.name) } }
+    }
+}

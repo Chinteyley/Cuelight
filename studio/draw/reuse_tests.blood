@@ -1,0 +1,67 @@
+namespace draw
+
+test "a frame stays when it and what it leans on are the same, from a key frame on" {
+    let old: Vec<str> = ["a", "b", "c", "d", "e", "f"]
+    let starts: [u8; 6] = [1, 0, 0, 1, 0, 0]
+    // Frame 2 can't be decoded without 1, which changed; 3 begins afresh.
+    assert kept(old, ["a", "x", "c", "d", "e", "f"], starts) == [true, false, false, true, true, true]
+    // Longer or shorter than it was
+    assert kept(old, ["a", "b", "c", "d", "e", "f", "g"], starts) == [true, true, true, true, true, true, false]
+    assert kept(old, ["a", "b"], starts) == [true, true]
+    // Not knowing twice isn't being the same.
+    assert kept(["a", "", "c"], ["a", "", "c"], [1, 1, 0]) == [true, false, false]
+    // Where a frame is drawn from its neighbours too, a change or the film's end takes them along.
+    assert kept(old, ["a", "b", "c", "d", "e", "x"], [1, 1, 1, 1, 1, 1], 1) == [true, true, true, true, false, false]
+    assert kept(old, ["a", "b", "c", "d", "e"], [1, 1, 1, 1, 1, 1], 1) == [true, true, true, true, false]
+}
+
+/// A square that slides, stops, and slides on. `tone` colours it on frames 40 to 49.
+priv fn slide(at: cues.Time, tone: Color, picture: str, mut c: Canvas) needs { Stage } {
+    c.fill(ink(BLACK))
+    let x = if at.frame < 50 { at.frame.to_f64() } else { 50.0 }
+    let color = if at.frame >= 40 && at.frame < 50 { tone } else { WHITE }
+    c.rect(rect(x, 8.0, 12.0, 12.0), ink(color))
+    if at.frame >= 90 { c.image(Stage.image(picture), rect(0.0, 0.0, 32.0, 32.0)) }
+}
+
+test "a second render only draws what changed, and draws everything when in doubt" {
+    provide { std.sys.Host, Live } {
+        let dir = std.r#test.TempDir.with_prefix("reuse")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let f = Format { w: 256, h: 256, fps: 60, frames: 120 }
+        let (one, two, png) = (dir.join("one.mp4")?, dir.join("two.mp4")?, dir.join("p.png")?)
+        f.still(0, png) { _, mut c => c.fill(ink(hex(0xFF0000))) }?
+        let first = f.record(one) { at, mut c => slide(at, WHITE, png, mut c) }?
+        assert first.reused == 0 && first.prints.len() == 120
+        assert !first.prints.any({ p => p == "" })
+        // Held frames are the frame they repeat; moving ones are all different.
+        assert first.prints[60] == first.prints[50] && first.prints[10] != first.prints[11]
+        let former = Former { path: one.clone(), sum: sum_of(one), prints: first.prints.clone() }
+
+        let same = f.record(two, { at, mut c => slide(at, WHITE, png, mut c) }, former: .Some(former.clone()))?
+        assert same.reused == 120 && same.prints == first.prints
+        assert sum_of(two) == sum_of(one)
+
+        // Key frames lie at 0, 30, 60 and 90: ten changed frames take the ten after them along.
+        let red = f.record(two, { at, mut c => slide(at, hex(0xFF0000), png, mut c) }, former: .Some(former.clone()))?
+        assert red.reused == 100
+        let all = f.record(dir.join("all.mp4")?) { at, mut c => slide(at, hex(0xFF0000), png, mut c) }?
+        assert red.prints == all.prints
+
+        // Another picture under the same name
+        f.still(0, png) { _, mut c => c.fill(ink(hex(0x00FF00))) }?
+        assert f.record(two, { at, mut c => slide(at, WHITE, png, mut c) }, former: .Some(former.clone()))?.reused == 90
+        // Asked for in another way
+        assert f.record(two, { at, mut c => slide(at, WHITE, png, mut c) }, former: .Some(former.clone()), quality: 0.6)?.reused == 0
+        // A film that isn't the one the prints are of
+        assert f.record(two, { at, mut c => slide(at, WHITE, png, mut c) }, former: .Some(Former { path: one.clone(), sum: sum_of(png), prints: first.prints.clone() }))?.reused == 0
+    }
+}
+
+test "every file of the engine is part of its print" {
+    provide { std.sys.Host } {
+        let host = "${std.sys.Env.var("LAUNCH_ROOT") ?? ".."}/studio/draw/host"
+        let named = std.sys.Fs.read_text("$host/prints.m")?
+        for f in std.sys.Fs.list(host)? { if !named.contains("#embed \"${f.name}\"") { std.r#test.fail_msg(f.name) } }
+    }
+}
