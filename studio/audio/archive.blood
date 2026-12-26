@@ -1,0 +1,189 @@
+/// The recordings a live palette plays: which exist, how each was measured, and which one a note
+/// should use. The sound files themselves are the caller's to read: see [[Film.recordings]].
+namespace studio.audio
+
+/// Where recordings come from. All are free for commercial use without credit; `licence` says what
+/// the source itself states.
+pub struct Source {
+    pub name: str
+    /// Each file is at `url/path`, or `url` is one zip that holds them all.
+    pub url: str
+    /// Set for a zip.
+    pub sha256: str = ""
+    pub licence: str
+}
+
+pub fn sources() -> Vec<Source> {
+    let cc0 = "CC0 1.0"
+    let git = "https://raw.githubusercontent.com"
+    let oga = "https://opengameart.org/sites/default/files"
+    [
+        Source { name: "drums", url: "$git/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc", licence: cc0.clone() }
+        Source { name: "brushes", url: "$git/sfzinstruments/karoryfer.swirly-drums/c40dafe0011cb2e54c0c220ff0fa308a11fc60f5", licence: cc0.clone() }
+        Source { name: "body", url: "$git/sfzinstruments/body_percussion/4ac9d8966679c648b62fa10a188179e186b97f24", licence: cc0.clone() }
+        Source { name: "electric", url: "$git/sfzinstruments/karoryfer.black-and-blue-basses/6e7d674cdb41be7a54dbccb15472401ad01099b9", licence: cc0.clone() }
+        Source { name: "upright", url: "$git/sfzinstruments/karoryfer.meatbass/ac9e859564bda286ab5ec672d00ff1aa2fef2895", licence: cc0.clone() }
+        Source { name: "grand", url: "$git/sfzinstruments/SplendidGrandPiano/1c595d827b7fd7f0be3134aaed0f90b3662a09cf", licence: "public domain (AKAI samples, says its README)" }
+        Source { name: "orchestra", url: "$git/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2", licence: cc0.clone() }
+        Source { name: "vcsl", url: "$git/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409", licence: cc0.clone() }
+        Source { name: "hall", url: "https://huggingface.co/datasets/enricguso/parirset/resolve/bb65010f3a0314fa27efe4f7ad60bd549f170f87/train", licence: cc0.clone() }
+        Source { name: "clicks", url: "$oga/UI_SFX_Set.zip", sha256: "66026b9e39859b85964dbb3ee7a2d1fc46a6a406bb3e97c8b0defee0e25fb369", licence: cc0.clone() }
+        Source { name: "cards", url: "$oga/kenney_casino-audio.zip", sha256: "f36250766ac5bc378c13708ddf12a23a8e54a3251f8d482c7536e51b5dbafa18", licence: cc0.clone() }
+        Source { name: "props", url: "$oga/RPGsounds_Kenney.zip", sha256: "3ae398ad63e293f9c450bda22d5d81c3af69c74df66fc1400f33c012c0bbc231", licence: cc0.clone() }
+        Source { name: "swishes", url: "$oga/swishes.zip", sha256: "7980215241b739a787dcf26f660ce510bb237900968789395a86911619795693", licence: cc0.clone() }
+        Source { name: "paper", url: "$oga/sounds_6.zip", sha256: "aa1889414310c7cfdd8dc291c19d4e4fc21ec987e9238b0d961fb72449c263a4", licence: cc0.clone() }
+    ]
+}
+
+/// One recording, measured.
+@derive(Copy)
+pub struct Recording {
+    /// The MIDI note it plays, or which of a few drums.
+    pub key: i64
+    /// How hard it was played, softest `0`.
+    pub layer: u64
+    /// What brings it in tune, in cents.
+    pub cents: f64
+    /// What brings it to -20 dB at its loudest moment, less for a take softer than its neighbours.
+    pub gain_db: f64
+    /// The frame its attack lands on.
+    pub lead: u64
+    /// The part of the source file that is kept.
+    pub start: u64
+    pub frames: u64
+    /// Where a held note may repeat, or both `0`.
+    pub loop_from: u64
+    pub loop_to: u64
+}
+
+/// The recordings of one instrument from one source, `from..until` on the [[Archive]].
+pub struct Group {
+    pub instrument: str
+    pub source: str
+    pub rate: u32
+    /// The sha256 of its files' sha256s, in order.
+    pub digest: str
+    /// Changes with anything measured about them, so files cut for older numbers are never played.
+    pub key: str
+    pub from: u64
+    pub until: u64
+}
+
+pub struct Archive {
+    pub groups: Vec<Group>
+    pub takes: Vec<Recording>
+    /// Where each take is in its source.
+    pub paths: Vec<str>
+}
+
+pub fn Archive.new() -> Archive {
+    let s = Archive { groups: [], takes: [], paths: [] }
+    let before = ""
+    let after = ""
+    let rows = ""
+    for each in TAKES.lines() {
+        let line = each.clone()
+        if line.starts_with("@ ") {
+            s.close(rows)
+            rows = line.clone()
+            let own = line[2..line.len()].clone()
+            let f = own.split("|")
+            s.groups.push(Group { instrument: f[0].clone(), source: f[1].clone(), rate: whole(f[2]).to_u32(), digest: f[3].clone(), key: "", from: s.takes.len(), until: s.takes.len() })
+            before = f[4].clone()
+            after = f[5].clone()
+            continue
+        }
+        let f: Vec<str> = []
+        let rest: view str = line
+        for _ in 0..9u64 {
+            let .Some(gap) = (try { rest.find(" ")? }).ok() else { break }
+            f.push(rest[0..gap].clone())
+            rest = rest[gap + 1..rest.len()]
+        }
+        if f.len() < 9 || s.groups.is_empty() { continue }
+        rows.push(line)
+        s.takes.push(Recording {
+            key: whole(f[0]), layer: whole(f[1]).to_u64(), cents: whole(f[2]).to_f64(), gain_db: std.num.parse_f64(f[3]) catch { _ => 0.0 }
+            lead: whole(f[4]).to_u64(), start: whole(f[5]).to_u64(), frames: whole(f[6]).to_u64()
+            loop_from: whole(f[7]).to_u64(), loop_to: whole(f[8]).to_u64()
+        })
+        s.paths.push("$before$rest$after")
+        let last = s.groups.len() - 1
+        s.groups[last].until = s.takes.len()
+    }
+    s.close(rows)
+    s
+}
+
+/// Gives the last group its key, from the lines about it.
+fn Archive.close(mut s: Archive, rows: str) {
+    if s.groups.is_empty() { return }
+    let last = s.groups.len() - 1
+    s.groups[last].key = std.enc.hex_str(std.crypto.sha256(rows))[0..8].clone()
+}
+
+priv fn whole(s: str) -> i64 { std.num.parse_i64(s) catch { _ => 0 } }
+
+/// Every path [[Film.recordings]] gives starts with this.
+pub const ARCHIVE_DIR: str = "instruments/"
+
+/// Where take `id` is kept once fetched, under the cache folder.
+pub fn Archive.file(s: Archive, id: u64) -> str {
+    for g in s.groups { if id >= g.from && id < g.until { return "$ARCHIVE_DIR${g.instrument}/${g.source}-${g.key}-${id - g.from}.wav" } }
+    ""
+}
+
+fn Archive.rate(s: Archive, id: u64) -> f64 {
+    for g in s.groups { if id >= g.from && id < g.until { return g.rate.to_f64() } }
+    SR
+}
+
+/// The takes that could play `midi` at `force` (`0..1`) on `instrument`: the nearest key's, at the
+/// layer that hard. An instrument that repeats a key only once offers its neighbour too, so a
+/// repeated note is never the same recording.
+fn Archive.choices(s: Archive, instrument: str, midi: f64, force: f64) -> Vec<u64> {
+    let near = 1000.0
+    for g in s.groups {
+        if g.instrument != instrument { continue }
+        for id in g.from..g.until { near = lo(near, std.f64.abs(s.takes[id].key.to_f64() - midi)) }
+    }
+    let layers: u64 = 0
+    for g in s.groups {
+        if g.instrument != instrument { continue }
+        for id in g.from..g.until { if std.f64.abs(s.takes[id].key.to_f64() - midi) <= near { layers = std.num.max(layers, s.takes[id].layer + 1) } }
+    }
+    let want = std.num.min(std.f64.floor(std.f64.clamp(force, 0.0, 0.999) * layers.to_f64()).to_u64(), std.num.max(layers, 1) - 1)
+    let out: Vec<u64> = []
+    let spare: Vec<u64> = []
+    for g in s.groups {
+        if g.instrument != instrument { continue }
+        for id in g.from..g.until {
+            let away = std.f64.abs(s.takes[id].key.to_f64() - midi)
+            let near_layer = s.takes[id].layer == want
+            if away <= near && near_layer { out.push(id) } else if away <= 3.5 && near_layer { spare.push(id) }
+        }
+    }
+    // A layer this key was never recorded at: any other
+    if out.is_empty() {
+        for g in s.groups {
+            if g.instrument != instrument { continue }
+            for id in g.from..g.until { if std.f64.abs(s.takes[id].key.to_f64() - midi) <= near { out.push(id) } }
+        }
+    }
+    if out.len() == 1 && near < 1.5 { for id in spare { out.push(id) } }
+    out
+}
+
+/// The keys an instrument was recorded at, lowest and highest.
+fn Archive.reach(s: Archive, instrument: str) -> (f64, f64) {
+    let low = 1000.0
+    let high = -1.0
+    for g in s.groups {
+        if g.instrument != instrument { continue }
+        for id in g.from..g.until {
+            low = lo(low, s.takes[id].key.to_f64())
+            high = hi(high, s.takes[id].key.to_f64())
+        }
+    }
+    (low, high)
+}

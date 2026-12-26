@@ -77,22 +77,23 @@ pub fn audio(move args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Proce
     let w = Words { list: args }
     let dir = w.film()?
     w.done("cue audio <film>")?
-    make_soundtrack(dir)?
+    make_soundtrack(dir, cache())?
 }
 
 /// Compiles the sheet, renders the score, effects and voice, and masters them: `soundtrack.wav`,
-/// `telemetry.json` and `telemetry.js` in `assets`, and the stems in `.build`.
-pub fn make_soundtrack(dir: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+/// `telemetry.json` and `telemetry.js` in `assets`, and the stems in `.build`. `library` is the
+/// cache folder, where the recorded instruments are.
+pub fn make_soundtrack(dir: str, library: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
     let sheet = compile_script(dir)?.sheet
     sync_html(dir, sheet)?
     std.sys.Fs.make_dir_all("$dir/.build/stems")?
     try {
         let film = studio.audio.Film.from_sheet(sheet)?
-        let take = studio.audio.render(film, read_sounds(dir, film)?)?
+        let take = studio.audio.render(film, read_sounds(dir, library, film)?)?
         let mix = std.mem.take(mut take.mix)
         let m = scope {
             let writing = fork { try write_stems(take, "$dir/.build/stems") }
-            let m = studio.audio.master(move mix, film.target_lufs)
+            let m = studio.audio.master(move mix, film.target_lufs, film.finish())
             std.tasks.Task.join_ok(move writing)?
             m
         }
@@ -109,8 +110,8 @@ pub fn make_soundtrack(dir: str) needs { std.sys.Fs, std.sys.Process, std.sys.St
 }
 
 /// Makes the soundtrack unless it is newer than everything it's made from.
-pub fn fresh_soundtrack(dir: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
-    if !is_soundtrack_fresh(dir)? { make_soundtrack(dir)? }
+pub fn fresh_soundtrack(dir: str, library: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    if !is_soundtrack_fresh(dir)? { make_soundtrack(dir, library)? }
 }
 
 priv fn is_soundtrack_fresh(dir: str) -> bool needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
@@ -141,8 +142,14 @@ priv fn sound_path(dir: str, file: str) -> str needs { std.sys.Fs } fails { Stop
 
 /// The files a film places, as the engine takes them. It reads WAV: anything else is converted
 /// once and kept in `.build/sounds`.
-priv fn read_sounds(dir: str, film: studio.audio.Film) -> Vec<studio.audio.File> needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+priv fn read_sounds(dir: str, library: str, film: studio.audio.Film) -> Vec<studio.audio.File> needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
     let out: Vec<studio.audio.File> = []
+    let recordings = film.recordings() catch { studio.audio.Error { at, message } => fail Stop { why: "$at: $message" } }
+    for file in recordings {
+        let path = "$library/$file"
+        if !std.sys.Fs.exists(path)? { fail Stop { why: NO_INSTRUMENTS } }
+        out.push(studio.audio.File { path: file.clone(), bytes: std.sys.Fs.read(path)? })
+    }
     for file in film.files() {
         let path = sound_path(dir, file)?
         if !std.text.lower(path).ends_with(".wav") {
@@ -176,7 +183,7 @@ pub fn qa_audio(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Pr
     let w = Words { list: args }
     let dir = w.film()?
     w.done("cue qa-audio <film>")?
-    make_soundtrack(dir)?
+    make_soundtrack(dir, cache())?
     judge(["audio", dir])?
 }
 
@@ -218,7 +225,7 @@ pub fn audition(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Pr
 }
 
 /// The film's master with another track in place of its score.
-priv fn scored_with(dir: str, sheet: cues.Sheet, file: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+priv fn scored_with(dir: str, sheet: cues.Sheet, file: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
     try {
         let film = studio.audio.Film.from_sheet(sheet)?
         let has_track = film.track.is_some()
@@ -226,8 +233,8 @@ priv fn scored_with(dir: str, sheet: cues.Sheet, file: str) -> Vec<u8> needs { s
         film.track = .Some(studio.audio.Track { file: file.clone(), gain: was.gain, start_sec: was.start_sec, fade_out_sec: was.fade_out_sec })
         // A film that has a track already says what sounds under it
         if !has_track { film.mute = [part.clone() for part in SCORE_PARTS] }
-        let take = studio.audio.render(film, read_sounds(dir, film)?)?
-        studio.audio.master(std.mem.take(mut take.mix), film.target_lufs).wav
+        let take = studio.audio.render(film, read_sounds(dir, cache(), film)?)?
+        studio.audio.master(std.mem.take(mut take.mix), film.target_lufs, film.finish()).wav
     } catch {
         studio.audio.Error { at, message } => fail Stop { why: "$at: $message" }
         e => fail e

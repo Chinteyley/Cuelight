@@ -104,3 +104,116 @@ test "a film with only room tone isn't raised to full loudness" {
         if m.gain_db != 0.0 || m.true_peak > -40.0 { std.r#test.fail_msg("${m.raw_lufs} LUFS raised by ${m.gain_db} dB to a peak of ${m.true_peak}") }
     }
 }
+
+/// A stand-in for every recording `f` plays, so the tests need no library: a tone at the key it is
+/// filed under that never stops, or a low one that peaks at its attack for what has no pitch.
+priv fn stand_ins(f: Film) -> Vec<File> needs { std.tasks.Tasks } fails { Error } {
+    let archive = Archive.new()
+    let out: Vec<File> = []
+    let wanted = f.recordings()?
+    for id in 0..archive.takes.len() {
+        let path = archive.file(id)
+        if !wanted.contains(path) { continue }
+        let t = archive.takes[id]
+        let hz = midi_hz(if t.key > 1 { t.key.to_f64() - t.cents / 100.0 } else { 45.0 }) / archive.rate(id)
+        let xs: Vec<f32> = []
+        for i in 0..t.frames {
+            let v = 0.1 * sine(i.to_f64() * hz) * (if t.key > 1 { 1.0 } else { expo(-std.f64.abs(i.to_f64() - t.lead.to_f64()) / 4000.0) })
+            xs.push(v.to_f32())
+            xs.push(v.to_f32())
+        }
+        out.push(File { path: move path, bytes: wav(t.frames, xs, 2, [], []) })
+    }
+    out
+}
+
+priv const LIVE: str = """
+    , "sections": [{ "fromFrame": 0, "toFrame": 60, "drums": "half", "fill": true }, { "fromFrame": 60, "toFrame": 120, "drums": "drive" }]
+    , "bassline": [{ "sample": 0, "durSec": 0.4, "midi": 36 }]
+    , "chords": [{ "fromFrame": 0, "toFrame": 120, "midi": [48, 55, 60], "gain": 0.2 }]
+    , "melody": [{ "sample": 24000, "durSec": 0.4, "midi": 72 }]
+    """
+
+priv fn live(style: str, score: str, events: str = "") -> Film fails { Error } {
+    let f = film(score, events)?
+    Film { style: style.clone(), ..f }
+}
+
+test "a live palette plays the same notes every time, and each film its own way" {
+    provide { std.tasks.PoolTasks } {
+        for style in ["live-band", "live-playful"] {
+            let f = live(style, LIVE, "{ \"id\": \"a\", \"sample\": 24000, \"audio\": { \"sfx\": \"whoosh.long\" } }")?
+            let a = render(f, stand_ins(f)?)?
+            assert a.mix == render(f, stand_ins(f)?)?.mix
+            assert peak(a.drums) > 0.02 && peak(a.bass) > 0.02 && peak(a.music) > 0.02 && peak(a.foley) > 0.02
+            let other = Film { seed: 8, ..f.clone() }
+            assert a.mix != render(other, stand_ins(other)?)?.mix
+        }
+    }
+}
+
+test "without its recordings a live film says how to get them, and the others don't ask" {
+    provide { std.tasks.PoolTasks } {
+        let said = try { let _ = render(live("live-band", LIVE)?, [])?; "" } catch { Error { at, message } => "$at: $message" }
+        assert said.starts_with(ARCHIVE_DIR) && said.contains("cue instruments")
+        assert film(BUSY)?.recordings()?.is_empty()
+    }
+}
+
+test "every recorded effect plays, on any palette" {
+    provide { std.tasks.PoolTasks } {
+        for n in PROPS {
+            let f = film("", "{ \"id\": \"a\", \"sample\": 48000, \"audio\": { \"sfx\": \"$n\" } }")?
+            let top = peak(render(f, stand_ins(f)?)?.foley)
+            if !(top > 0.005 && top < 2.0) { std.r#test.fail_msg("$n peaks at $top") }
+        }
+    }
+}
+
+/// How loud `hz` is in the left channel of `xs` from sample `from`, over a quarter second.
+priv fn tone(xs: [f32], from: u64, hz: f64) -> f64 {
+    let a = 0.0
+    let b = 0.0
+    for i in 0..12000u64 {
+        let w = 0.5 - 0.5 * sine(i.to_f64() / 12000.0 + 0.25)
+        let x = xs[(from + i) * 2].to_f64() * w
+        a += x * sine(i.to_f64() * hz / SR)
+        b += x * sine(i.to_f64() * hz / SR + 0.25)
+    }
+    std.f64.sqrt(a * a + b * b) / 3000.0
+}
+
+/// Two seconds of a tone, in frames that could loop between `from` and `to`.
+priv fn reel(hz: f64, from: u64, to: u64) -> (Vec<f32>, Recording) {
+    let xs: Vec<f32> = []
+    for i in 0..96000u64 { for _ in 0..2u64 { xs.push((0.5 * sine(i.to_f64() * hz / SR)).to_f32()) } }
+    (xs, Recording { key: 60, layer: 0, cents: 0.0, gain_db: 0.0, lead: 0, start: 0, frames: 96000, loop_from: from, loop_to: to })
+}
+
+test "a recording pitched up lands on the note and folds nothing back" {
+    let (xs, t) = reel(1000.0, 0, 0)
+    let up = std.f64.exp2(3.0 / 12.0)
+    let out = played(xs, t, Played { id: 0, step: up })
+    let on = tone(out, 12000, 1000.0 * up)
+    assert std.f64.abs(on - 0.5) < 0.005
+    // Four cents off is already less than on it
+    assert tone(out, 12000, 1000.0 * up * 1.0024) < on && tone(out, 12000, 1000.0 * up / 1.0024) < on
+    // 21 kHz up a fourth would be 28 kHz, which folds to 20 kHz
+    let (high, u) = reel(21000.0, 0, 0)
+    assert peak(played(high, u, Played { id: 0, step: 4.0 / 3.0 })[4000..80000]) < 0.001
+}
+
+test "a held note outlasts its recording without a seam, then lets go to nothing" {
+    // Loop points a third of a wave apart in phase: joined bare, they'd click
+    let (xs, t) = reel(220.0, 30000, 90073)
+    let out = played(xs, t, Played { id: 0, step: 1.0, hold: 6.0, release: 0.3 })
+    assert out.len() == (6.3 * SR).to_u64() * 2
+    let steepest = 0.5 * std.f64.TAU * 220.0 / SR
+    let i: u64 = 100
+    while i < 280000 {
+        let jump = std.f64.abs((out[i * 2] - out[i * 2 - 2]).to_f64())
+        if jump > steepest * 1.15 { std.r#test.fail_msg("jumps by $jump at $i") }
+        i += 1
+    }
+    assert peak(out[out.len() - 200..out.len()]) < 0.001
+}

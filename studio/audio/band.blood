@@ -1,0 +1,164 @@
+/// The live palettes' players: who sits where, how loud, and which recording each note gets.
+namespace studio.audio
+
+/// A player's place. `gain` is in dB against the band, `room` is how much of the player the room
+/// hears for each part heard directly, and `far` is how many milliseconds later than the nearest
+/// player the direct sound arrives, which is what makes one sound further back.
+@derive(Copy)
+priv struct Seat { gain: f64, pan: f64 = 0.0, room: f64 = 0.25, far: f64 = 0.0, release: f64 = 0.06 }
+
+priv fn seat_of(instrument: str) -> Seat {
+    match instrument {
+        "kick" => Seat { gain: -1.5, room: 0.05, release: 0.14 }
+        "kick-air" => Seat { gain: -7.0, room: 0.12, release: 0.2 }
+        "snare" => Seat { gain: -1.0, room: 0.16 }
+        "snare-air" => Seat { gain: -4.0, room: 0.2 }
+        "rim" => Seat { gain: -4.0, pan: -0.15, room: 0.3 }
+        "hat" => Seat { gain: -11.0, pan: 0.28, room: 0.12 }
+        "hat-open" => Seat { gain: -11.0, pan: 0.28, room: 0.12, release: 0.04 }
+        "brush" => Seat { gain: -3.0, pan: -0.05, room: 0.25 }
+        "stir" => Seat { gain: -14.0, room: 0.2, release: 0.2 }
+        "brush-hat" => Seat { gain: -11.0, pan: 0.25, room: 0.2 }
+        "tom-high" => Seat { gain: -1.0, pan: 0.2, room: 0.28, release: 0.5 }
+        "tom-low" => Seat { gain: 0.0, pan: -0.25, room: 0.28, release: 0.7 }
+        "crash" => Seat { gain: -5.0, pan: -0.3, room: 0.2, release: 0.5 }
+        "ride" => Seat { gain: -12.0, pan: -0.35, room: 0.15 }
+        "swell" => Seat { gain: -7.0, pan: 0.15, room: 0.25, release: 0.35 }
+        "shaker" => Seat { gain: -13.0, pan: -0.45, room: 0.2 }
+        "tambourine" => Seat { gain: -13.0, pan: 0.5, room: 0.25 }
+        "conga" => Seat { gain: -8.0, pan: 0.4, room: 0.3 }
+        "clap" => Seat { gain: -8.0, pan: -0.2, room: 0.35, far: 3.0 }
+        "claps" => Seat { gain: -5.0, pan: 0.05, room: 0.35, far: 4.0 }
+        "snap" => Seat { gain: -7.0, pan: 0.18, room: 0.45, far: 2.0 }
+        "stomp" => Seat { gain: -6.0, room: 0.35, far: 3.0 }
+        "bass" => Seat { gain: -4.0, room: 0.03, release: 0.05 }
+        "upright" => Seat { gain: -1.5, room: 0.14, release: 0.12 }
+        "piano" => Seat { gain: -6.0, pan: -0.12, room: 0.2, release: 0.18 }
+        "glock" => Seat { gain: -9.0, pan: 0.25, room: 0.45, far: 5.0 }
+        "marimba" => Seat { gain: -5.0, pan: 0.2, room: 0.3, far: 2.0 }
+        "violins-pizz" => Seat { gain: -7.0, pan: -0.35, room: 0.4, far: 5.0 }
+        "violas-pizz" => Seat { gain: -7.0, pan: 0.3, room: 0.4, far: 5.0 }
+        "violins-spic" => Seat { gain: -10.0, pan: -0.4, room: 0.4, far: 5.0, release: 0.1 }
+        "cellos-spic" => Seat { gain: -8.0, pan: 0.35, room: 0.35, far: 4.0, release: 0.12 }
+        "violins" => Seat { gain: -11.0, pan: -0.4, room: 0.45, far: 6.0, release: 0.4 }
+        "violas" => Seat { gain: -12.0, pan: 0.15, room: 0.45, far: 6.0, release: 0.4 }
+        "cellos" => Seat { gain: -11.0, pan: 0.4, room: 0.4, far: 5.0, release: 0.4 }
+        "horn" => Seat { gain: -11.0, pan: 0.15, room: 0.65, far: 9.0, release: 0.3 }
+        "trombone-stab" => Seat { gain: -8.0, pan: 0.3, room: 0.45, far: 8.0, release: 0.1 }
+        "trumpet-stab" => Seat { gain: -9.0, pan: -0.1, room: 0.45, far: 8.0, release: 0.1 }
+        "clarinet" | "clarinet-sus" => Seat { gain: -5.0, pan: -0.2, room: 0.35, far: 4.0, release: 0.09 }
+        "bassoon" => Seat { gain: -7.0, pan: 0.3, room: 0.35, far: 4.0, release: 0.09 }
+        // An effect: up front, with enough of the room to belong in it
+        _ => Seat { gain: 0.0, room: 0.22 }
+    }
+}
+
+/// The band's memory: who played what last, so nothing sounds twice in a row.
+priv struct Band { rng: Rng, last: Vec<u64> }
+
+/// One note for [[Plan.strike]], beyond who plays it, when and how hard.
+@derive(Copy)
+priv struct Touch {
+    bus: Bus = .Music
+    midi: f64 = 0.0
+    /// Seconds, or `0` to let it ring.
+    hold: f64 = 0.0
+    release: Option<f64> = .None
+    gain: f64 = 1.0
+    pan: Option<f64> = .None
+    /// How much of the seat's own share the room gets.
+    room: f64 = 1.0
+    swell: f64 = 1.0
+    reach: f64 = 100.0
+    glide: f64 = 0.0
+    /// Semitones on top of the pitch, for a sound that has no note of its own.
+    bend: f64 = 0.0
+    /// Picks the recording as if played this hard, when that isn't how loud it is.
+    pick: Option<f64> = .None
+    /// The most it strays from its time, in milliseconds.
+    loose: f64 = 4.0
+    tap: Option<Bus> = .None
+}
+
+/// The lane that carries what `bus` sends to the room.
+priv fn room_of(bus: Bus) -> Bus {
+    match bus { .Drums => .DrumRoom, .Foley => .FoleyRoom, _ => .MusicRoom }
+}
+
+/// Picks a recording and places it so its attack lands at sample `at`. `force` is `0..1`.
+fn Plan.strike(mut p: Plan, instrument: str, at: f64, force: f64, note: Touch) {
+    if p.archive.takes.is_empty() { p.archive = Archive.new() }
+    // Off its recorded keys an instrument moves by octaves, as a player would
+    let midi = note.midi
+    if midi > 1.0 {
+        let (low, high) = p.archive.reach(instrument)
+        while midi > high + 3.0 { midi -= 12.0 }
+        while midi < low - 3.0 { midi += 12.0 }
+    }
+    let all = p.archive.choices(instrument, midi, note.pick ?? force)
+    let id = p.band.draw(all)
+    p.lay(id, instrument, at, force, Touch { midi, ..note })
+}
+
+/// One of `all`, but none of the last few played.
+fn Band.draw(mut b: Band, all: Vec<u64>) -> u64 {
+    if all.is_empty() { return 0 }
+    let rest = all.clone()
+    let keep = std.num.min(all.len() / 2, 3u64)
+    for back in 0..std.num.min(keep, b.last.len()) {
+        // The newest are at the end; those of other instruments don't matter
+        let old = b.last[b.last.len() - 1 - back]
+        rest.retain { id => id != old }
+    }
+    if rest.len() > 1 && all.len() > 1 {
+        for i in 0..b.last.len() {
+            let old = b.last[b.last.len() - 1 - i]
+            if all.contains(old) { rest.retain { id => id != old }; break }
+        }
+    }
+    let id = rest[(b.rng.draw() * rest.len().to_f64()).to_u64()]
+    b.last.push(id)
+    id
+}
+
+/// Places take `id` itself.
+fn Plan.lay(mut p: Plan, id: u64, instrument: str, at: f64, force: f64, note: Touch) {
+    let seat = seat_of(instrument)
+    let t = p.archive.takes[id]
+    let up = (if note.midi > 1.0 { note.midi - t.key.to_f64() + t.cents / 100.0 } else { 0.0 }) + note.bend
+    let rate = p.archive.rate(id) / SR
+    let play = Played {
+        id
+        // To a hundredth of a cent, so the same note is the same patch
+        step: nearest(rate * std.f64.exp2(up / 12.0) * 1.0e6).to_f64() / 1.0e6
+        hold: note.hold, release: note.release ?? seat.release, swell: note.swell, reach: note.reach, glide: note.glide
+    }
+    let level = db(seat.gain + t.gain_db) * std.f64.pow(std.f64.clamp(force, 0.01, 1.2), 1.35) * note.gain
+    let stray = (p.band.rng.draw() + p.band.rng.draw() - 1.0) * note.loose / 1000.0 * SR
+    let when = nearest(at + stray) - play.lead(t)
+    let (l, r) = pan_gains(note.pan ?? seat.pan)
+    let left = level * l * 1.41421356
+    let right = level * r * 1.41421356
+    let patch = p.patch(Patch.Recorded { play })
+    let mono = note.bus == .Bass
+    p.stamps.push(Stamp { patch, at: when, left: if mono { level } else { left }, right: if mono { level } else { right }, fold: mono, bus: note.bus })
+    let send = seat.room * note.room
+    if send > 0.0 {
+        p.stamps.push(Stamp { patch, at: when - nearest(seat.far / 1000.0 * SR), left: left * send, right: right * send, bus: room_of(note.bus) })
+    }
+    if note.tap is .Some(bus) { p.stamps.push(Stamp { patch, at: when, left: level, right: level, fold: true, bus }) }
+}
+
+/// The last stroke again through another microphone: the take at the same place among `instrument`'s.
+fn Plan.twin(mut p: Plan, instrument: str, at: f64, force: f64, note: Touch) {
+    let id = p.band.last[p.band.last.len() - 1]
+    let own: u64 = 0
+    for g in p.archive.groups { if id >= g.from && id < g.until { own = id - g.from } }
+    for g in p.archive.groups {
+        if g.instrument == instrument && g.from + own < g.until {
+            let other = g.from + own
+            p.lay(other, instrument, at, force, note)
+            return
+        }
+    }
+}

@@ -20,6 +20,8 @@ Write the choice into the treatment's `Audio` line (`treatment.md`).
 
 | Style | Kit and groove | Pad / lead / bass | Room | For |
 | --- | --- | --- | --- | --- |
+| `live-band` | **Recorded.** Drum kit, hand percussion, claps; ghost notes, fills, builds | piano, strings, brass / piano, glockenspiel, marimba / picked bass | a real hall, close | Launch films and fast motion graphics |
+| `live-playful` | **Recorded.** Brushes, finger snaps, congas, light swing | pizzicato, bassoon / marimba, clarinet / upright bass | a real hall | A mascot, a character, anything with a wink |
 | `tech-kinetic` (default) | Punchy kick, snare, straight hats | soft saw pad / FM bell / filtered saw | medium | Dev tools, terminals, AI agents |
 | `lofi-warm` | Soft kick, brushed snare, heavy swing | Rhodes / felt piano / sub | small, tape wow, hiss | Personal tools, journaling, cozy consumer apps |
 | `glass-minimal` | Barely-there kick, rim clicks, sparse | soft pad / glass FM bell / sub | large, clean | Design tools, finance, calm "it just works" products |
@@ -28,6 +30,15 @@ Write the choice into the treatment's `Audio` line (`treatment.md`).
 | `organic` | Soft kick, rim, shaker, swing | Rhodes / marimba / plucked bass | warm | Food, health, outdoors, community |
 | `synthwave` | Big kick, gated snare | analog pad / supersaw lead / saw bass | large, wide | Games, retro, creative tools |
 | `soul-paper` | Heartbeat kick, brush, shaker | strings / felt piano / sub | large, light tape | The `soul` format: hand-made manifestos |
+
+### Recorded instruments
+
+The two `live-` palettes play recordings of real players, several per note and loudness, in one measured room. Fetch them once with `cue instruments` (520 MB; all free for commercial films without credit, listed in `SOURCES.txt` beside them). A film that needs them and doesn't have them says so.
+
+- The arranger, `energy` and `dynamics` work as in any palette. `energy` decides who plays: about 0.3 is snaps, a few piano notes and pizzicato, 0.6 brings the kit, 0.8 and up the whole band. For a build and a drop, put a quiet act right before the payoff.
+- `sections[].drums` takes the seven patterns, not a synth kit name.
+- A note may name a recorded instrument: `piano`, `glock`, `marimba`, `violins`, `violins-spic` (short), `violins-pizz`, `violas`, `violas-pizz`, `cellos`, `cellos-spic`, `horn`, `trombone-stab`, `trumpet-stab`, `clarinet`, `clarinet-sus`, `bassoon`, `bass`, `upright`.
+- The studio's effect names play recordings here too, no two alike, and get louder as the band does. The master keeps the dynamics.
 
 Two films for the **same** product may share a palette when they're a series. Two films for different products should not, unless the brands really share a world.
 
@@ -83,7 +94,7 @@ A lead line is a motif: 3–5 notes, repeated and varied. Land its highest note 
 
 - **Few kinds, each with one job.** Use at most about four cue kinds per film (a touch, a send, an arrival, the signature), chosen from the product's world. Stacking three hits on every beat reads as noise. Run the solo-effects test on `.build/qa-foley-solo.mp4` (`editing.md` §4).
 - **Timing:** the cue's attack lands on its visual frame or up to 2 frames after. Viewers notice early sound from about 45 ms and tolerate late sound up to about 125 ms. A whoosh or riser that leads its move is marked `"sync": { "lead": true }`. A sound that deliberately leads a cut is its own event (`editing.md` §3).
-- **Built-in foley** (`audio.sfx`) is listed in `av-lock.md` §2. It's fast and deterministic, and it's the same in every film, so use it for UI furniture.
+- **Built-in foley** (`audio.sfx`) is listed in `av-lock.md` §2. It's fast and deterministic, and it's the same in every film, so use it for UI furniture. The recorded ones there need `cue instruments`.
 - **Signature sound:** the one sound people associate with the product. Generate it once and use it on the key moments:
 
   ```bash

@@ -4,7 +4,7 @@
 /// into one shared build tree. A scene edit then rebuilds in about a second.
 namespace studio.cli
 
-priv fn cache() -> str needs { std.sys.Env } {
+fn cache() -> str needs { std.sys.Env } {
     std.sys.Env.var("LAUNCH_CACHE") ?? "${std.sys.Env.var("HOME") ?? "/tmp"}/Library/Caches/launch-studio"
 }
 
@@ -185,8 +185,9 @@ pub fn render(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proc
     // Past a broken rule nothing is drawn, but the lint still says what is wrong with the scene
     let broken = broken_rules(dir, true)?
     if broken > 0 { return lint_scene(dir, true, broken)? }
+    let library = cache()
     let program = scope {
-        let sound = fork { sound_or_stop(dir)? }
+        let sound = fork { sound_or_stop(dir, library)? }
         let built: Result<str, Stop> = try { .Ok(build(dir)?) } catch {
             Stop { why, .. } => { std.sys.Stdio.eprintln(why); .Err(Stop { why: "lint failed (1 issue(s))" }) }
             std.sys.IoError { path, kind } => .Err(Stop { why: "$path: $kind" })
@@ -206,8 +207,8 @@ priv fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
 }
 
 /// A task of its own can only fail in one way.
-priv fn sound_or_stop(dir: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop } {
-    fresh_soundtrack(dir) catch {
+priv fn sound_or_stop(dir: str, library: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop } {
+    fresh_soundtrack(dir, library) catch {
         std.sys.IoError { path, kind } => fail Stop { why: "$path: $kind" }
         e => fail e
     }

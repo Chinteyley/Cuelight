@@ -35,7 +35,8 @@ priv const DEFAULT_VOICE_MODEL: str = "eleven_v4"
 /// palettes must agree: cues, notes and drums keep one groove.
 pub fn swing_of(style: str) -> Option<f64> {
     match style {
-        "" | "soul" | "tech-kinetic" | "glass-minimal" | "cinematic" | "synthwave" => .Some(0.0),
+        "" | "soul" | "tech-kinetic" | "glass-minimal" | "cinematic" | "synthwave" | "live-band" => .Some(0.0),
+        "live-playful" => .Some(0.2),
         "lofi-warm" => .Some(0.36),
         "pop-bright" => .Some(0.12),
         "organic" => .Some(0.24),
@@ -44,7 +45,7 @@ pub fn swing_of(style: str) -> Option<f64> {
     }
 }
 
-priv const STYLES: str = "tech-kinetic, lofi-warm, glass-minimal, cinematic, pop-bright, organic, synthwave, soul-paper"
+priv const STYLES: str = "live-band, live-playful, tech-kinetic, lofi-warm, glass-minimal, cinematic, pop-bright, organic, synthwave, soul-paper"
 
 /// Compiles the text of a `cues.json`. An [[Error]] names the JSON path and what to write instead.
 pub fn compile(source: str, inputs: Inputs = Inputs {}) -> Sheet fails { Error } {

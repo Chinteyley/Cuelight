@@ -40,7 +40,12 @@ pub fn render(film: Film, move files: Vec<File>) -> Take needs { std.tasks.Tasks
     let spf = film.samples_per_frame
     let plan = film.plan()?
     let pal = plan.palette
-    let sounds = decode_all(move files)?
+    let reels: Vec<Vec<f32>> = Vec.filled(plan.archive.takes.len(), [])
+    let own: Vec<File> = []
+    let recorded: Vec<File> = []
+    for f in move files { if f.path.starts_with(ARCHIVE_DIR) { recorded.push(move f) } else { own.push(move f) } }
+    let sounds = decode_all(move own)?
+    if !plan.archive.takes.is_empty() { read_reels(mut reels, plan, move recorded)? }
     let pool = noise_pool(film.seed)
 
     let track = TrackBus { samples: [], kick: [], motif: [] }
@@ -54,21 +59,38 @@ pub fn render(film: Film, move files: Vec<File>) -> Take needs { std.tasks.Tasks
     }
 
     let lanes: Vec<Lane> = []
-    for id in [Bus.Drums, .Bass, .Music, .Foley, .KickTap, .SnareTap, .MotifTap] {
+    for id in [Bus.Drums, .Bass, .Music, .Foley, .DrumRoom, .MusicRoom, .FoleyRoom, .KickTap, .SnareTap, .MotifTap] {
         let used = false
         for s in plan.stamps { if s.bus == id { used = true } }
         for e in film.events { if id == .Foley && e.file.is_some() && !e.is_voice && !e.on_voice_bus { used = true } }
-        let ch: u64 = if id == .Drums || id == .Music || id == .Foley { 2 } else { 1 }
+        let ch: u64 = if id == .Bass || id == .KickTap || id == .SnareTap || id == .MotifTap { 1 } else { 2 }
         lanes.push(Lane { id, ch, samples: if used { Vec.filled(n * ch, 0.0) } else { [] } })
     }
-    play(mut lanes, plan, pool)
+    play(mut lanes, plan, pool, reels)
     let motif = (lanes.pop() ?? Lane.none()).samples
     let snare = (lanes.pop() ?? Lane.none()).samples
     let kick = (lanes.pop() ?? Lane.none()).samples
+    let sent: Vec<Lane> = [lanes.pop() ?? Lane.none(), lanes.pop() ?? Lane.none(), lanes.pop() ?? Lane.none()]
     let foley = (lanes.pop() ?? Lane.none()).samples
     let music = (lanes.pop() ?? Lane.none()).samples
     let bass = (lanes.pop() ?? Lane.none()).samples
     let drums = (lanes.pop() ?? Lane.none()).samples
+
+    if pal.live.is_some() {
+        open_up(mut drums, 0.35)
+        let hall: Hall = plan.hall(reels)
+        reels = []
+        let level = (film.reverb_mix ?? pal.reverb_mix).to_f32()
+        for lane in sent {
+            if lane.samples.is_empty() { continue }
+            let wet = hall.answer(lane.samples)
+            for x in mut wet { x = x * level }
+            if lane.id == .DrumRoom { add(mut drums, move wet) } else if lane.id == .MusicRoom { add(mut music, move wet) } else { add(mut foley, move wet) }
+        }
+        round_off(mut drums)
+        round_off(mut foley)
+    }
+    sent = []
 
     let voice: Vec<f32> = []
     for e in film.events {
@@ -90,11 +112,13 @@ pub fn render(film: Film, move files: Vec<File>) -> Take needs { std.tasks.Tasks
     ]
     std.tasks.par_for_chunks_mut(mut chains, 1) { _, mut chunk =>
         if chunk[0].id == .Foley {
-            reverb(mut chunk[0].samples, 0.08, 0.28)
+            if pal.live.is_none() { reverb(mut chunk[0].samples, 0.08, 0.28) }
         } else {
             if pal.tape > 0.0 { tape(mut chunk[0].samples, chunk[0].ch, pal.tape) }
             darken(mut chunk[0].samples, chunk[0].ch, film.dynamics, spf)
-            if chunk[0].id == .Music { reverb(mut chunk[0].samples, reverb_mix, pal.rt60) }
+            if chunk[0].id == .Music {
+                if pal.live.is_some() { open_up(mut chunk[0].samples, 1.0) } else { reverb(mut chunk[0].samples, reverb_mix, pal.rt60) }
+            }
         }
     }
     bass = (chains.pop() ?? Lane.none()).samples
@@ -136,11 +160,65 @@ priv fn decode_all(move files: Vec<File>) -> Vec<Sound> needs { std.tasks.Tasks 
     out
 }
 
+/// Every recording the plan plays, at its own rate, where its take is in the archive.
+priv fn read_reels(mut reels: Vec<Vec<f32>>, plan: Plan, move files: Vec<File>) needs { std.tasks.Tasks } fails { Error } {
+    let ids = plan.takes()
+    let done = std.tasks.par_map_dynamic(ids, 4) { id =>
+        try {
+            let path = plan.archive.file(id)
+            let at = files.find_index({ f => f.path == path })
+            let .Some(i) = at else { fail Error { at: path, message: "this recording isn't here. Run `cue instruments` once to fetch the library" } }
+            let broken = "damaged. Delete it and run `cue instruments` again"
+            let buf = audio.decode_wav(files[i].bytes) catch { _ => fail Error { at: plan.archive.file(id), message: broken } }
+            if buf.samples.len() < plan.archive.takes[id].frames * 2 { fail Error { at: plan.archive.file(id), message: broken } }
+            buf
+        }
+    }
+    let k: u64 = 0
+    for d in move done {
+        let buf = d?
+        reels[ids[k]] = move buf.samples
+        k += 1
+    }
+}
+
+/// The takes the plan plays, and the room they're in, in archive order.
+fn Plan.takes(p: Plan) -> Vec<u64> {
+    let used: Vec<bool> = Vec.filled(p.archive.takes.len(), false)
+    for x in p.patches {
+        match x {
+            .Recorded { play } => { used[play.id] = true }
+            .Rush { play } => { used[play.id] = true }
+            _ => {}
+        }
+    }
+    if p.palette.live.is_some() { for g in p.archive.groups { if g.instrument == "hall" { used[g.from] = true } } }
+    let out: Vec<u64> = []
+    for i in 0..used.len() { if used[i] { out.push(i) } }
+    out
+}
+
+/// The recordings the film needs beside its own [[Film.files]]: paths under the cache folder, where
+/// `cue instruments` puts them. Hand them to [[render]] under these names. Empty for a film that
+/// synthesizes everything.
+pub fn Film.recordings(f: Film) -> Vec<str> fails { Error } {
+    let plan = f.plan()?
+    let out: Vec<str> = []
+    for id in plan.takes() { out.push(plan.archive.file(id)) }
+    out
+}
+
+/// The room, as the palette wants it.
+fn Plan.hall(p: Plan, reels: Vec<Vec<f32>>) -> Hall {
+    for g in p.archive.groups { if g.instrument == "hall" { return Hall.new(reels[g.from], p.archive.takes[g.from], g.rate.to_f64() / SR, p.palette.rt60) } }
+    Hall { left: [], right: [] }
+}
+
 /// Renders every patch once and stamps it wherever it plays, a batch at a time.
-priv fn play(mut lanes: Vec<Lane>, plan: Plan, pool: [f32]) needs { std.tasks.Tasks } {
+priv fn play(mut lanes: Vec<Lane>, plan: Plan, pool: [f32], reels: Vec<Vec<f32>>) needs { std.tasks.Tasks } {
     // Longest first, so no core is left with a long pad at the end
     let order: Vec<(u64, u64)> = []
-    for i in 0..plan.patches.len() { order.push((plan.patches[i].frames(plan.palette), i)) }
+    for i in 0..plan.patches.len() { order.push((plan.patches[i].frames(plan.palette, plan.archive), i)) }
     order.sort_by { a, b => b.0.cmp(a.0) }
     let next: u64 = 0
     while next < order.len() {
@@ -151,7 +229,7 @@ priv fn play(mut lanes: Vec<Lane>, plan: Plan, pool: [f32]) needs { std.tasks.Ta
             cost += order[next].0 * 2
             next += 1
         }
-        let clips = std.tasks.par_map_dynamic(batch, 1) { id => plan.patches[id].render(plan.palette, pool) }
+        let clips = std.tasks.par_map_dynamic(batch, 1) { id => plan.patches[id].render(plan.palette, pool, plan.archive, reels) }
         let slot: Vec<u64> = Vec.filled(plan.patches.len(), std.u64.MAX)
         for k in 0..batch.len() { slot[batch[k]] = k }
         for lane in mut lanes {
