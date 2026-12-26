@@ -1,0 +1,58 @@
+{
+  "title": "looks",
+  "slug": "looks",
+  "product": "launch studio",
+  "width": 1080,
+  "height": 1350,
+  "fps": 30,
+  "sampleRate": 48000,
+  "bpm": 120,
+  "beatsPerBar": 4,
+  "durationSec": 14,
+  "seed": 7,
+  "acts": [
+    {
+      "id": "film",
+      "from": "0s",
+      "to": "14s",
+      "label": "Seven looks to copy from",
+      "energy": 0.4
+    }
+  ],
+  "score": {
+    "sections": [],
+    "chords": [],
+    "bassline": [],
+    "melody": []
+  },
+  "events": [
+    {
+      "id": "glaze",
+      "at": "0s"
+    },
+    {
+      "id": "candle",
+      "at": "2s"
+    },
+    {
+      "id": "beam",
+      "at": "4s"
+    },
+    {
+      "id": "films",
+      "at": "6s"
+    },
+    {
+      "id": "crowd",
+      "at": "8s"
+    },
+    {
+      "id": "flag",
+      "at": "10s"
+    },
+    {
+      "id": "shapes",
+      "at": "12s"
+    }
+  ]
+}
