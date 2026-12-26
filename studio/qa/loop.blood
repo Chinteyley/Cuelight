@@ -92,7 +92,7 @@ pub fn Loop.check(e: Ends, layout: Layout, fps: f64, bpm: f64, stir: [f64], rms:
             }
             let allowed = if steps.len() == 0 { 6.0 } else { std.f64.max(6.0, 1.2 * percentile(steps, 90.0)) }
             let how = "${fix(here, 1)} dB from the end to the start, and up to ${fix(allowed, 1)} is this film's own beat"
-            if here > allowed { out.fail("sound", "it jumps: $how", "no fade in or out: let tails ring on over the start, and end on the bar") } else { out.line("ok", "sound", how) }
+            if here > allowed { out.fail("sound", "it jumps: $how", "end on a whole bar, with the score still playing, and set no `score.dynamics` at either end") } else { out.line("ok", "sound", how) }
         }
     }
 
