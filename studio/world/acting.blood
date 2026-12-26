@@ -8,6 +8,8 @@ pub struct Play {
     pub clip: str = ""
     /// Stop on the last pose instead of starting over.
     pub once: bool = false
+    /// What a [[puppet]] does on top.
+    pose: Option<Pose> = .None
 }
 
 /// A clip in a model file, for choosing one and for cutting on its length.

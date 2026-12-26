@@ -1,0 +1,81 @@
+/// Words that stand in the world, letter by letter, so each can hop, fall, spin or take a colour on the
+/// beat while the line keeps the spacing its face gives it.
+///
+/// ```blood
+/// s.word("JUMP", font("system", 100.0, weight: 900.0), plastic(), tall: 0.3) { g =>
+///     let up = hop(t - 0.05 * g.i.to_f64())
+///     One { place: at(0.0, up, 0.0) }
+/// }
+/// ```
+namespace world
+
+/// One letter of a [[Scene.word]]: its number, how many there are, its middle on the line and its width.
+@derive(Copy)
+pub struct Glyph { pub i: u64, pub n: u64, pub x: f64, pub w: f64 }
+
+/// How a [[Scene.word]] is cut. The heights are those of its capitals, in metres.
+@derive(Copy)
+pub struct Word {
+    pub tall: f64 = 0.3
+    pub deep: f64 = 0.08
+    /// How round its edges are.
+    pub edge: f64 = 0.006
+    /// More space between letters, in shares of their height.
+    pub gap: f64 = 0.0
+    pub place: Place = HERE
+}
+
+/// Stands a word on the floor, its middle at `place`. `each` says where a letter goes from where it stands,
+/// about the middle of its foot, and tints it over the colour of `matter`.
+pub fn Scene.word(mut s: Scene, text: str, face: draw.Type, matter: Material, how: Word = Word {}, each: Glyph -> One) needs { World, draw.Stage } {
+    let k = how.tall / capital(face)
+    let (set, wide) = spaced(text, face, how.gap * how.tall / k)
+    for i in 0..set.len() {
+        let x = (set[i].1 - wide * 0.5) * k
+        let one = each(Glyph { i, n: set.len(), x, w: set[i].2 * k })
+        let m = matter
+        m.color = draw.Color { r: m.color.r * one.tint.r, g: m.color.g * one.tint.g, b: m.color.b * one.tint.b, a: m.color.a }
+        s.add(slab(set[i].0.scale(k), how.deep, how.edge), m, how.place.then(at(x, 0.0, 0.0)).then(one.place))
+    }
+}
+
+/// How wide a [[Scene.word]] is, for fitting a line to the frame.
+pub fn wide(text: str, face: draw.Type, how: Word = Word {}) -> f64 needs { World, draw.Stage } {
+    let k = how.tall / capital(face)
+    spaced(text, face, how.gap * how.tall / k).1 * k
+}
+
+/// How tall a capital is. It comes from the same letters as the film's flat type: the system's face is cut
+/// differently for [[letters]], which asks for it at its size.
+priv fn capital(face: draw.Type) -> f64 needs { World, draw.Stage } {
+    let (set, _) = spaced("H", face, 0.0)
+    if set.is_empty() { face.size * 0.7 } else { std.f64.max(set[0].0.bounds().3, 1e-6) }
+}
+
+/// Each letter about its own middle, the middle's place on the line, its width; and the line's width. What
+/// belongs together stays one: a letter and its accent, a Khmer stack, Arabic letters that join.
+priv fn spaced(text: str, face: draw.Type, gap: f64) -> (Vec<(Outline, f64, f64)>, f64) needs { World, draw.Stage } {
+    let b = draw.Stage.layout(text, face, 0.0, .Left)
+    let whole: Vec<(u32, draw.Path)> = []
+    for g in b.glyphs {
+        let p = g.path(g.x.to_f64(), g.y.to_f64() - b.m.first_baseline.to_f64())
+        let n = whole.len()
+        if n > 0 { if whole[n - 1].0 == g.letter { whole[n - 1].1.add(p); continue } }
+        whole.push((g.letter, move p))
+    }
+    let out: Vec<(Outline, f64, f64)> = []
+    for (_, p) in whole {
+        let o = traced(p.buf, p.even_odd, face.size / 2500.0)
+        if o.loops.is_empty() { continue } // a space
+        let r = o.bounds()
+        out.push((o.shift(-(r.0 + r.2) * 0.5, 0.0), (r.0 + r.2) * 0.5, r.2 - r.0))
+    }
+    // As they stand from left to right, whichever way the line is read
+    out.sort_by({ p, q => if p.1 < q.1 { .Less } else if p.1 > q.1 { .Greater } else { .Equal } })
+    if out.is_empty() { return (out, 0.0) }
+    let first = out[0].1 - out[0].2 * 0.5
+    for i in 0..out.len() { out[i].1 += gap * i.to_f64() - first }
+    let end = 0.0
+    for o in out { end = std.f64.max(end, o.1 + o.2 * 0.5) }
+    (move out, end)
+}

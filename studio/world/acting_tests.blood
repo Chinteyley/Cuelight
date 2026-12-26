@@ -2,7 +2,7 @@ namespace world
 
 /// A strip on two bones, which its first clip bends to the left at the middle, and whose shape key
 /// brings the top toward you. Keys start at 1 s.
-priv const STRIP: str = "{\"scenes\":[{\"nodes\":[0,1]}],\"nodes\":[{\"mesh\":0,\"skin\":0},{\"children\":[2]},{\"translation\":[0,1,0]}],\"skins\":[{\"joints\":[1,2],\"inverseBindMatrices\":4}],\"meshes\":[{\"weights\":[0],\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"JOINTS_0\":2,\"WEIGHTS_0\":3},\"targets\":[{\"POSITION\":5}]}]}],\"animations\":[{\"name\":\"bend\",\"channels\":[{\"sampler\":0,\"target\":{\"node\":2,\"path\":\"rotation\"}},{\"sampler\":1,\"target\":{\"node\":0,\"path\":\"weights\"}}],\"samplers\":[{\"input\":6,\"output\":7},{\"input\":6,\"output\":8,\"interpolation\":\"STEP\"}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,2,0]},{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":2,\"componentType\":5121,\"count\":3,\"type\":\"VEC4\"},{\"bufferView\":3,\"componentType\":5121,\"normalized\":true,\"count\":3,\"type\":\"VEC4\"},{\"bufferView\":4,\"componentType\":5126,\"count\":2,\"type\":\"MAT4\"},{\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"sparse\":{\"count\":1,\"indices\":{\"bufferView\":5,\"componentType\":5121},\"values\":{\"bufferView\":6}}},{\"bufferView\":7,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\",\"min\":[1],\"max\":[3]},{\"bufferView\":8,\"componentType\":5126,\"count\":2,\"type\":\"VEC4\"},{\"bufferView\":9,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"}],\"bufferViews\":[{\"byteOffset\":0},{\"byteOffset\":36},{\"byteOffset\":72},{\"byteOffset\":84},{\"byteOffset\":96},{\"byteOffset\":224},{\"byteOffset\":228},{\"byteOffset\":240},{\"byteOffset\":248},{\"byteOffset\":280}]}"
+priv const STRIP: str = "{\"scenes\":[{\"nodes\":[0,1]}],\"nodes\":[{\"mesh\":0,\"skin\":0},{\"children\":[2]},{\"name\":\"tip\",\"translation\":[0,1,0]}],\"skins\":[{\"joints\":[1,2],\"inverseBindMatrices\":4}],\"meshes\":[{\"weights\":[0],\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"JOINTS_0\":2,\"WEIGHTS_0\":3},\"targets\":[{\"POSITION\":5}]}]}],\"animations\":[{\"name\":\"bend\",\"channels\":[{\"sampler\":0,\"target\":{\"node\":2,\"path\":\"rotation\"}},{\"sampler\":1,\"target\":{\"node\":0,\"path\":\"weights\"}}],\"samplers\":[{\"input\":6,\"output\":7},{\"input\":6,\"output\":8,\"interpolation\":\"STEP\"}]}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,2,0]},{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":2,\"componentType\":5121,\"count\":3,\"type\":\"VEC4\"},{\"bufferView\":3,\"componentType\":5121,\"normalized\":true,\"count\":3,\"type\":\"VEC4\"},{\"bufferView\":4,\"componentType\":5126,\"count\":2,\"type\":\"MAT4\"},{\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"sparse\":{\"count\":1,\"indices\":{\"bufferView\":5,\"componentType\":5121},\"values\":{\"bufferView\":6}}},{\"bufferView\":7,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\",\"min\":[1],\"max\":[3]},{\"bufferView\":8,\"componentType\":5126,\"count\":2,\"type\":\"VEC4\"},{\"bufferView\":9,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"}],\"bufferViews\":[{\"byteOffset\":0},{\"byteOffset\":36},{\"byteOffset\":72},{\"byteOffset\":84},{\"byteOffset\":96},{\"byteOffset\":224},{\"byteOffset\":228},{\"byteOffset\":240},{\"byteOffset\":248},{\"byteOffset\":280}]}"
 
 priv fn strip_bin() -> Vec<u8> {
     let out: Vec<u8> = []
@@ -14,6 +14,18 @@ priv fn strip_bin() -> Vec<u8> {
     let half = std.f32.sqrt(0.5)
     for x in [0.0f32, 0.0, 0.5, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, half, half, 0.0, 1.0] { bits(mut out, x.to_bits()) }
     out
+}
+/// The strip as a .glb file.
+fn strip_file() -> Vec<u8> {
+    let text = std.bytes.of_str(STRIP)
+    while text.len() % 4 != 0 { text.push(32) }
+    let bin = strip_bin()
+    let file: Vec<u8> = []
+    for w in [0x46546C67u32, 2, (28 + text.len() + bin.len()).to_u32(), text.len().to_u32(), 0x4E4F534A] { bits(mut file, w) }
+    for b in text { file.push(b) }
+    bits(mut file, bin.len().to_u32()); bits(mut file, 0x004E4942)
+    for b in bin { file.push(b) }
+    file
 }
 priv fn bits(mut out: Vec<u8>, b: u32) { for k in [0u32, 8, 16, 24] { out.push(((b >> k) & 255).to_u8()) } }
 
@@ -84,15 +96,7 @@ test "a model may skip its normals, list only the keys that differ, and hang on 
 test "a model in motion keeps its size, and its poses blur into each other" {
     provide { std.sys.Host, draw.Live, Live } {
         let path = "/tmp/studio-world-test-strip.glb"
-        let text = std.bytes.of_str(STRIP)
-        while text.len() % 4 != 0 { text.push(32) }
-        let bin = strip_bin()
-        let file: Vec<u8> = []
-        for w in [0x46546C67u32, 2, (28 + text.len() + bin.len()).to_u32(), text.len().to_u32(), 0x4E4F534A] { bits(mut file, w) }
-        for b in text { file.push(b) }
-        bits(mut file, bin.len().to_u32()); bits(mut file, 0x004E4942)
-        for b in bin { file.push(b) }
-        std.sys.Fs.write(path, file)?
+        std.sys.Fs.write(path, strip_file())?
         let f = draw.Format { w: 32, h: 32, fps: 30, frames: 1 }
         f.still(0, "/tmp/studio-world-test-strip.png", { _, c =>
             c.fill(draw.ink(draw.WHITE))
