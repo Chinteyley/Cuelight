@@ -94,16 +94,17 @@ priv fn native(mut w: Words) -> str needs { std.sys.Fs, std.sys.Env } fails { St
     dir
 }
 
-pub fn check(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
+pub fn check(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
     let w = Words { list: args }
     let dir = native(mut w)?
+    fresh_sims(dir, false)?
     film(build(dir)?, dir, ["check", "-"])?
 }
 
-pub fn still(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } { picture("still", move args)? }
-pub fn sheet(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } { picture("sheet", move args)? }
+pub fn still(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } { picture("still", move args)? }
+pub fn sheet(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } { picture("sheet", move args)? }
 
-priv fn picture(job: str, move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
+priv fn picture(job: str, move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
     let w = Words { list: args }
     let dir = native(mut w)?
     let out = w.take("--out")? ?? "$dir/.build/$job.png"
@@ -111,6 +112,7 @@ priv fn picture(job: str, move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, 
     for x in w.list { words.push(x.clone()) }
     // Nothing old to mistake for this one if the scene doesn't compile
     delete(std.path.join(dir, words[1]))
+    fresh_sims(dir, false)?
     film(build(dir)?, dir, words)?
 }
 
@@ -123,6 +125,8 @@ pub fn render(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proc
     let whole = !w.list.any({ x => one_of(["--draft", "--from", "--to"], x) })
     let words: Vec<str> = ["render", std.path.join(dir, w.take("--out")? ?? (if whole { "out.mp4" } else { ".build/preview.mp4" }))]
     for x in w.list { words.push(x.clone()) }
+    // Before the lint, which would make do with a draft of each shot
+    fresh_sims(dir, !one_of(words, "--draft"))?
     lint_film(dir)?
     fresh_soundtrack(dir)?
     film(build(dir)?, dir, words)?
