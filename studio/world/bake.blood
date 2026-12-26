@@ -5,7 +5,7 @@
 namespace world
 
 /// Change this when a solver changes what it answers, so that no film shows an old record.
-priv const SOLVER: u64 = 6
+priv const SOLVER: u64 = 7
 
 /// A point in metres, as fine as adding up thousands of tiny steps asks for.
 @derive(Copy)

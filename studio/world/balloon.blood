@@ -37,15 +37,14 @@ fn Filling.solve(f: Filling) -> Vec<Bake> needs { std.tasks.Tasks } {
 // --- cutting the foil -----------------------------------------------------------------------
 
 /// How far a point is outside an outline (below 0: inside), and which way is out. A point inside an even
-/// number of loops is outside, and `hole` is the loop it is in the hole of.
+/// number of loops is outside.
 @derive(Copy)
-struct Shore { far: f64, x: f64, y: f64, hole: Option<u64> }
+struct Shore { far: f64, x: f64, y: f64 }
 
 fn Outline.side(o: Outline, x: f64, y: f64) -> Shore {
     let (best, qx, qy): (f64, f64, f64) = (1e30, 0.0, 0.0)
-    let (inside, last): (u64, u64) = (0, 0)
-    for l in 0..o.loops.len() {
-        let pts = o.loops[l]
+    let solid = false
+    for pts in o.loops {
         let odd = false
         for i in 0..pts.len() {
             let (ax, ay) = pts[i]
@@ -57,17 +56,16 @@ fn Outline.side(o: Outline, x: f64, y: f64) -> Shore {
             let d = (x - px) * (x - px) + (y - py) * (y - py)
             if d < best { best = d; qx = px; qy = py }
         }
-        if odd { inside += 1; last = l }
+        if odd { solid = !solid }
     }
-    let solid = inside % 2 == 1
     let d = std.f64.sqrt(best)
     let k = if d < 1e-12 { 0.0 } else if solid { -1.0 / d } else { 1.0 / d }
-    Shore { far: if solid { -d } else { d }, x: (x - qx) * k, y: (y - qy) * k, hole: if !solid && inside > 0 { .Some(last) } else { .None } }
+    Shore { far: if solid { -d } else { d }, x: (x - qx) * k, y: (y - qy) * k }
 }
 
 /// How much wider to cut a letter so that it is as fat when full as it was drawn: a flat tube loses a third
-/// of its width as it turns round. Holes keep at least half their room.
-priv fn Outline.slack(o: Outline, step: f64) -> f64 {
+/// of its width as it turns round.
+priv fn Outline.slack(o: Outline) -> f64 {
     let (area, edge): (f64, f64) = (0.0, 0.0)
     for l in o.loops {
         let own = 0.0
@@ -81,15 +79,20 @@ priv fn Outline.slack(o: Outline, step: f64) -> f64 {
         for m in o.loops { if encloses(m, l[0].0, l[0].1) { inside += 1 } }
         area += if inside % 2 == 0 { std.f64.abs(own) } else { -std.f64.abs(own) }
     }
-    let wide = 0.28 * 2.0 * area / edge
-    let room = Vec.filled<f64>(o.loops.len(), 0.0)
-    let b = o.bounds()
-    for j in 0..((b.3 - b.1) / step).to_u64() { for i in 0..((b.2 - b.0) / step).to_u64() {
-        let s = o.side(b.0 + i.to_f64() * step, b.1 + j.to_f64() * step)
-        if s.hole is .Some(l) { room[l] = std.f64.max(room[l], s.far) }
-    } }
-    for r in room { if r > 0.0 { wide = std.f64.min(wide, r * 0.5) } }
-    wide
+    0.28 * 2.0 * area / edge
+}
+/// How much of `wide` there is room for at a point of the edge: holes and notches keep half of theirs, or a W
+/// would fill up into a block.
+priv fn Outline.room(o: Outline, s: Shore, x: f64, y: f64, wide: f64) -> f64 {
+    let (qx, qy) = (x - s.x * s.far, y - s.y * s.far)
+    let free = 0.0
+    for k in 1..=12u64 {
+        // As long as the way back is the way it came, it hasn't reached the middle
+        let d = 2.0 * wide * k.to_f64() / 12.0
+        if o.side(qx + s.x * d, qy + s.y * d).far < 0.97 * d { break }
+        free = d
+    }
+    0.5 * free
 }
 /// Whether a point is inside a loop, and not merely on it.
 priv fn encloses(l: [(f64, f64)], x: f64, y: f64) -> bool {
@@ -116,7 +119,7 @@ fn Outline.tiled(o: Outline, step: f64, wide: f64) -> (Vec<(f64, f64)>, Vec<[u32
         let x = x0 + (i.to_f64() + (if j % 2 == 1 { 0.5 } else { 0.0 }) + 0.3 * shaken(i, j, 1)) * step
         let y = y0 + j.to_f64() * up + 0.3 * shaken(i, j, 2) * step
         let s = o.side(x, y)
-        let d = s.far - wide
+        let d = if std.f64.abs(s.far) < wide + step { s.far - o.room(s, x, y, wide) } else { s.far - wide }
         if std.f64.abs(d) < 0.3 * step { at_.push((x - s.x * d, y - s.y * d)); far.push(0.0) }
         else { at_.push((x, y)); far.push(d) }
     } }
@@ -156,7 +159,7 @@ priv fn shaken(i: u64, j: u64, k: u64) -> f64 { std.f64.fract(std.f64.abs(std.f6
 /// A letter cut out of foil twice and joined at the edge. Its skin has the points of the edge twice, so that
 /// light breaks on the seam; the second answer says which point of the foil each of the skin's is.
 fn Foil.cut(o: Outline, step: f64, place: Place) -> (Foil, Mesh, Vec<u32>) {
-    let (flat, one) = o.tiled(step, o.slack(step))
+    let (flat, one) = o.tiled(step, o.slack())
     let n = flat.len()
     // An edge that only one triangle has is the seam
     let used: Map<u64, u32> = []
