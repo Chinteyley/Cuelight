@@ -492,7 +492,8 @@ uint32_t studio_world_paint(const uint8_t *name, size_t nn, uint32_t w, uint32_t
         [drawn appendBytes:paints length:np * PAINT_BYTES];
         [drawn appendBytes:clips length:nc * CLIP_BYTES];
         if (!s->ready || s->w != w || s->h != h || ![s->drawn isEqualToData:drawn]) {
-            s->picture = studio_bake(s->picture, w, h, cmds, ncmds, insts, ni, paints, np, clips, nc);
+            // `cue check` wants what is wrong with a screen, not what is on it: the same list, on a speck
+            s->picture = studio_bake(s->picture, blank ? 2 : w, blank ? 2 : h, cmds, ncmds, insts, ni, paints, np, clips, nc);
             s->stamp = ++stamps;
             s->w = w;
             s->h = h;

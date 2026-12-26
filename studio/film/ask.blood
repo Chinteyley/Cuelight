@@ -17,6 +17,9 @@ struct Ask {
     draft: bool
     /// Draw every frame, whatever the last render left
     fresh: bool
+    /// Keep the finished file aside until something is said on stdin; `cue render` checks the
+    /// scene meanwhile. Nothing said means the check failed or `cue` was stopped.
+    hold: bool
 }
 
 priv const SOUND: str = "assets/soundtrack.wav"
@@ -30,7 +33,7 @@ T is an event id (win.1, win.1+0.4, win.1-6f), 3:1, 2.5s, 90f or end"
 pub fn Ask.read(args: Vec<str>) -> Ask fails { Wrong } {
     if args.len() < 2 { fail oops(USAGE) }
     let job: Job = match args[0] { "render" => .Render, "still" => .Still, "sheet" => .Sheet, "check" => .Check, _ => fail oops(USAGE) }
-    let ask = Ask { job, out: args[1].clone(), times: [], from: "", to: "", cols: 6, tile: 320, how: draw.Options {}, draft: false, fresh: false }
+    let ask = Ask { job, out: args[1].clone(), times: [], from: "", to: "", cols: 6, tile: 320, how: draw.Options {}, draft: false, fresh: false, hold: false }
     let i: u64 = 2
     while i < args.len() {
         let flag = args[i].clone()
@@ -38,6 +41,7 @@ pub fn Ask.read(args: Vec<str>) -> Ask fails { Wrong } {
         if !flag.starts_with("--") { ask.times.push(flag); continue }
         if flag == "--alpha" { ask.how.alpha = true; continue }
         if flag == "--fresh" { ask.fresh = true; continue }
+        if flag == "--hold" { ask.hold = true; continue }
         // Half size, no motion blur, grainy 3D: for judging timing, not looks.
         if flag == "--draft" { ask.how.scale = 0.5; ask.how.shutter = 0.0; ask.draft = true; continue }
         if i >= args.len() { fail oops("$flag needs a value") }
@@ -74,8 +78,12 @@ pub fn Ask.run<S>(a: Ask, f: draw.Format, m: Marks, s: S, paint: (S, cues.Time, 
             let part = "${a.out}.part"
             if !a.fresh { how.former = former(a.out) }
             let got = f.record(part, { at, mut c => paint(s, at, mut c) }, how)?
-            std.sys.Fs.rename(part, a.out)?
             let ms = (std.sys.Clock.now() - began) / 1000000
+            if a.hold && std.sys.Stdio.read_all_bytes(16)?.is_empty() {
+                std.sys.Fs.remove(part)?
+                fail oops("the scene's check didn't pass, so ${a.out} was not replaced")
+            }
+            std.sys.Fs.rename(part, a.out)?
             std.sys.Fs.make_dir_all(".build")?
             note(a.out, got.prints)?
             let o = cues.Out.new(false)
