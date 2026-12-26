@@ -359,15 +359,15 @@ struct Spot {
     float open;                // how long the shutter is open, in seconds; 0 when nothing blurs
     int count, pictures;       // how many numbers `data` holds, how many pictures there are
     constant float *data;
-    constant Tex *tex;
-    constant float4 *ids;
+    constant Tex *own_tex;    // what is behind these two differs from run to run: see `shader_print`
+    constant float4 *own_ids;
     float2 screen, dx, dy;
 
     // Number `k` of `u`.
     float num(int k) const { return u[k >> 2][k & 3]; }
-    texture2d<float> picture(int k) const { return tex[k < pictures ? uint(ids[k].x) : 0].t; }
+    texture2d<float> picture(int k) const { return own_tex[k < pictures ? uint(own_ids[k].x) : 0].t; }
     // Its size in canvas units.
-    float2 size_of(int k) const { return k < pictures ? ids[k].zw : 1; }
+    float2 size_of(int k) const { return k < pictures ? own_ids[k].zw : 1; }
     // Outside the picture its edge goes on for ever.
     float4 at(int k, float2 uv) const { return picture(k).sample(spot_clamp, uv); }
     float4 at(int k, float2 uv, float lod) const { return picture(k).sample(spot_clamp, uv, level(lod)); }
@@ -405,7 +405,7 @@ static Spot spot_of(VOut v, constant Inst &i, constant Paint *paints, constant T
     Spot s;
     s.p = p; s.size = i.rect.zw; s.u = q.col; s.image = tex[q.meta.z].t; s.uv = p / i.rect.zw;
     s.t = q.geo.x; s.px = max(foot.x, foot.y); s.pixel = v.pos.xy; s.open = g.size.w;
-    s.count = int(q.geo.z); s.pictures = pictures; s.ids = rest; s.data = (constant float *)(rest + pictures); s.tex = tex;
+    s.count = int(q.geo.z); s.pictures = pictures; s.own_ids = rest; s.data = (constant float *)(rest + pictures); s.own_tex = tex;
     s.screen = v.pos.xy / g.size.xy; s.dx = dfdx(v.p); s.dy = dfdy(v.p);
     return s;
 }

@@ -42,10 +42,14 @@ fn note(video: str, sum: str, prints: [str]) needs { std.sys.Fs } {
 /// Held by the one render that may write `video`.
 fn turn_at(video: str) -> str { "${notes(video)}.lock" }
 
+fn leaf(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
 /// Deletes what renders of `video` that were killed left beside it. Only while holding [[turn_at]].
 fn sweep(video: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let parts = video.split("/")
-    let name = parts[parts.len() - 1].clone()
+    let name = leaf(video)
     let folder = video[0..video.len() - name.len()].clone()
     for f in std.sys.Fs.list(if folder == "" { "." } else { folder.clone() }) ?? [] {
         if left_over(f.name, name) { std.sys.Fs.remove("$folder${f.name}")? }
@@ -58,5 +62,5 @@ fn left_over(file: str, name: str) -> bool {
     if !file.starts_with(head) { return false }
     let mark = file[head.len()..file.len()].clone().split(".sb-")[0].clone()
     let own = mark.split("-")
-    own.len() == 2 && own.all({ n => try { let _ = std.num.parse_u64(n)?; true } catch { _ => false } }) && cues.is_half(file, "$head$mark")
+    own.len() == 2 && own.all({ n => try { let k = std.num.parse_u64(n)?; "$k" == n } catch { _ => false } }) && own[0] != "0" && cues.is_half(file, "$head$mark")
 }

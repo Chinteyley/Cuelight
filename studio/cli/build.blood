@@ -178,7 +178,7 @@ pub fn render(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proc
     let words: Vec<str> = ["render", std.path.normalize(std.path.join(dir, w.take("--out")? ?? "$named.${if codec.starts_with("prores") { "mov" } else { "mp4" }}"))]
     if codec != "" { words.push("--codec"); words.push(codec.clone()) }
     // A draft or a part never lands on the finished film
-    if !whole && words[1] == "$dir/out.mp4" { fail Stop { why: "a draft or a part can't replace out.mp4, the finished film; give --out another name", code: 2 } }
+    if !whole && same_file(words[1], "$dir/out.mp4") { fail Stop { why: "a draft or a part can't replace out.mp4, the finished film; give --out another name", code: 2 } }
     for x in w.list { words.push(x.clone()) }
     // Before the lint, which would make do with a draft of each shot
     fresh_sims(dir, !one_of(words, "--draft"))?
@@ -197,6 +197,12 @@ pub fn render(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proc
         program
     }
     draw_checked(program, dir, words)?
+}
+
+/// Whether two names lead to one file. A disk may not tell `OUT.mp4` from `out.mp4`.
+priv fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+    if a == b { return true }
+    try { std.sys.Fs.stat(a)?.file_id() == std.sys.Fs.stat(b)?.file_id() } catch { _ => false }
 }
 
 /// A task of its own can only fail in one way.

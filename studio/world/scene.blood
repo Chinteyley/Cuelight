@@ -271,7 +271,7 @@ fn Camera.eye(c: Camera, w: f64, h: f64) -> Eye {
     let p = p3(c.at)
     let q = p3(c.to)
     let z = p.sub(q).normalize_or_zero()
-    let side = (if std.f32.abs(z.y) > 0.9999 { math.Vec3.X } else { math.Vec3.Y.cross(z) }).normalize_or_zero()
+    let side = (if std.f32.hypot(z.x, z.z) < 0.0001 { math.Vec3.X } else { math.Vec3.Y.cross(z) }).normalize_or_zero()
     let r = c.roll * std.f64.PI / 180.0
     let up = z.cross(side)
     let x = side.scale(std.f64.cos(r).to_f32()).add(up.scale(std.f64.sin(r).to_f32()))

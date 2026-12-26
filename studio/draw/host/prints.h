@@ -25,16 +25,18 @@ static inline Print print_of(const void *bytes, size_t n) { Hash h = hash_new();
 
 #ifdef __OBJC__
 #import <Foundation/Foundation.h>
-// A film's own shader. What it takes from another file, or from the clock, can't be told from its text; only
-// Apple's own headers can, as they come with the system. A line the preprocessor acts on and that isn't known
-// to be harmless counts as one of those.
+// A film's own shader is told by its text only if nothing in it can stand for something that isn't there: another
+// file, the clock, the name it was given for this run. So it has to be plain. No name of the compiler's or the
+// studio's own (`__`, `own_`), no words glued into others, no other way to write a character, and of the
+// preprocessor's lines only those that read nothing but Apple's headers. Anything else is drawn anew every time.
 static inline Print shader_print(NSString *source, NSString *path) {
-    NSString *outside = @"#\\s*+(include|import|embed)\\b\\s*+(?!<(metal_\\w+|simd/simd\\.h)>)|__has_(include|embed)|__(DATE|TIME|TIMESTAMP)__";
-    NSString *unknown = @"(?ms)^(?:\\s|/\\*.*?\\*/)*+(?:#|%:|\\?\\?=)(?!\\s*+(?:define|undef|if|ifdef|ifndef|elif|else|endif|pragma|error|warning|line)\\b|\\s*+include\\s*+<(?:metal_\\w+|simd/simd\\.h)>)";
-    NSString *joined = [source stringByReplacingOccurrencesOfString:@"(\\\\|\\?\\?/)[ \\t]*\\r?\\n" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, source.length)];
-    // Two words glued into one can spell any of these.
-    NSString *glued = @"(?:#|%:|\\?\\?=){2}";
-    for (NSString *what in @[ outside, unknown, glued ]) if ([joined rangeOfString:what options:NSRegularExpressionSearch].location != NSNotFound) return (Print){0, 0};
+    bool (^has)(NSString *, NSString *) = ^bool(NSString *in, NSString *what) { return [in rangeOfString:what options:NSRegularExpressionSearch].location != NSNotFound; };
+    // A line may go on in the next, as long as macros do
+    NSString *text = [source stringByReplacingOccurrencesOfString:@"\\\\[ \\t]*\\r?\\n" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, source.length)];
+    if (has(text, @"\\\\|\\?\\?|\\r(?!\\n)|[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]")) return (Print){0, 0};
+    // Remarks may say anything, where they are sure to be remarks
+    text = [text stringByReplacingOccurrencesOfString:@"(?md)^[^/\"\\n]*//(?:(?!\\*/)[^\\n])*$" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, text.length)];
+    if (has(text, @"__|\\bown_|%:|#(?![ \\t]*(?:define|undef|if|ifdef|ifndef|elif|else|endif|pragma|error|warning)\\b|[ \\t]*include[ \\t]*<(?:metal_\\w+|simd/simd\\.h)>)")) return (Print){0, 0};
     NSData *both = [[NSString stringWithFormat:@"%@\n%@", path, source] dataUsingEncoding:NSUTF8StringEncoding];
     return print_of(both.bytes, both.length);
 }
