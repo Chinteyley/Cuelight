@@ -202,6 +202,7 @@ static id<MTLTexture> plane(NSString *name, MTLPixelFormat format, NSUInteger w,
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:w height:h mipmapped:NO];
     d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     d.storageMode = MTLStorageModePrivate;
+    if ([@[ @"given", @"got" ] containsObject:name]) d.mipmapLevelCount = MIN(5, (NSUInteger)log2(MAX(w, h)) + 1); // down to tiles of 16 pixels
     if ([name isEqual:@"sums"]) { d.textureType = MTLTextureType2DArray; d.arrayLength = 8; }
     return scratch[name] = [device newTextureWithDescriptor:d];
 }
@@ -960,7 +961,8 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         }
         if (trained) {
             NSArray<id<MTLBuffer>> *b = oidn_pages(w, h);
-            run_buffers(cb, @"hand_over", @[ diff, spec, albedo, gloss, lit_albedo, lit_gloss, normal, fog ], b, &p, sizeof p, w, h);
+            id<MTLTexture> given = plane(@"given", half, w, h), got = plane(@"got", half, w, h), owed = plane(@"owed", half, MAX(w >> 4, 1), MAX(h >> 4, 1));
+            run_buffers(cb, @"hand_over", @[ diff, spec, albedo, gloss, lit_albedo, lit_gloss, normal, fog, given ], b, &p, sizeof p, w, h);
             id<MTLCommandBuffer> before = cb;
             [cb commit];
             NSString *wrong = oidn_run(w, h);
@@ -973,7 +975,13 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
                 atomic_fetch_add(&spent_before, ready);
                 atomic_fetch_add(&spent_denoising, own);
             }];
-            run_buffers(cb, @"take_back", @[ lit ], @[ b[0] ], NULL, 0, w, h);
+            run_buffers(cb, @"unpack", @[ got ], @[ b[0] ], NULL, 0, w, h);
+            id<MTLBlitCommandEncoder> small = [cb blitCommandEncoder];
+            [small generateMipmapsForTexture:given];
+            [small generateMipmapsForTexture:got];
+            [small endEncoding];
+            run(cb, @"owed", @[ given, got, owed ], NULL, 0, NULL, 0, owed.width, owed.height);
+            run(cb, @"take_back", @[ got, owed, lit ], NULL, 0, NULL, 0, w, h);
         } else run(cb, @"mend", @[ dp[turn], sp[turn], albedo, gloss, normal, clean, lit_albedo, lit_gloss, lit ], &p, sizeof p, NULL, 0, w, h);
         if (foggy && !trained) {
             id<MTLTexture> clouds[2] = {plane(@"f0", half, w, h), plane(@"f1", half, w, h)}, from = fog;
