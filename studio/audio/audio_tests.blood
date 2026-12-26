@@ -36,6 +36,25 @@ test "a film renders the same bytes every time, exactly as long as its frames" {
     }
 }
 
+/// How loud a mix is over the 40 ms that end 10 ms before it does.
+priv fn last_level(xs: [f32]) -> f64 {
+    let sum = 0.0
+    for x in xs[xs.len - 4800..xs.len - 960] { sum += x.to_f64() * x.to_f64() }
+    std.f64.sqrt(sum / 3840.0)
+}
+
+test "a film that loops plays on to its last samples, any other dies away" {
+    provide { std.tasks.PoolTasks } {
+        let f = film(BUSY)?
+        let once = render(f, [])?
+        f.loops = true
+        let round_ = render(f, [])?
+        assert last_level(round_.mix) > 3.0 * last_level(once.mix)
+        // Down to nothing at the very end all the same: a cut would click
+        assert round_.mix[round_.mix.len() - 1].abs() < 0.01
+    }
+}
+
 test "a spiky mix lands on target under the ceiling" {
     provide { std.tasks.PoolTasks } {
         // Quiet tone, one loud click a quarter second: linear gain alone would clip by 10 dB

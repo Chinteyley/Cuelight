@@ -22,6 +22,8 @@ pub struct Picture {
     pub looks: Vec<Vec<u8>>
     pub hook: Hook
     pub craft: Craft
+    /// Kept only for a film that loops.
+    pub ends: Ends
     want_tiles: Vec<u64>
     want_looks: Vec<u64>
     regions: Vec<Option<Region>>
@@ -114,7 +116,7 @@ pub fn Picture.new(layout: Layout, film: Film, fps: f64, watch: Watch) -> Pictur
     let ring: Vec<std.bytes.Bytes> = []
     for _i in 0..RING { ring.push(std.bytes.Bytes.new()) }
     Picture {
-        layout, fps, seen: 0, level: [], mean: [], stir: [], boxes: move boxes, cuts: [], joints: [], tiles: Map.new(), looks: [], craft: Craft.new(),
+        layout, fps, seen: 0, level: [], mean: [], stir: [], boxes: move boxes, cuts: [], joints: [], tiles: Map.new(), looks: [], craft: Craft.new(), ends: Ends.new(if film.loops { n } else { 0 }),
         hook: Hook { black: false, frozen: false, dark_from: .None, still_from: 0.0, still: std.bytes.Bytes.new() },
         want_tiles: watch.tiles.clone(), want_looks: move want_looks, regions: move regions,
         motion: std.bytes.Bytes.new(), motion_was: std.bytes.Bytes.new(),
@@ -224,6 +226,7 @@ pub fn Picture.see(mut p: Picture, bytes: [u8], t: f64) fails { image.Error } re
     p.changed.push(if i == 0 { 0.0 } else { cell_change(p.ring[(i - 1) % RING], p.ring[here], CUT_W, l.cut_h) })
     watch_hook(mut p.hook, l, bytes, t)
     if i > 0 { p.craft.see(i, l, p.was.view_of(), bytes, p.motion_was.view_of(), p.motion.view_of(), p.mean[i], p.changed[i] >= 0.35) }
+    if p.ends.frames > 0 { p.ends.see(i, p.was.view_of(), bytes[0..l.w * (l.h + l.h / 2)], p.ring[here].view_of()) }
     if p.want_tiles.contains(i) { p.tiles.insert(i, l.tile(bytes, TILE_W)?) }
     if p.want_looks.contains(i) { p.looks.push(l.look(bytes)) }
     for k in 0..p.soft.len() {
