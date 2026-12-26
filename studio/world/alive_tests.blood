@@ -120,3 +120,58 @@ test "a limb laid over another goes as far as it is aimed" {
     let v = p.aimed[0].1
     assert v.k == 1.0 && std.f32.abs(v.to.x + v.to.y) < 0.001
 }
+
+test "going from three turns to none doesn't unwind them" {
+    let a = teddy()
+    let act = a.alive(0.0, 3.0) { t => if t < 2.0 { a.spin(t, turns: 3.0) } else { a.idle(t) } }
+    for i in 0..1200u64 {
+        let t = 1.9 + i.to_f64() / 6000.0
+        assert std.f64.abs(act.at(t + 1.0 / 6000.0).yaw - act.at(t).yaw) < 1.0
+    }
+}
+
+test "outside its two seconds a performance stands still, however short it is" {
+    let act = teddy().alive(2.0, 2.0) { t => Pose.new().face(t) }
+    for t in [0.0f64, 2.0, 9.0] { assert std.f64.abs(act.at(t).yaw - 2.0) < 1e-6 }
+    assert teddy().alive(2.0, 2.25) { t => Pose.new().turn("head", y: 0.0) }.stiff() == ""
+}
+
+test "a leap no higher than nothing, one that only just gets there, and one that isn't on" {
+    let a = teddy()
+    let flat = a.leap(2.0, high: 0.0)
+    for i in 0..400u64 { let p = flat.pose(i.to_f64() / 100.0); assert p.tall > 0.8 && p.tall < 1.2 }
+    let h = a.leap(2.0)
+    assert h.meets(h.top()).is_some()
+    let walk = a.walk(1.5)
+    for t in [0.0f64, 9.0] {
+        let both = walk.clone().with(h.pose(t))
+        for i in 0..2u64 { assert both.reached[i].1.by == walk.reached[i].1.by }
+    }
+}
+
+test "a quick spin winds up, goes round and ends where it should" {
+    for long in [0.2f64, 0.5, 0.9] {
+        let a = teddy()
+        let last = 0.0
+        for i in 0..2000u64 {
+            let y = a.spin(i.to_f64() / 1000.0, turns: 2.0, long: long).yaw
+            assert y > -30.0 && y < 745.0 && y - last > -8.0
+            last = y
+        }
+        assert std.f64.abs(last - 720.0) < 1e-6
+    }
+}
+
+priv fn faces(y: f64) -> Pose { Pose.new().turn("head", y: y) }
+
+test "key poses close together, out of order or missing" {
+    let a = teddy()
+    assert a.act(1.0, []).held.is_empty()
+    let keys = [key_pose(4.0 / 3.0, faces(-90.0)), key_pose(0.0, faces(0.0)), key_pose(1.0, faces(90.0)), key_pose(1.4, faces(0.0))]
+    for (t, y) in [(1.0f64, 90.0f32), (4.0 / 3.0, -90.0), (1.4, 0.0)] { assert std.f32.abs(a.act(t, keys).holds("head").turn.y - y) < 0.01 }
+}
+
+test "a face with no eyes to turn isn't asked to blink" {
+    assert mixamo(2.0).looks(1.15, [glance(1.0, 30.0, 0.0)]).keys.is_empty()
+    assert !teddy().looks(1.15, [glance(1.0, 30.0, 0.0)]).keys.is_empty()
+}
