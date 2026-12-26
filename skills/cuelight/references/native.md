@@ -84,15 +84,30 @@ The shutter is on by default and only costs time where something moves. Objects 
 `world.shot` path-traces a small scene and hands back a picture to place like any other:
 
 ```blood
+let place = world.at(0.0, 0.0, -0.05).yaw(-14.0)
+let laptop = world.subject(0.32, 0.22, 0.24, place)          // width, height, depth in metres
 let pic = world.shot("desk", at, c.w, c.h) { at =>
-    let s = world.Scene.new(world.Camera { at: (0.16, 0.40, 1.02), to: (0.0, 0.11, -0.05), lens: 58.0, fstop: 4.0 })
-    s.studio_lights((0.0, 0.08, 0.0), 0.5)
-    s.desk()
-    s.laptop(world.Laptop { screen: .Some(screen), lid: 110.0 }, world.at(0.0, 0.0, -0.05).yaw(-14.0))
-    s
+    let t = s.cue.since(at, s.open)
+    let scene = world.Scene.new(laptop.framed(c.w, c.h, world.Set.Desk.hero()).push(t, 4.0, 0.2).camera())
+    scene.set(.Desk, laptop)
+    scene.rig(.Daylight, laptop)
+    scene.laptop(world.Laptop { screen: .Some(screen), lid: 110.0 }, place)
+    scene
 }
 c.image(pic, rect(0.0, 0.0, c.w, c.h))
 ```
+
+**Start from a subject, a set, a rig and a move**, as above, and change them only when the picture asks for it. All four take their sizes from the subject, a box you give in metres, so the same lines light and frame a ring or a sofa.
+
+- **Rigs** (`scene.rig(.Product, subject, finish: .Dark, side: 1.0)`): `.Product` is one big soft light with a dark side. `.Reveal` draws only the edges. `.Daylight` is a tall window, `.Table` a soft light overhead for things seen from above, `.Evening` a low sun, `.Night` a room lit by the screen in it. Say `finish` when the subject is pale, dark, metal or glass; each is lit differently. A rig is a whole lighting plan: use one, and add no `studio_lights`.
+- **Sets** (`scene.set(.Gallery, subject)`): `.Sweep` is seamless paper, `.Desk` a desk with a few things on it, `.Stage` a dark floor in haze, `.Gallery` a plinth before a wall with an arch. Each has framings that suit it: `.hero()`, `.wide()` and `.detail()`. `props: false` empties it, `color:` repaints it. Call `set` before `rig`.
+- **Framing** (`subject.framed(c.w, c.h, turn: 20.0, above: 8.0, fill: 0.5, x: -0.2)`) finds the distance for the film's shape and keeps the whole subject inside, also during the moves. It picks a lens and an f-stop for the size; `lens:` and `fstop:` override them. `x` and `y` leave room for copy.
+- **Moves** chain onto a framing, and each ends on it: `push`, `pull`, `slide`, `orbit`, `crane`, `rack` (focus from another point), `handheld`. They take seconds since a cue and how many seconds to go, start and stop like a dolly, and stand still afterwards. Start one before the last has stopped and its speed carries over. Give a move 3 to 6 s; under 2 s a camera has no weight.
+- **Across a cut**, `detail.carry(t, 2.0) { t => wide_take(cut + t) }` goes on at the speed the last shot had and lets it die out. For a push into a screen, or between two cameras set by hand: `a.glide(b, t, 3.0)`.
+- **Exposure**: the rigs are set for a subject of middling colour. For one nearly black or white, `scene.expose(subject, color: hex(0x151515))` goes last. To judge a still, draw `world.zones(mut c, pic, r)` over it: green and pink are where the hero belongs, blue is nearly black, yellow nearly white, red burnt out. Take it out again.
+- `studio/world/examples/sets` shows every rig, move and set once.
+
+The rest of the parts, for building your own:
 
 - Sizes are metres. There are laptops, phones, keycaps, coins, boxes, a mug, a desk lamp, a desk, light through a window, extruded letters and logos, `.glb` models, and solids to build your own; `cue parts world` lists them with materials and lights.
 - `world.screen("app", w, h) { mut c => ... }` draws the picture for a display. `Camera.project`, `Laptop.on_screen` and `Phone.on_screen` say where a 2D label goes.
@@ -103,7 +118,7 @@ c.image(pic, rect(0.0, 0.0, c.w, c.h))
 - A shot takes 32 samples a pixel. Give one that holds still or sits in low light 128 to 256 (`world.shot("desk", at, c.w, c.h, samples: 128) { ... }`): grain shows most when nothing moves.
 - Motion blur follows the film's `--shutter`; `Shot.shutter` overrides it for one shot.
 - Light and roughness follow the same rules as in Blender: `baku-3d.md` §3.
-- Weak spots: thin rims fray a little, glass throws no focused light, and there are no people or ready-made rooms.
+- Weak spots: thin rims fray a little, glass throws no focused light, and there are no people.
 - `studio/world/examples/shots` is one film with seven shots to copy from, an event each, and `examples/looks` is seven more for the parts below.
 - **Your own material**: `Material { shader: .Some(world.shader("scene/glaze.metal", t)) }` runs `void surface(thread Look &s, Spot p)`, and `float bump(Spot p)` for relief. `cue check` names a mistake by the file's own line.
 - **Air**: `s.fog = .Some(world.Fog { density: 0.3 })`, with `clouds` and `drift` for mist, and `s.spot(...)` for a beam in it. **Surroundings**: `Sky { around: .Some(world.STUDIO) }`, `WINDOW`, `DUSK`, or `world.environment("assets/room.hdr")`; they light the scene and show only with `s.behind = .Sky`.

@@ -134,6 +134,8 @@ pub struct Scene {
     pub sky: Sky = Sky {}
     pub behind: Behind = .Clear
     pub fog: Option<Fog> = .None
+    /// Metres of free space behind the subject, which a [[Scene.set]] fills in: lights are hung within it.
+    pub clear_behind: f64 = 1e9
     things: Vec<Thing>
     lamps: Vec<Lamp>
     pen: Place
