@@ -53,9 +53,9 @@ pub struct Look {
 }
 
 /// A cinema print: a little steeper, cool darks, warm lights.
-pub const PRINT: Look = Look { contrast: 0.16, dark_saturation: 0.88, darks: Color { r: 0.10, g: 0.28, b: 0.36, a: 0.10 }, lights: Color { r: 1.0, g: 0.80, b: 0.55, a: 0.10 } }
+pub const PRINT: Look = Look { contrast: 0.16, dark_saturation: 0.88, darks: Color { r: 0.10, g: 0.28, b: 0.36, a: 0.10 }, lights: Color { r: 1.0, g: 0.80, b: 0.55, a: 0.06 } }
 /// Late sun: warm in the middle and the lights, whites still white.
-pub const GOLDEN: Look = Look { contrast: 0.10, darks: Color { r: 0.35, g: 0.18, b: 0.12, a: 0.04 }, lights: Color { r: 1.0, g: 0.74, b: 0.42, a: 0.14 } }
+pub const GOLDEN: Look = Look { contrast: 0.10, darks: Color { r: 0.35, g: 0.18, b: 0.12, a: 0.04 }, lights: Color { r: 1.0, g: 0.74, b: 0.42, a: 0.10 } }
 /// Overcast and calm: flatter, cooler, less colour in the darks.
 pub const OVERCAST: Look = Look { contrast: -0.12, saturation: 0.90, dark_saturation: 0.80, darks: Color { r: 0.20, g: 0.30, b: 0.42, a: 0.08 }, lights: Color { r: 0.80, g: 0.90, b: 1.0, a: 0.12 } }
 
