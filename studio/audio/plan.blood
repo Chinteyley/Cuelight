@@ -7,6 +7,8 @@ pub enum Bus {
     Drums, Bass, Music, Foley, Voice
     /// Taps: what telemetry and the sidechain listen to. Never mixed.
     KickTap, SnareTap, MotifTap
+    /// What the live palettes send to the room, joined to their bus once it has answered.
+    DrumRoom, MusicRoom, FoleyRoom
 }
 
 /// One placement of a patch. `fold` sums a stereo patch to the middle first.
@@ -23,10 +25,22 @@ pub struct Stamp {
     pub until: u64 = std.u64.MAX
 }
 
-pub struct Plan { pub palette: Palette, pub patches: Vec<Patch>, pub stamps: Vec<Stamp> }
+pub struct Plan {
+    pub palette: Palette
+    pub patches: Vec<Patch>
+    pub stamps: Vec<Stamp>
+    /// Empty until something plays a recording.
+    pub archive: Archive
+    priv band: Band
+}
 
 pub fn Film.plan(film: Film) -> Plan fails { Error } {
-    let p = Plan { palette: Palette.named(film.style)?, patches: [], stamps: [] }
+    let p = Plan { palette: Palette.named(film.style)?, patches: [], stamps: [], archive: Archive { groups: [], takes: [], paths: [] }, band: Band { rng: Rng.new(film.seed ^ 0x3c6ef372), last: [] } }
+    if p.palette.live is .Some(who) {
+        p.perform(film, who)?
+        p.events(film)?
+        return p
+    }
     if !film.is_muted("sections") { p.sections(film)? }
     if !film.is_muted("chords") {
         for c in film.chords {
@@ -45,20 +59,20 @@ pub fn Film.plan(film: Film) -> Plan fails { Error } {
 }
 
 /// The index of `patch`, adding it if the film hasn't used it yet.
-priv fn Plan.patch(mut p: Plan, move patch: Patch) -> u64 {
+fn Plan.patch(mut p: Plan, move patch: Patch) -> u64 {
     for i in 0..p.patches.len() { if p.patches[i] == patch { return i } }
     p.patches.push(move patch)
     p.patches.len() - 1
 }
 
 /// A mono patch, equal-power panned.
-priv fn Plan.panned(mut p: Plan, bus: Bus, at: i64, patch: u64, gain: f64, pan: f64) {
+fn Plan.panned(mut p: Plan, bus: Bus, at: i64, patch: u64, gain: f64, pan: f64) {
     let (l, r) = pan_gains(pan)
     p.stamps.push(Stamp { patch, at, left: gain * l, right: gain * r, bus })
 }
 
 /// A patch at the same gain on both sides, or on a mono bus.
-priv fn Plan.centred(mut p: Plan, bus: Bus, at: i64, patch: u64, gain: f64) {
+fn Plan.centred(mut p: Plan, bus: Bus, at: i64, patch: u64, gain: f64) {
     p.stamps.push(Stamp { patch, at, left: gain, right: gain, bus })
 }
 
@@ -184,7 +198,7 @@ priv fn split_kit(drums: str) -> (str, str) {
 
 // ── Tonal parts ──
 
-priv fn Plan.bass(mut p: Plan, at: i64, sec: f64, hz: f64, midi: f64, gain: f64, name: str) fails { Error } {
+fn Plan.bass(mut p: Plan, at: i64, sec: f64, hz: f64, midi: f64, gain: f64, name: str) fails { Error } {
     let patch = match name {
         "saw" => Patch.SawBass { hz, sec }
         "sub" => Patch.SubBass { hz, sec }
@@ -205,7 +219,7 @@ priv fn Plan.voice(mut p: Plan, at: i64, move patch: Patch, gain: f64, pan: f64)
     p.stamps.push(Stamp { patch: id, at, left: gain, right: gain, fold: true, bus: .MotifTap })
 }
 
-priv fn Plan.chord(mut p: Plan, at: i64, sec: f64, midi: [f64], gain: f64, name: str) fails { Error } {
+fn Plan.chord(mut p: Plan, at: i64, sec: f64, midi: [f64], gain: f64, name: str) fails { Error } {
     let share = gain / std.f64.sqrt(midi.len.to_f64())
     let hz: Vec<f64> = []
     for m in midi { hz.push(midi_hz(m)) }
@@ -239,7 +253,7 @@ priv fn Plan.chord(mut p: Plan, at: i64, sec: f64, midi: [f64], gain: f64, name:
     p.centred(.Music, at, id, level)
 }
 
-priv fn Plan.lead(mut p: Plan, at: i64, sec: f64, midi: f64, gain: f64, pan: f64, name: str) fails { Error } {
+fn Plan.lead(mut p: Plan, at: i64, sec: f64, midi: f64, gain: f64, pan: f64, name: str) fails { Error } {
     let hz = midi_hz(midi)
     let (patch, level): (Patch, f64) = match name {
         "pluck" => { p.voice(at, Patch.Pluck { hz, sec, seed: at }, gain, pan); return }
@@ -270,9 +284,19 @@ priv fn Plan.events(mut p: Plan, film: Film) fails { Error } {
     let rng = Rng.new(film.seed)
     for e in film.events {
         if e.is_voice { continue }
-        if e.hit is .Some(hit) && !e.hit_midi.is_empty() && hit != "drop" { p.hit(e, hit)? }
+        if e.hit is .Some(hit) && !e.hit_midi.is_empty() && hit != "drop" { if p.palette.live.is_some() { p.live_hit(e, hit) } else { p.hit(e, hit)? } }
         if e.file.is_some() { continue }
-        if e.sfx is .Some(sfx) { p.sfx(film, e, sfx, mut rng)? }
+        if e.sfx is .Some(sfx) {
+            if p.prop(film, e, sfx) { continue }
+            let first = p.stamps.len()
+            p.sfx(film, e, sfx, mut rng)?
+            if p.palette.live.is_none() { continue }
+            // A synthesized effect stands in the same room as the players
+            for i in first..p.stamps.len() {
+                let s = p.stamps[i]
+                if s.bus == .Foley { p.stamps.push(Stamp { bus: .FoleyRoom, left: s.left * 0.25, right: s.right * 0.25, ..s }) }
+            }
+        }
     }
 }
 
@@ -298,7 +322,7 @@ priv fn Plan.hit(mut p: Plan, e: Event, hit: str) fails { Error } {
     }
 }
 
-priv fn Plan.sfx(mut p: Plan, film: Film, e: Event, name: str, mut rng: Rng) fails { Error } {
+fn Plan.sfx(mut p: Plan, film: Film, e: Event, name: str, mut rng: Rng) fails { Error } {
     let gain = e.gain ?? 0.65
     let pitch = e.pitch
     if e.tune_pc is .Some(pc) && (if in_library(.Sfx, name) { sound_hz(name) } else { tonal_hz(name) }) is .Some(hz) {
@@ -309,7 +333,7 @@ priv fn Plan.sfx(mut p: Plan, film: Film, e: Event, name: str, mut rng: Rng) fai
     }
     let .Some(natural) = foley_sec(name) else {
         let .Some(sec) = sound_sec(name) else {
-            fail Error { at: "events.${e.id}.audio.sfx", message: "unknown sound \"$name\". Library: ${library_names(.Sfx)}. Studio kit: see references/av-lock.md" }
+            fail Error { at: "events.${e.id}.audio.sfx", message: "unknown sound \"$name\". Library: ${library_names(.Sfx)}. Recorded: ${names(PROPS)}. Studio kit: see references/av-lock.md" }
         }
         let want = if sound_stretches(name) { e.sound_sec ?? (if e.dur_sec > 0.0 { e.dur_sec } else { sec }) } else { sec }
         // Seeded by where it falls, so two footsteps are never the same recording
@@ -377,7 +401,7 @@ priv fn Plan.key(mut p: Plan, at: i64, gain: f64, pan: f64, pitch: f64) {
 }
 
 /// The cue's own length, else its event's, else the sound's.
-priv fn Event.stretched(e: Event, natural: f64) -> f64 {
+fn Event.stretched(e: Event, natural: f64) -> f64 {
     e.sound_sec ?? (if e.dur_sec > 0.0 { e.dur_sec } else { natural })
 }
 

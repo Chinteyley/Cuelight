@@ -1,0 +1,166 @@
+/// Effects made of recordings: hands, paper, switches, drums and moving air. A live palette plays
+/// the studio kit's own names with these, so a sheet doesn't change to use them.
+namespace studio.audio
+
+/// Effects with a recording of their own, for any palette.
+pub const PROPS: [str; 15] = [
+    "snap", "clap", "stomp", "tick", "card", "swish", "whoosh", "boing", "chimes", "swell", "slap", "coins", "thud", "latch", "bounce"
+]
+
+/// Plays effect `name` from recordings, or answers that there is none for it.
+fn Plan.prop(mut p: Plan, film: Film, e: Event, name: str) -> bool {
+    let live = p.palette.live.is_some()
+    let own = false
+    for x in PROPS { if x == name { own = true } }
+    if !live && !own { return false }
+    let at = e.sample.to_f64()
+    // The sheet's usual 0.6 is a full stroke
+    let g = (e.gain ?? 0.65) * 1.1
+    // An engineer rides the small effects up as the band fills, and the big ones hardly at all
+    let full = if live { film.fullness(e.sample) } else { 0.0 }
+    let big = name == "impact.boom" || name == "cinema.hit" || name == "sub.drop" || name == "riser"
+    g *= db(full * (if big { 2.0 } else { 9.0 }))
+    let bend = 12.0 * std.f64.log2(hi(0.05, e.pitch))
+    // No two alike, but close enough to be the same thing
+    let vary = (p.band.rng.draw() - 0.5) * 0.7
+    let force = 0.72 + 0.2 * p.band.rng.draw()
+    let n = Touch { bus: .Foley, gain: g, bend: bend + vary, pan: .Some(e.pan), loose: 0.0, room: if live { 1.0 } else { 0.0 } }
+    match name {
+        "ui.pop" => {
+            p.strike("pop", at, force, Touch { gain: g * 0.62, bend: n.bend + 2.0, ..n })
+            p.strike("tick", at, force, Touch { gain: g * 0.16, bend: n.bend + 3.0, ..n })
+            // A soft wooden note under it, on the chord, so a row of pops sounds like a tune
+            p.strike("marimba", at, 0.5, Touch { midi: p.under(film, e.sample, 76.0 + bend), gain: g * 0.3, bend: 0.0, ..n })
+        }
+        "ui.click" | "tick" => {
+            p.strike("click", at, force, Touch { gain: g * 0.65, ..n })
+            p.strike("tick", at, force, Touch { gain: g * 0.22, bend: n.bend + 4.0, ..n })
+        }
+        "ui.switch" | "switch.flip" => {
+            p.strike("switch", at, force, Touch { gain: g * 0.9, ..n })
+            p.strike("click", at + 0.055 * SR, force, Touch { gain: g * 0.3, bend: n.bend - 3.0, ..n })
+        }
+        "key.mech" => { p.strike("key", at, force, Touch { gain: g * 0.6, ..n }) }
+        "key.burst" => {
+            let step = e.step_frames * film.samples_per_frame.to_f64()
+            for k in 0..e.count {
+                // Bursts of typing lean on their first key and drift
+                let hard = (if k % 4 == 0 { 0.85 } else { 0.6 }) + 0.25 * p.band.rng.draw()
+                let when = at + k.to_f64() * step + (if k == 0 { 0.0 } else { (p.band.rng.draw() - 0.5) * step * 0.4 })
+                let pan = e.pan + (p.band.rng.draw() - 0.5) * 0.35
+                p.strike("key", when, hard, Touch { gain: g * 0.6, bend: bend + (p.band.rng.draw() - 0.5) * 2.0, pan: .Some(pan), ..n })
+            }
+        }
+        "whoosh.short" | "whoosh" | "swish" => {
+            let sec = e.sound_sec ?? (if name == "swish" { 0.22 } else { 0.42 })
+            p.pass(e, at, sec, g * 1.1, 620.0 * e.pitch)
+            p.strike("swish", at, force, Touch { gain: g * 0.24, bend: bend - 5.0 + vary, ..n })
+        }
+        "whoosh.long" => {
+            let sec = e.sound_sec ?? 0.95
+            p.pass(e, at, sec, g * 1.2, 380.0 * e.pitch)
+            p.strike("cloth", at - 0.02 * SR, force, Touch { gain: g * 0.3, bend: bend - 7.0, ..n })
+            p.strike("swish", at, force, Touch { gain: g * 0.2, bend: bend - 11.0, ..n })
+        }
+        "riser" => {
+            let sec = e.stretched(1.6)
+            p.strike("swell", at, 0.8, Touch { gain: g * 1.1, hold: 0.04, release: .Some(0.5), reach: sec, swell: 0.0, bend: bend, ..n })
+            p.pass(Event { pan: 0.0, ..e.clone() }, at, sec / RUSH_PEAK, g * 0.35, 260.0)
+            let low = p.patch(Patch.Foley { name: "riser", pitch: e.pitch, sec: sec, pan: 0.0, salt: 0 })
+            p.panned(.Foley, e.sample - nearest(sec * SR), low, g * 0.12, e.pan)
+        }
+        "impact.boom" | "cinema.hit" => {
+            p.strike("tom-low", at, 0.95, Touch { gain: g * 0.85, bend: bend - 5.0, hold: 0.3, release: .Some(1.4), room: n.room * 2.0, ..n })
+            p.strike("kick-air", at, 0.95, Touch { gain: g * 1.6, bend: bend - 2.0, room: n.room * 2.5, ..n })
+            p.strike("thud", at, force, Touch { gain: g * 0.3, bend: bend - 6.0, room: n.room * 2.0, ..n })
+            p.strike("stomp", at, 0.9, Touch { gain: g * 0.6, bend: bend - 4.0, ..n })
+            // The octave under the drums that no small drum has
+            let low = p.patch(Patch.Foley { name: "impact.boom", pitch: e.pitch, sec: foley_sec("impact.boom") ?? 0.8, pan: 0.0, salt: 0 })
+            p.centred(.Foley, e.sample, low, g * 0.22)
+        }
+        "sub.drop" => {
+            p.strike("tom-low", at, 0.8, Touch { gain: g * 0.5, bend: bend - 9.0, hold: 0.3, release: .Some(1.2), ..n })
+            let low = p.patch(Patch.Foley { name: "sub.drop", pitch: e.pitch, sec: foley_sec("sub.drop") ?? 0.8, pan: 0.0, salt: 0 })
+            p.centred(.Foley, e.sample, low, g * 0.6)
+        }
+        "confirm.chime" | "chimes" => {
+            let root = e.tuned(84.0 + bend)
+            let steps: [(f64, f64); 3] = [(0.0, 0.0), (1.0, 7.0), (2.0, 12.0)]
+            for (k, up) in steps {
+                p.strike("glock", at + k * 0.075 * SR, 0.7 + 0.1 * k, Touch { midi: root + up, gain: g * 1.7, bend: 0.0, ..n })
+            }
+            p.strike("marimba", at, 0.7, Touch { midi: root - 12.0, gain: g * 0.9, bend: 0.0, ..n })
+            if name == "chimes" { p.strike("chimes", at, force, Touch { gain: g * 0.5, ..n }) }
+        }
+        "ember.ping" | "bell.strike" | "glass.tap" => { p.strike("glock", at, force, Touch { midi: e.tuned(91.0 + bend), gain: g * 1.1, bend: 0.0, ..n }) }
+        "alert.error" => {
+            for k in 0..2i64 { p.strike("bassoon", at + k.to_f64() * 0.13 * SR, 0.85, Touch { midi: e.tuned(50.0) - k.to_f64(), gain: g * 1.3, hold: 0.09, bend: 0.0, ..n }) }
+        }
+        "paper.flip" => { p.strike("page", at, force, Touch { gain: g * 0.9, reach: 0.07, ..n }) }
+        "paper.slide" => {
+            let sec = std.f64.clamp(e.stretched(0.5), 0.15, 0.7)
+            p.strike("slide", at, force, Touch { gain: g * 0.65, reach: 0.06, hold: sec, release: .Some(0.12), bend: n.bend - 3.0, ..n })
+            p.strike("paper", at, force, Touch { gain: g * 0.6, reach: 0.06, hold: sec, release: .Some(0.12), ..n })
+        }
+        "card" => { p.strike("card", at, force, Touch { gain: g * 0.6, reach: 0.04, ..n }) }
+        "cloth.rustle" => { p.strike("cloth", at, force, Touch { gain: g * 0.8, reach: 0.08, ..n }) }
+        "wood.knock" | "thud" => { p.strike("thud", at, force, Touch { gain: g * 0.6, ..n }) }
+        "metal.clank" | "latch" => { p.strike("latch", at, force, Touch { gain: g * 0.6, ..n }) }
+        "coins" => { p.strike("coins", at, force, Touch { gain: g * 0.7, ..n }) }
+        "snap" => { p.strike("snap", at, force, Touch { gain: g * 1.1, ..n }) }
+        "clap" => { p.strike("claps", at, force, Touch { gain: g * 0.9, ..n }) }
+        "stomp" => { p.strike("stomp", at, 0.9, Touch { gain: g * 1.2, ..n }) }
+        "slap" => { p.strike("slapstick", at, force, Touch { gain: g * 0.6, ..n }) }
+        "swell" => { p.strike("swell", at, 0.8, Touch { gain: g, hold: 0.04, release: .Some(0.6), reach: e.stretched(1.6), swell: 0.0, ..n }) }
+        "boing" => { p.strike("flexatone", at, force, Touch { gain: g * 0.6, glide: 5.0, hold: 0.45, release: .Some(0.35), bend: n.bend - 5.0, ..n }) }
+        // A soft jump: a mallet and a plucked string that both slide up into the note
+        "bounce" => {
+            let note = p.under(film, e.sample, 72.0 + bend)
+            p.strike("marimba", at, 0.8, Touch { midi: note, gain: g * 0.9, glide: 7.0, bend: 0.0, ..n })
+            p.strike("violas-pizz", at, 0.8, Touch { midi: note - 12.0, gain: g * 0.7, glide: 7.0, bend: 0.0, ..n })
+            p.strike("pop", at + 0.02 * SR, force, Touch { gain: g * 0.3, bend: n.bend + 4.0, ..n })
+        }
+        _ => return false
+    }
+    true
+}
+
+/// `near`, or the chord tone closest to it when the sheet asks for one (`audio.tune`).
+fn Event.tuned(e: Event, near: f64) -> f64 { if e.tune_pc is .Some(pc) { pc + 12.0 * std.f64.floor((near - pc) / 12.0 + 0.5) } else { near } }
+
+/// How much of the band is playing at `sample`, `0..1`.
+fn Film.fullness(film: Film, sample: i64) -> f64 {
+    for s in film.sections {
+        if sample >= s.from * film.samples_per_frame.to_i64() && sample < s.to * film.samples_per_frame.to_i64() { return (level_of(s.drums) ?? 0).to_f64() / 5.0 }
+    }
+    0.0
+}
+
+/// The note of the chord playing at `sample` that is nearest `near`.
+fn Plan.under(p: Plan, film: Film, sample: i64, near: f64) -> f64 {
+    let best = near
+    let away = 100.0
+    for c in film.chords {
+        if sample < c.from * film.samples_per_frame.to_i64() || sample >= c.to * film.samples_per_frame.to_i64() { continue }
+        for m in c.midi {
+            let up = m + 12.0 * std.f64.floor((near - m) / 12.0 + 0.5)
+            if std.f64.abs(up - near) < away { away = std.f64.abs(up - near); best = up }
+        }
+    }
+    best
+}
+
+/// Air moving past, fullest at `at`.
+fn Plan.pass(mut p: Plan, e: Event, at: f64, sec: f64, gain: f64, hz: f64) {
+    if p.archive.takes.is_empty() { p.archive = Archive.new() }
+    let all = p.archive.choices("ocean", 0.0, 0.5)
+    // It moves away from the side it is placed on, or to the right
+    let way = if e.pan > 0.05 { -1.0 } else { 1.0 }
+    let from = p.band.rng.draw()
+    let patch = p.patch(Patch.Rush { play: Rush { id: all[0], from, sec, hz, sweep: way * 1.1 } })
+    let lead = if e.onset_ms is .Some(ms) { ms / 1000.0 } else { sec * RUSH_PEAK }
+    let start = nearest(at - lead * SR)
+    let (l, r) = balance(e.pan * 0.6)
+    p.stamps.push(Stamp { patch, at: start, left: gain * l, right: gain * r, bus: .Foley })
+    if p.palette.live.is_some() { p.stamps.push(Stamp { patch, at: start, left: gain * l * 0.25, right: gain * r * 0.25, bus: .FoleyRoom }) }
+}
