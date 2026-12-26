@@ -1,0 +1,26 @@
+namespace studio.cli
+
+test "a scene is built again only when something in its program changed" {
+    provide { std.sys.Host } {
+        let dir = private_dir()?
+        defer { delete_tree(dir) }
+        let scene = "$dir/mine/scene"
+        for m in ENGINE { std.sys.Fs.make_dir_all("$dir/$m/host")?; std.sys.write_text("$dir/$m/a.blood", "namespace $m\n")? }
+        std.sys.Fs.make_dir_all(scene)?
+        std.sys.write_text("$scene/scene.blood", "namespace scene\n")?
+        let first = made_from(dir, scene)?
+        assert first is .Some(_)
+        // Neither is copied into the program
+        std.sys.write_text("$dir/draw/a_tests.blood", "namespace draw\n")?
+        std.sys.write_text("$dir/mine/cues.json", "{}")?
+        assert made_from(dir, scene)? == first
+        std.sys.write_text("$dir/draw/host/host.m", "// new\n")?
+        let second = made_from(dir, scene)?
+        assert second != first
+        std.sys.write_text("$scene/scene.blood", "namespace scene\n// new\n")?
+        assert made_from(dir, scene)? != second
+        // What a link points at can change unseen
+        assert run("ln", ["-s", "/etc/hosts", "$scene/hosts.blood"])?
+        assert made_from(dir, scene)?.is_none()
+    }
+}
