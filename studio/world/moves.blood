@@ -1,0 +1,218 @@
+/// Ready-made moves for any rigged character with two legs, in time with the music. An [[Actor]] knows
+/// the bones' names; each move is a [[Pose]] at a beat or a moment, so moves add up (`with`), blend
+/// (`toward`) and always land on the beat.
+///
+/// ```blood
+/// let bear = world.Actor { tall: 2.0, room: 1.1 }
+/// let p = bear.dance(beat, .Floss).with(bear.look(20.0, 0.0)).show("blink", world.blinks(t))
+/// s.model(world.puppet("assets/bear.glb", p), world.HERE, 0.4)
+/// ```
+///
+/// `beat` is a count that runs on, as `s.cue.beat(at)` has it. Everything hits on the whole number.
+namespace world
+
+const ARMS: (str, str) = ("upper_arm.L", "upper_arm.R")
+const ELBOWS: (str, str) = ("forearm.L", "forearm.R")
+const FEET: (str, str) = ("foot.L", "foot.R")
+
+/// The bones the moves use, left and right as the character has them. The names are Blender's usual ones;
+/// [[mixamo]] has Mixamo's. A name that isn't in the file is answered with those that are.
+pub struct Actor {
+    /// How tall the file has it, in its own units.
+    pub tall: f64 = 1.0
+    /// How far out a raised arm goes to clear the head. About 1 for a mascot with a big one.
+    pub room: f64 = 0.35
+    pub hips: str = "hips"
+    pub chest: str = "chest"
+    pub head: str = "head"
+    pub arms: (str, str) = ARMS
+    pub elbows: (str, str) = ELBOWS
+    pub feet: (str, str) = FEET
+}
+
+/// A character from Mixamo.
+pub fn mixamo(tall: f64) -> Actor {
+    Actor {
+        tall, hips: "mixamorig:Hips", chest: "mixamorig:Spine2", head: "mixamorig:Head",
+        arms: ("mixamorig:LeftArm", "mixamorig:RightArm"), elbows: ("mixamorig:LeftForeArm", "mixamorig:RightForeArm"),
+        feet: ("mixamorig:LeftFoot", "mixamorig:RightFoot"),
+    }
+}
+
+pub enum Dance { Bop, Point, Twist, Floss, Robot, Jacks }
+
+pub enum Side { Left, Right }
+
+// --- time -----------------------------------------------------------------------------------
+
+priv fn sin(x: f64) -> f64 { std.f64.sin(x * std.f64.TAU) }
+priv fn soft(u: f64) -> f64 { let k = std.f64.clamp(u, 0.0, 1.0); k * k * (3.0 - 2.0 * k) }
+
+/// 1 on every beat, 0 halfway between: how deep the knees are.
+pub fn dip(beat: f64) -> f64 { std.f64.pow(0.5 + 0.5 * std.f64.cos(beat * std.f64.TAU), 1.4) }
+
+/// 1 on even beats and -1 on odd ones. It gets there on the beat, a little too far, and waits.
+pub fn sway(beat: f64) -> f64 {
+    let i = std.f64.floor(beat)
+    let f = beat - i
+    let here = if i - 2.0 * std.f64.floor(i / 2.0) < 0.5 { 1.0 } else { -1.0 }
+    mix(here, -here, soft((f - 0.5) * 2.0)) + here * 0.14 * std.f64.exp(-6.0 * f) * sin(f * 1.4)
+}
+
+/// How shut the eyes are after `t` seconds: a blink every few seconds, now and then two.
+pub fn blinks(t: f64) -> f64 {
+    let most = 0.0
+    let clocks: [(f64, f64); 3] = [(3.7, 1.3), (5.9, 4.2), (11.1, 1.62)]
+    for (every, first) in clocks {
+        let u = t - first - std.f64.floor((t - first) / every) * every
+        if u < 0.17 { most = std.f64.max(most, if u < 0.06 { soft(u / 0.06) } else { soft((0.17 - u) / 0.09) }) }
+    }
+    most
+}
+
+// --- parts of a pose ------------------------------------------------------------------------
+
+/// Both feet where they stand, the body `down` by that share of its height, the hips `aside`.
+priv fn Actor.base(a: Actor, down: f64, aside: f64 = 0.0) -> Pose {
+    Pose.new().stand(a.feet.0).stand(a.feet.1).shift(a.hips, x: aside * a.tall, y: -down * a.tall)
+}
+
+/// An arm by where its upper and lower half point, as seen with the character's hand on that side:
+/// x is out from the body.
+priv fn Actor.arm(a: Actor, move p: Pose, side: Side, up: (f64, f64, f64), low: (f64, f64, f64)) -> Pose {
+    match side {
+        .Left => p.aim(a.arms.0, up).aim(a.elbows.0, low)
+        .Right => p.aim(a.arms.1, (-up.0, up.1, up.2)).aim(a.elbows.1, (-low.0, low.1, low.2))
+    }
+}
+
+priv fn Actor.both(a: Actor, move p: Pose, up: (f64, f64, f64), low: (f64, f64, f64)) -> Pose { a.arm(a.arm(move p, .Left, up, low), .Right, up, low) }
+
+// --- moves ----------------------------------------------------------------------------------
+
+/// Standing about: breath, weight going from one foot to the other. `t` in seconds.
+pub fn Actor.idle(a: Actor, t: f64) -> Pose {
+    let breath = sin(t / 3.4)
+    let p = a.base(0.004 - 0.004 * breath, 0.006 * sin(t / 6.1))
+        .turn(a.chest, x: -1.2 * breath, z: 0.8 * sin(t / 6.1)).turn(a.head, x: 1.0 * sin(t / 3.4 - 0.15), y: 2.0 * sin(t / 7.3), z: 2.0 * sin(t / 6.1 - 0.12))
+    let out = 0.42 + 0.02 * breath
+    a.both(move p, (out, -1.0, 0.06), (out * 0.7, -1.0, 0.2))
+}
+
+/// Turns to something: degrees to the viewer's right and up. The body goes a little with the head.
+pub fn Actor.look(a: Actor, right: f64, up: f64) -> Pose { Pose.new().turn(a.head, x: -up * 0.8, y: right * 0.75).turn(a.chest, x: -up * 0.2, y: right * 0.25) }
+
+/// Says yes `n` times in `long` seconds.
+pub fn Actor.nod(a: Actor, t: f64, n: f64 = 2.0, long: f64 = 0.9) -> Pose {
+    if t <= 0.0 || t >= long { return Pose.new() }
+    let u = t / long
+    Pose.new().turn(a.head, x: 9.0 * (1.0 - std.f64.cos(u * n * std.f64.TAU)) * (1.0 - 0.5 * u))
+}
+
+/// Says no.
+pub fn Actor.shake(a: Actor, t: f64, n: f64 = 2.0, long: f64 = 0.9) -> Pose {
+    if t <= 0.0 || t >= long { return Pose.new() }
+    let u = t / long
+    Pose.new().turn(a.head, y: 24.0 * sin(u * n) * std.f64.sin(u * std.f64.PI))
+}
+
+/// One arm up, the hand going to and fro.
+pub fn Actor.wave(a: Actor, t: f64, side: Side = .Left) -> Pose {
+    let to = sin(t * 2.1)
+    let s = match side { .Left => 1.0, .Right => -1.0 }
+    a.arm(Pose.new().turn(a.head, z: s * 7.0).turn(a.chest, z: s * 4.0), side, (1.0 + a.room * 0.3, 0.55, 0.15), (a.room + 0.45 * to, 1.0, 0.15))
+}
+
+/// Both arms up. `beat` pumps them.
+pub fn Actor.cheer(a: Actor, beat: f64) -> Pose {
+    let d = dip(beat)
+    a.both(a.base(0.05 * d).turn(a.head, x: -12.0 + 10.0 * d).turn(a.chest, x: -4.0), (0.6 + a.room, mix(1.0, 0.45, d), 0.1), (a.room * 0.8, 1.0, 0.12)).squash(1.0 - 0.05 * d)
+}
+
+/// Doesn't know: `k` from 0 to 1.
+pub fn Actor.shrug(a: Actor, k: f64) -> Pose {
+    a.both(Pose.new().turn(a.head, z: 10.0 * k, x: 4.0 * k).shift(a.arms.0, y: 0.03 * k * a.tall).shift(a.arms.1, y: 0.03 * k * a.tall), (0.7, -0.75, 0.2), (1.0, mix(-0.7, 0.45, k), 0.5))
+}
+
+/// A bow, `k` from 0 to 1.
+pub fn Actor.bow(a: Actor, k: f64) -> Pose {
+    a.arm(a.arm(a.base(0.02 * k).turn(a.hips, x: 18.0 * k).turn(a.chest, x: 22.0 * k).turn(a.head, x: 14.0 * k), .Left, (0.5, -1.0, mix(0.0, 0.7, k)), (mix(0.4, -1.0, k), mix(-1.0, 0.1, k), 0.8)), .Right, (0.7, -1.0, -0.4 * k), (0.8, -1.0, -0.6 * k))
+}
+
+/// A jump over `u` from 0 to 1: down, up `high` of its own height, down again, and it settles. It leaves the
+/// ground at 0.25 and lands at 0.75; [[Actor.lifted]] says how high it is, for a camera or a shadow.
+pub fn Actor.jump(a: Actor, u: f64, high: f64 = 0.5) -> Pose {
+    if u <= 0.0 || u >= 1.0 { return Pose.new().stand(a.feet.0).stand(a.feet.1) }
+    let up = a.lifted(u, high)
+    // Knees: a deep one before, tucked on top, deep again at landing
+    let crouch = if u < 0.25 { soft(u / 0.17) * (1.0 - soft((u - 0.17) / 0.08)) } else if u < 0.75 { 0.0 } else { let k = (u - 0.75) / 0.25; 0.95 * soft(k / 0.16) * (1.0 - soft((k - 0.2) / 0.7)) }
+    let air = std.f64.max(1.0 - std.f64.abs(u - 0.5) * 4.0, 0.0)
+    let tuck = 0.05 * a.tall * soft(air)
+    let reach = if u < 0.25 { -crouch } else { soft((u - 0.25) / 0.10) * (1.0 - soft((u - 0.62) / 0.3)) }
+    let fast = if u > 0.25 && u < 0.75 { std.f64.pow(std.f64.abs(u - 0.5) * 4.0, 2.0) * soft((u - 0.25) / 0.05) * soft((0.75 - u) / 0.05) } else { 0.0 }
+    let p = Pose.new().stand(a.feet.0, y: up + tuck, z: -tuck * 0.4).stand(a.feet.1, y: up + tuck, z: -tuck * 0.4)
+        .shift(a.hips, y: up - 0.07 * a.tall * crouch).turn(a.chest, x: 12.0 * crouch - 6.0 * soft(air)).turn(a.head, x: -8.0 * reach + 6.0 * crouch)
+        .squash(1.0 - 0.16 * crouch + 0.09 * fast)
+    a.both(move p, (0.55 + a.room * std.f64.max(reach, 0.0), reach, 0.1 - 0.5 * crouch), (0.4 + a.room * 0.6 * std.f64.max(reach, 0.0), mix(-1.0, 1.0, soft(reach * 0.5 + 0.5)), 0.2 - 0.6 * crouch))
+}
+
+/// How high a [[Actor.jump]] has it, in the file's units.
+pub fn Actor.lifted(a: Actor, u: f64, high: f64 = 0.5) -> f64 {
+    let k = (u - 0.25) * 2.0
+    if k <= 0.0 || k >= 1.0 { 0.0 } else { 4.0 * k * (1.0 - k) * high * a.tall }
+}
+
+/// Walking on the spot, one step a count; move its place [[Actor.pace]] forward for each.
+pub fn Actor.walk(a: Actor, step: f64, stride: f64 = 0.16) -> Pose {
+    let u = step * 0.5
+    let p = Pose.new().shift(a.hips, y: -(0.012 + 0.010 * std.f64.cos(step * std.f64.TAU)) * a.tall, x: 0.012 * sin(u + 0.25) * a.tall).turn(a.hips, y: 8.0 * sin(u), z: 3.0 * sin(u + 0.25)).turn(a.chest, y: -14.0 * sin(u), x: 3.0).turn(a.head, y: 6.0 * sin(u))
+    for i in 0..2u64 {
+        let (foot, turn) = if i == 0 { (a.feet.0.clone(), u) } else { (a.feet.1.clone(), u + 0.5) }
+        let f = turn - std.f64.floor(turn)
+        // Half the time on the ground going back, half in the air coming forward
+        let z = if f < 0.5 { 0.5 - f * 2.0 } else { -0.5 + soft((f - 0.5) * 2.0) }
+        let y = if f < 0.5 { 0.0 } else { sin(f - 0.5) }
+        p = p.stand(foot, z: z * stride * a.tall, y: y * 0.05 * a.tall)
+    }
+    let swing = sin(u + 0.25)
+    a.arm(a.arm(move p, .Left, (0.45, -1.0, -0.8 * swing), (0.3, -1.0, 0.35 - 0.8 * swing)), .Right, (0.45, -1.0, 0.8 * swing), (0.3, -1.0, 0.35 + 0.8 * swing))
+}
+
+/// How far one step of [[Actor.walk]] goes, in the file's units.
+pub fn Actor.pace(a: Actor, stride: f64 = 0.16) -> f64 { stride * a.tall }
+
+/// A dance step, in time.
+pub fn Actor.dance(a: Actor, beat: f64, step: Dance) -> Pose {
+    let d = dip(beat)
+    let s = sway(beat)
+    let left = std.f64.clamp(s * 0.5 + 0.5, -0.1, 1.1)
+    match step {
+        // Knees and head on every beat, arms like a runner's
+        .Bop => a.arm(a.arm(a.base(0.045 * d, 0.02 * s).turn(a.head, x: 12.0 * d - 4.0, z: -5.0 * s).turn(a.chest, z: -4.0 * s, y: 8.0 * s),
+            .Left, (0.7, -0.8, 0.3 * s), (0.3, mix(-0.2, 0.6, left), 1.0)), .Right, (0.7, -0.8, -0.3 * s), (0.3, mix(0.6, -0.2, left), 1.0)).squash(1.0 - 0.05 * d)
+        // One arm to the ceiling, the other on the hip, then the other way round
+        .Point => a.arm(a.arm(a.base(0.03 * d, 0.035 * s).turn(a.hips, z: -5.0 * s).turn(a.chest, z: -5.0 * s, y: 10.0 * s).turn(a.head, z: 4.0 * s, y: 14.0 * s, x: -6.0),
+            .Left, (1.0, mix(-0.6, 0.35 + 0.5 / (0.4 + a.room), left), 0.1), (mix(-0.5, a.room + 0.3, left), mix(-0.5, 1.0, left), mix(0.7, 0.1, left))),
+            .Right, (1.0, mix(0.35 + 0.5 / (0.4 + a.room), -0.6, left), 0.1), (mix(a.room + 0.3, -0.5, left), mix(1.0, -0.5, left), mix(0.1, 0.7, left))).squash(1.0 - 0.04 * d)
+        // Hips one way, shoulders the other, low
+        .Twist => a.arm(a.arm(a.base(0.05 + 0.02 * d).turn(a.hips, y: 26.0 * s).turn(a.chest, y: -44.0 * s, x: 6.0).turn(a.head, y: 16.0 * s, z: 4.0 * s),
+            .Left, (0.8, -0.6, 0.3), (0.5, 0.2, 1.0)), .Right, (0.8, -0.6, 0.3), (0.5, 0.2, 1.0))
+        // Straight arms across, hips against them
+        .Floss => {
+            // In front for two beats, behind for two
+            let across = 0.35 + 0.95 * sway(std.f64.floor(beat / 2.0) + std.f64.max(beat - 2.0 * std.f64.floor(beat / 2.0) - 1.0, 0.0))
+            a.arm(a.arm(a.base(0.02 + 0.015 * d, -0.045 * s).turn(a.hips, z: 7.0 * s).turn(a.chest, z: -9.0 * s).turn(a.head, z: 3.0 * s),
+                .Left, (0.35 + 0.75 * s, -1.0, across), (0.25 + 0.9 * s, -1.0, across)), .Right, (0.35 - 0.75 * s, -1.0, across), (0.25 - 0.9 * s, -1.0, across))
+        }
+        // Square elbows that jerk from one place to the next
+        .Robot => a.arm(a.arm(a.base(0.012).turn(a.chest, y: 16.0 * s).turn(a.head, y: -30.0 * s),
+            .Left, (1.0, 0.0, 0.0), (0.05, mix(-1.0, 1.0, left), 0.1)), .Right, (1.0, 0.0, 0.0), (0.05, mix(1.0, -1.0, left), 0.1))
+        // Arms and legs out on one beat, in on the next, off the ground between
+        .Jacks => {
+            let off = std.f64.max(sin(beat * 0.5) * sin(beat * 0.5), 0.0)
+            let (wide, up) = (0.05 * left * a.tall, 0.05 * off * a.tall)
+            a.both(Pose.new().stand(a.feet.0, x: wide, y: up).stand(a.feet.1, x: -wide, y: up).shift(a.hips, y: up - 0.03 * d * a.tall).turn(a.head, x: -8.0 * left),
+                (0.5 + a.room * left, mix(-1.0, 0.8, left), 0.05), (0.35 + a.room * 0.6 * left, mix(-1.0, 1.0, left), 0.1)).squash(1.0 - 0.06 * d)
+        }
+    }
+}
