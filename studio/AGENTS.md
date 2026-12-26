@@ -1,6 +1,6 @@
 # studio
 
-Launch Studio's native engine, written in Blood. It turns `cues.json` plus a scene function into a finished film without a browser.
+Cuelight's native engine, written in Blood. It turns `cues.json` plus a scene function into a finished film without a browser.
 
 ## Packages
 
@@ -13,9 +13,9 @@ Launch Studio's native engine, written in Blood. It turns `cues.json` plus a sce
 | `film` | The program around one film: reads its cue sheet, then draws a still, a sheet or the whole thing |
 | `kit` | Ready-made parts: moving type, app windows, cursor, camera, paper, charts, captions |
 | `qa` | Reads the finished MP4 and checks it |
-| `cli` | The `launch` command |
+| `cli` | The `cue` command |
 
-`launch` (the file next to this one) builds `cli` when its sources changed and runs it. A film lives in its own folder with a `scene/` package; `launch` copies the engine and that package into one build tree and compiles them together. `launch parts` prints the engine's public parts from their doc comments, so write those for someone who has never seen the source.
+`cue` (the file next to this one) builds `cli` when its sources changed and runs it. A film lives in its own folder with a `scene/` package; `cue` copies the engine and that package into one build tree and compiles them together. `cue parts` prints the engine's public parts from their doc comments, so write those for someone who has never seen the source.
 
 ## Rules
 
@@ -32,7 +32,7 @@ Launch Studio's native engine, written in Blood. It turns `cues.json` plus a sce
 export PATH="$HOME/.blood/bin:$PATH"
 blood test cues              # inner loop, one package
 blood check && blood lint    # once at the end; `test` alone misses some errors that `check` finds
-./launch parts kit.window    # what a scene author sees
+./cue parts kit.window    # what a scene author sees
 ```
 
 `blood guide language|ownership|effects|traps|std` answers syntax questions; the language is new, so look it up instead of guessing. Package sources and docs: `blood map --docs 'audio.*'`.

@@ -1,4 +1,4 @@
-/// The `launch` command. The only package that runs other programs.
+/// The `cue` command. The only package that runs other programs.
 Package {
     name: "studio.cli"
     entry: "studio.cli.main"

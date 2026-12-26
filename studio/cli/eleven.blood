@@ -127,7 +127,7 @@ struct Reading { audio: Spoken, words: Vec<cues.Word> }
 fn speak(line: str, voice_id: str, d: Delivery) -> Reading needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Stop, std.sys.IoError } {
     // It becomes part of the address
     for i in 0..voice_id.len() {
-        if !is_word_byte(voice_id.byte(i)) && voice_id.byte(i) != '-' { fail Stop { why: "\"$voice_id\" isn't a voice id; see `launch voices`" } }
+        if !is_word_byte(voice_id.byte(i)) && voice_id.byte(i) != '-' { fail Stop { why: "\"$voice_id\" isn't a voice id; see `cue voices`" } }
     }
     let path = "/v1/text-to-speech/$voice_id/with-timestamps"
     let got = post_audio(path, speech_body(line, d))?
@@ -244,7 +244,7 @@ fn sound_effect(what: str, sec: Option<f64>, influence: f64, loops: bool) -> Spo
 }
 
 pub fn voices(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Stop, std.sys.IoError } {
-    let usage = "launch voices [--search <name>]"
+    let usage = "cue voices [--search <name>]"
     let w = Words { list: args }
     let search = w.value("--search", usage)?
     w.done(usage)?

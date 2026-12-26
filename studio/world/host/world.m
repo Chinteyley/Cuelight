@@ -860,7 +860,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         const char *whose = getenv("LAUNCH_DENOISER");
         // Not worth its time on a draft's few samples.
         bool trained = strength > 0 && total >= 16 && !(whose && !strcmp(whose, "own")) && oidn_ready(device, queue);
-        if (strength > 0) denoiser = trained ? oidn_name() : @"Launch Studio's own denoiser";
+        if (strength > 0) denoiser = trained ? oidn_name() : @"Cuelight's own denoiser";
         run(cb, @"prepare", @[ diff, spec, lit_albedo, lit_gloss, normal, dp[0], sp[0], guide, depth, gloss, clean, albedo, gloss ], &p, sizeof p, NULL, 0, w, h);
         if (catches) {
             cp[0] = plane(@"c0", half, w, h);

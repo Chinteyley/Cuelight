@@ -9,7 +9,7 @@ Use this mode when the brief calls for the warmth and humanity of an Anthropic, 
 3. **A real dynamic arc with a deliberate breath.** Build from close-mic'd touch → heartbeat → invention motif → **~1 s near-silence & bare paper breath** → audio-reactive drop → ember loop back into frame 0.
 4. **Audio-reactive & seek-independent.** Every part is a function of time, so drive a flock's size, ink swell, or the scene's own light directly from `tel.kick(at)`, `tel.bass(at)`, and `tel.motif(at)`. Keep typography crisp and grounded.
 
-## The tools (`launch parts kit`)
+## The tools (`cue parts kit`)
 - **Paper:** `sheet` (torn or cut, with grain), `tape`, `sticker`, `stamp`.
 - **Ink:** `pen` draws through points as if by hand, `loop_around` circles a thing, `pen_arrow` and `pen_tick` point and check.
 - **Dots:** `dots_over` scatters, `dots_in` fills letters or a logo, and `flock` flies one picture into the next.

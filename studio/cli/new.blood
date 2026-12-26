@@ -1,4 +1,4 @@
-/// `launch new`: a film that already compiles and renders, with nothing decided for it.
+/// `cue new`: a film that already compiles and renders, with nothing decided for it.
 namespace studio.cli
 
 /// Tempos whose beat is a whole number of frames at 60 fps, or repeats within two beats.
@@ -34,9 +34,9 @@ pub fn new(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
     let seconds = std.num.parse_f64(written) catch { std.Malformed { .. } => 0.0 }
     if !(seconds >= 1.0 && seconds <= 600.0) { fail Stop { why: "--seconds is a length from 1 to 600, not \"$written\"", code: 2 } }
     let out = w.take("--out")? ?? "${home()?}/films/$slug"
-    if !w.list.is_empty() { fail Stop { why: "launch new doesn't know \"${w.list[0]}\"", code: 2 } }
+    if !w.list.is_empty() { fail Stop { why: "cue new doesn't know \"${w.list[0]}\"", code: 2 } }
     if bpm is .None || style is .None {
-        fail Stop { why: "launch new needs --bpm ($TEMPOS) and --style (launch palettes), chosen for this product. Run \"launch siblings <any film>\" first to see what recent films used.", code: 2 }
+        fail Stop { why: "cue new needs --bpm ($TEMPOS) and --style (cue palettes), chosen for this product. Run \"cue siblings <any film>\" first to see what recent films used.", code: 2 }
     }
     let styles = [x.clone() for x in studio.audio.STYLES]
     if !one_of(styles, style ?? "") { fail Stop { why: "\"${style ?? ""}\" is not a style; use one of ${std.text.join(styles, ", ")}", code: 2 } }
@@ -47,8 +47,8 @@ pub fn new(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
     let width = whole(sides[0], "--size")?
     let height = whole(sides[1], "--size")?
     if width % 2 == 1 || height % 2 == 1 { fail Stop { why: "--size needs even numbers, video can't hold odd ones", code: 2 } }
-    if width < studio.qa.LEAST_W.to_i64() { fail Stop { why: "--size is at least ${studio.qa.LEAST_W} wide, or launch qa can't read the video", code: 2 } }
-    // `launch intake` may have been here first; its notes stay
+    if width < studio.qa.LEAST_W.to_i64() { fail Stop { why: "--size is at least ${studio.qa.LEAST_W} wide, or cue qa can't read the video", code: 2 } }
+    // `cue intake` may have been here first; its notes stay
     for f in ["cues.json", "scene", "index.html", ".gitignore", "AGENTS.md", "CLAUDE.md"] { if std.sys.Fs.exists("$out/$f")? { fail Stop { why: "$out already has a film in it ($f)" } } }
 
     let bars = std.f64.ceil(seconds * tempo / 240.0 - 1e-6).to_i64()
@@ -85,7 +85,7 @@ pub fn new(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
     std.sys.write_text("$out/AGENTS.md", NOTE)?
     std.sys.write_text("$out/CLAUDE.md", NOTE)?
     std.sys.Stdio.write_out("scaffolded $out (${width}x$height, $seconds s at $tempo BPM, ${style ?? ""})
-Next: fill in \"treatment\" in cues.json (launch lint lists what's missing), then write the score and scene/scene.blood.
+Next: fill in \"treatment\" in cues.json (cue lint lists what's missing), then write the score and scene/scene.blood.
 ")?
 }
 
@@ -106,9 +106,9 @@ priv fn product(slug: str) -> str {
     if mark == "-r" || mark == "-v" { slug[0..k - 2].clone() } else { slug.clone() }
 }
 
-priv const NOTE: str = "# Launch Studio film
+priv const NOTE: str = "# Cuelight film
 
-Built with the `launch-studio` skill and the `launch` command. Read that skill's SKILL.md before editing. `cues.json` holds every time and every word; `scene/scene.blood` draws any moment from it.
+Built with the `cuelight` skill and the `cue` command. Read that skill's SKILL.md before editing. `cues.json` holds every time and every word; `scene/scene.blood` draws any moment from it.
 "
 
 priv const PACKAGE: str = "Package {

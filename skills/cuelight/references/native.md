@@ -1,31 +1,31 @@
 # The native engine: scenes in Blood
 
-New films are drawn by Launch Studio's own renderer. A film is `cues.json` (every time and every word) plus `scene/scene.blood` (a function that paints any moment). `launch` compiles the scene to a small program and draws it on the GPU: no browser, one process. A 24-second 2D film at 1080×1350 renders in about 10 s and 300 MB, graphics memory included; 3D takes about 1.5 GB.
+New films are drawn by Cuelight's own renderer. A film is `cues.json` (every time and every word) plus `scene/scene.blood` (a function that paints any moment). `cue` compiles the scene to a small program and draws it on the GPU: no browser, one process. A 24-second 2D film at 1080×1350 renders in about 10 s and 300 MB, graphics memory included; 3D takes about 1.5 GB.
 
-Films with an `assets/scene.js` were made for the browser. `launch render` still renders those with the old engine (`hyperframes-engine.md`); don't convert one unless asked.
+Films with an `assets/scene.js` were made for the browser. `cue render` still renders those with the old engine (`hyperframes-engine.md`); don't convert one unless asked.
 
 ## The loop
 
 ```bash
-launch check  <film>                       # compiles, walks every frame, names each mistake
-launch still  <film> win.1+0.4             # one frame
-launch sheet  <film> win.1-3f..win.1+0.6/12   # a move, frame by frame, each labelled
-launch render <film> --draft               # half size, no motion blur, to .build/preview.mp4: for timing
-launch render <film>
+cue check  <film>                       # compiles, walks every frame, names each mistake
+cue still  <film> win.1+0.4             # one frame
+cue sheet  <film> win.1-3f..win.1+0.6/12   # a move, frame by frame, each labelled
+cue render <film> --draft               # half size, no motion blur, to .build/preview.mp4: for timing
+cue render <film>
 ```
 
 A still takes under a second after an edit, so look at every change. Use `sheet` over the start and end of a move to judge motion; a single still can't show it. Read each picture before going on.
 
 A moment is an event id (`win.1`, `win.1+0.4`, `win.1-6f`), a bar and beat (`3:1`), `0`, `2.5s`, `90f` or `end`. `--out` is relative to the film. `<film>` is a folder, or the name of one in `films/`.
 
-`launch check` is the seek test too: a scene can't read a clock, a file or a random number, so every frame is the same however you reach it.
+`cue check` is the seek test too: a scene can't read a clock, a file or a random number, so every frame is the same however you reach it.
 
 ## Find a part before drawing one
 
 ```bash
-launch parts            # the shelves
-launch parts kit        # every ready-made part, one line each
-launch parts kit.window kit.Window     # options, defaults and source
+cue parts            # the shelves
+cue parts kit        # every ready-made part, one line each
+cue parts kit.window kit.Window     # options, defaults and source
 ```
 
 The kit has moving type and captions, letters on paths, morphs and keyframes, app windows, browsers, phones and tablets, terminals and code editors, chats and notifications, a cursor and a touch, a camera, spotlights and callouts, clocks and calendars, paper and pen, charts, cuts and end cards. The files open with an example. In a terminal script, `Say.At` holds the next step until a second you give, so an answer prints on its cue, and `Say.Prompt` changes the prompt. Parts have no house look: pass colours and faces from the treatment.
@@ -53,7 +53,7 @@ pub fn orders(s: Orders, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage }
 }
 ```
 
-`launch new` writes `scene/package.blood` and `scene/scene.blood`. The second keeps `namespace scene` and one line of `main`:
+`cue new` writes `scene/package.blood` and `scene/scene.blood`. The second keeps `namespace scene` and one line of `main`:
 
 ```blood
 namespace scene
@@ -94,7 +94,7 @@ let pic = world.shot("desk", at, c.w, c.h) { at =>
 c.image(pic, rect(0.0, 0.0, c.w, c.h))
 ```
 
-- Sizes are metres. There are laptops, phones, keycaps, coins, boxes, a mug, a desk lamp, a desk, light through a window, extruded letters and logos, `.glb` models, and solids to build your own; `launch parts world` lists them with materials and lights.
+- Sizes are metres. There are laptops, phones, keycaps, coins, boxes, a mug, a desk lamp, a desk, light through a window, extruded letters and logos, `.glb` models, and solids to build your own; `cue parts world` lists them with materials and lights.
 - `world.screen("app", w, h) { mut c => ... }` draws the picture for a display. `Camera.project`, `Laptop.on_screen` and `Phone.on_screen` say where a 2D label goes.
 - To go into a screen, ease `wide.toward(laptop.close_up(place, w, h), k)` from 0 to 1. `Phone.close_up` does the same for a phone. Start the display's drawing with `world.as_stage(mut c, w, h)`, so the same function draws the screen and the 2D scene after it (the `inside` shot).
 - For an object over a flat ground, set `s.behind = .Clear` and add `s.shadow_floor()`.
@@ -105,12 +105,12 @@ c.image(pic, rect(0.0, 0.0, c.w, c.h))
 - Light and roughness follow the same rules as in Blender: `baku-3d.md` §3.
 - Weak spots: thin rims fray a little, glass throws no focused light, and there are no people or ready-made rooms.
 - `studio/world/examples/shots` is one film with seven shots to copy from, an event each, and `examples/looks` is seven more for the parts below.
-- **Your own material**: `Material { shader: .Some(world.shader("scene/glaze.metal", t)) }` runs `void surface(thread Look &s, Spot p)`, and `float bump(Spot p)` for relief. `launch check` names a mistake by the file's own line.
+- **Your own material**: `Material { shader: .Some(world.shader("scene/glaze.metal", t)) }` runs `void surface(thread Look &s, Spot p)`, and `float bump(Spot p)` for relief. `cue check` names a mistake by the file's own line.
 - **Air**: `s.fog = .Some(world.Fog { density: 0.3 })`, with `clouds` and `drift` for mist, and `s.spot(...)` for a beam in it. **Surroundings**: `Sky { around: .Some(world.STUDIO) }`, `WINDOW`, `DUSK`, or `world.environment("assets/room.hdr")`; they light the scene and show only with `s.behind = .Sky`.
 - **Light through things**: `skin()`, `wax()`, `marble()` and `milk()`, or `deep` in metres on any closed shape. `film` (nanometres) is a soap film's colours, `prism` splits light in glass. All are quiet by default; keep them so.
 - **Crowds**: `s.crowd(shape, material, 20000) { i => world.One { place, tint } }` costs about what a desk scene does. **Changing shapes**: `.fine(step)`, then `.twist`, `.bend`, `.ripple`, `.flag` or `.toward(other, k)`, all with motion blur. `toward` needs both shapes to have the same triangles.
-- Low light, fog and wax cost up to half as much again. Open Image Denoise cleans the grain when Blender is installed, and `launch` names the denoiser it used. Set `LAUNCH_DENOISER=own` when two Macs must draw the same pixels.
-- **Simulated smoke and steam** come from Bloodshot, if you have it. Put a Bloodshot film in `bloodshot/steam.blood` and draw `world.bloodshot("steam", s.cue.since(at, s.go))`. `launch` makes the clip when the shot changes and keeps it: half size until the first full `render`. A path-traced shot is cut out when it has a `ground` parameter, as in `studio/world/examples/steam`. Without Bloodshot, `launch` says what to run. Expect 2 to 5 seconds for each full-size frame.
+- Low light, fog and wax cost up to half as much again. Open Image Denoise cleans the grain when Blender is installed, and `cue` names the denoiser it used. Set `LAUNCH_DENOISER=own` when two Macs must draw the same pixels.
+- **Simulated smoke and steam** come from Bloodshot, if you have it. Put a Bloodshot film in `bloodshot/steam.blood` and draw `world.bloodshot("steam", s.cue.since(at, s.go))`. `cue` makes the clip when the shot changes and keeps it: half size until the first full `render`. A path-traced shot is cut out when it has a `ground` parameter, as in `studio/world/examples/steam`. Without Bloodshot, `cue` says what to run. Expect 2 to 5 seconds for each full-size frame.
 
 ## Layers, masks, shaders
 
@@ -120,7 +120,7 @@ c.image(pic, rect(0.0, 0.0, c.w, c.h))
 - `c.backdrop(r, radius, blur)` is frosted glass. `c.surface(w, h) { ... }` draws a separate sheet and returns it as a picture, to tilt or to put on a 3D screen.
 - Looks, bends and particles are ready parts: `kit.effects` (lens blurs, glass, liquid, prints, screens, grades, mesh gradients, dissolves), `kit.warps` (corner pin, mesh warp, flag, fold, page curl) and `kit.particles` (`spray`, `scatter`, `gather`, `reform`). Most wrap a closure and treat what it draws as one picture. `studio/kit/examples/harbour` shows each once. One per scene, with a reason, is plenty.
 - `whip_to`, `zoom_through`, `dissolve_to`, `melt_to`, `glass_wipe` and `turn_page` in `kit.cuts` are over at 0, with the next scene whole and at rest. To start on a cue, pass `t - over`.
-- `draw.Stage.program(source, "name")` with `c.shade(...)` runs a Metal shader of your own over a rectangle, and `c.effect(...)` runs it over anything drawn. It takes several pictures, 32 numbers and any amount of `data:`, and has noise, shapes and colour in `fx::`; `launch parts draw.Canvas.effect` and the top of `studio/draw/shade.blood` list them. Keep it a pure function of what it is given, time included (`t:`). `launch check` names a mistake by the scene's file and line.
+- `draw.Stage.program(source, "name")` with `c.shade(...)` runs a Metal shader of your own over a rectangle, and `c.effect(...)` runs it over anything drawn. It takes several pictures, 32 numbers and any amount of `data:`, and has noise, shapes and colour in `fx::`; `cue parts draw.Canvas.effect` and the top of `studio/draw/shade.blood` list them. Keep it a pure function of what it is given, time included (`t:`). `cue check` names a mistake by the scene's file and line.
 
 ## Blood in a scene
 

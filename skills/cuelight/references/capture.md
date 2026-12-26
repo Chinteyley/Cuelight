@@ -39,4 +39,4 @@ The clock drives `Date`, timers and `requestAnimationFrame`. CSS animations and 
 
 ## Check its edges
 
-No automated check reads text inside a capture, so it can't see a word that the capture's edge, a crop, or a mask cuts. Take a `launch still` at the capture's first and last held frames and read along every edge: no line may clip or wrap mid-word or mid-number. Then check the decisive value's size against `type.md`'s capture floor on the same stills.
+No automated check reads text inside a capture, so it can't see a word that the capture's edge, a crop, or a mask cuts. Take a `cue still` at the capture's first and last held frames and read along every edge: no line may clip or wrap mid-word or mid-number. Then check the decisive value's size against `type.md`'s capture floor on the same stills.

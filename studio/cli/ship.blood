@@ -1,28 +1,28 @@
-/// `launch ship`: the poster frame and the brief for the post, once the video has passed QA.
+/// `cue ship`: the poster frame and the brief for the post, once the video has passed QA.
 namespace studio.cli
 
 pub fn ship(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
-    let usage = "launch ship <film> [--video out.mp4] [--force]"
+    let usage = "cue ship <film> [--video out.mp4] [--force]"
     let w = Words { list: args }
     let named = w.value("--video", usage)? ?? "out.mp4"
     let force = w.has("--force")
     let dir = w.film()?
     w.done(usage)?
     let video = if named.starts_with("/") { named.clone() } else { std.path.normalize("$dir/$named") }
-    if !std.sys.Fs.exists(video)? { fail Stop { why: "there is no $video: run `launch render` first" } }
+    if !std.sys.Fs.exists(video)? { fail Stop { why: "there is no $video: run `cue render` first" } }
     let script = load_script(dir)?
     let sheet = script.sheet
     if !force {
         let status = "$dir/.build/qa-status.json"
-        if !std.sys.Fs.exists(status)? { fail Stop { why: "SHIP BLOCKED: run `launch qa` on this video before shipping (or pass --force)." } }
+        if !std.sys.Fs.exists(status)? { fail Stop { why: "SHIP BLOCKED: run `cue qa` on this video before shipping (or pass --force)." } }
         if !passed_qa(json(read_text(status)?, status)?, sum_of(std.sys.Fs.read(video)?), sum_of(std.bytes.of_str(sheet.to_json())), script.raw) {
-            fail Stop { why: "SHIP BLOCKED: ${leaf(video)} or its cue sheet changed since last passing `launch qa`. Re-run `launch qa` first." }
+            fail Stop { why: "SHIP BLOCKED: ${leaf(video)} or its cue sheet changed since last passing `cue qa`. Re-run `cue qa` first." }
         }
     }
     let thumb = "$dir/thumb.jpg"
     ffmpeg("save the first frame", ["-i", video.clone(), "-frames:v", "1", "-q:v", "2", thumb.clone()])?
     let facts = text_or_empty("$dir/facts.md")?
-    if facts == "" { facts = "*(Run `launch intake <repo> --out <dir>` to populate sourced facts.)*" }
+    if facts == "" { facts = "*(Run `cue intake <repo> --out <dir>` to populate sourced facts.)*" }
     std.sys.write_text("$dir/post-brief.md", "# X Launch Post Brief — ${sheet.title}
 
 ## Attachments

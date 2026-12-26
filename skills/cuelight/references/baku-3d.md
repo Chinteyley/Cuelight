@@ -1,10 +1,10 @@
 # Baku 3D Engine (Headless Blender 5.3 + Psychoscript)
 
-New films get their 3D from the studio's own path tracer (`native.md`, "3D"): no Blender, one process, and the shot sits in the scene. Use **Baku** (`ba` CLI + `launch baku`) for a browser film, or for what the path tracer can't do: characters and rigs, cloth, smoke and fluids, or an existing `.blend`. A native film can place a Baku clip with `draw.Stage.footage`.
+New films get their 3D from the studio's own path tracer (`native.md`, "3D"): no Blender, one process, and the shot sits in the scene. Use **Baku** (`ba` CLI + `cue baku`) for a browser film, or for what the path tracer can't do: characters and rigs, cloth, smoke and fluids, or an existing `.blend`. A native film can place a Baku clip with `draw.Stage.footage`.
 
 ## 0. Built-in Reusable Stage Kit (`stage-kit.js`)
 
-`launch baku` automatically adds `$LAUNCH_HOME/engine/baku` to `--module_paths`, so any Psychoscript can import reusable studio primitives directly:
+`cue baku` automatically adds `$LAUNCH_HOME/engine/baku` to `--module_paths`, so any Psychoscript can import reusable studio primitives directly:
 
 ```js
 import {
@@ -20,14 +20,14 @@ import {
 
 ## 1. Frame-Lock Contract (`cues.resolved.json` -> Blender)
 
-Never hardcode frame numbers inside Psychoscript. Run scripts through `launch baku`:
+Never hardcode frame numbers inside Psychoscript. Run scripts through `cue baku`:
 
 ```bash
-launch baku $LAUNCH_HOME/films/<slug> baku/hero.js --params '{"mode":"pilot"}'
-launch baku $LAUNCH_HOME/films/<slug> baku/hero.js --params '{"mode":"sequence"}'
+cue baku $LAUNCH_HOME/films/<slug> baku/hero.js --params '{"mode":"pilot"}'
+cue baku $LAUNCH_HOME/films/<slug> baku/hero.js --params '{"mode":"sequence"}'
 ```
 
-`launch baku` recompiles `cues.json`, passes `--root <filmDir>` and `params.cues_path` (`<filmDir>/cues.resolved.json`) into Psychoscript, and automatically runs `session.shutdown` when done (pass `--keep-session` only while iterating in a live session).
+`cue baku` recompiles `cues.json`, passes `--root <filmDir>` and `params.cues_path` (`<filmDir>/cues.resolved.json`) into Psychoscript, and automatically runs `session.shutdown` when done (pass `--keep-session` only while iterating in a live session).
 
 Inside Psychoscript, convert 0-based cue frames into 1-based Blender frames:
 
@@ -52,7 +52,7 @@ The usual reason a render looks like plastic is too much light on too smooth a s
 - **Light comes from the scene.** Name each light's source: a window, a lamp, a screen, the sky. A light with no source goes.
 - **Large and soft first.** Start with one big area light (`addAreaLight`, `sizeX` and `sizeY` at least as wide as the subject). Add a small hard light only when the story has one, such as sun through blinds.
 - **Lights and highlights hold still** unless something visible moves them: the object turns, a door opens, a car passes. No highlight sweeps.
-- **Bloom is off.** Turn it on only when the shot has a real glowing source (a neon sign, a flame, a screen in the dark): `initStudioScene({ bloom: true })`. Keep `bloomThreshold >= 2.2`, `bloomSize <= 0.4`, `bloomStrength <= 0.5`; `launch lint` warns with file and line past those.
+- **Bloom is off.** Turn it on only when the shot has a real glowing source (a neon sign, a flame, a screen in the dark): `initStudioScene({ bloom: true })`. Keep `bloomThreshold >= 2.2`, `bloomSize <= 0.4`, `bloomStrength <= 0.5`; `cue lint` warns with file and line past those.
 - **Roughness:** only the `treatment.shine` surface goes below 0.3.
 
 | Surface | Roughness |
@@ -72,10 +72,10 @@ Two clean patterns:
 1. **Full-frame 60 fps 3D sequence (`<video class="clip">`):**
    - Output `encode_mp4: "${params.dir}/assets/baku-hero.mp4"` from `ba.render.sequence` at the exact `cues.fps` and `1..cues.totalFrames`.
    - Mount `<video id="baku3d" class="clip" src="assets/baku-hero.mp4" data-start="0" data-duration="<dur>" muted style="z-index: 0"></video>` behind `#stage` (`z-index: 1`, canvas initialized with `{ alpha: true }` and `ctx.clearRect(0, 0, W, H)`).
-   - Keep central 60% of the frame clear for the 3D hero; anchor Launch Studio kinetic headlines and proof pills in the clean top/bottom safe zones.
+   - Keep central 60% of the frame clear for the 3D hero; anchor Cuelight kinetic headlines and proof pills in the clean top/bottom safe zones.
 2. **Transparent 3D hero stills (`film_transparent: true`):**
    - Render `PNG` with `film_transparent: true` and draw directly onto the 2D canvas or mount as an animated `<img>` element inside a HyperFrames sub-composition.
 
 ## 5. GPU Session Hygiene
 
-Idle Baku sessions hold GPU memory. `launch baku` shuts down its session automatically at exit; when calling `ba` directly, always finish with `ba --session <name> session.shutdown` and confirm with `ba daemon list`.
+Idle Baku sessions hold GPU memory. `cue baku` shuts down its session automatically at exit; when calling `ba` directly, always finish with `ba --session <name> session.shutdown` and confirm with `ba daemon list`.

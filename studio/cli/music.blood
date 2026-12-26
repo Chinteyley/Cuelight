@@ -1,8 +1,8 @@
-/// `launch gen music` and `launch gen sfx`: music composed for this film's acts, and single sounds.
+/// `cue gen music` and `cue gen sfx`: music composed for this film's acts, and single sounds.
 namespace studio.cli
 
-priv const GEN_USAGE: str = "launch gen music <film> [--takes 2] [--prompt \"...\"] [--seed N] [--gain 0.8] [--layer] [--fresh]
-       launch gen sfx \"<what it sounds like>\" --out <file.wav> [--dur 1.2] [--influence 0.5] [--loop]"
+priv const GEN_USAGE: str = "cue gen music <film> [--takes 2] [--prompt \"...\"] [--seed N] [--gain 0.8] [--layer] [--fresh]
+       cue gen sfx \"<what it sounds like>\" --out <file.wav> [--dur 1.2] [--influence 0.5] [--loop]"
 
 pub fn gen(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Stop, std.sys.IoError } {
     let w = Words { list: args }
@@ -237,7 +237,7 @@ priv fn gen_music(move w: Words) needs { std.sys.Fs, std.sys.Env, std.sys.Proces
     let best = best_take(tried)
     let turned = [t.seed for t in tried if t.turns.wrong_way > 0].len()
     let why = if turned > 0 { " ($turned take(s) rejected for turning against the story)" } else { "" }
-    say("keeping seed ${plain(tried[best].seed)}$why. The pick is mechanical: after the render, `launch audition $dir` and let the owner (or a model that listens) choose.")?
+    say("keeping seed ${plain(tried[best].seed)}$why. The pick is mechanical: after the render, `cue audition $dir` and let the owner (or a model that listens) choose.")?
     let stretch = place_track(dir, tried[best].file, Wish { gain: .Some(gain), trim: .Onset, layer, free: true })?
 
     // Stretching to the grid moves the composed section changes: say how far from their acts

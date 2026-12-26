@@ -15,7 +15,7 @@
 /// pub fn main() -> u8 { provide { film.Live } { film.run({ move f => try setup(move f) }, paint) } }
 /// ```
 ///
-/// `launch render|still|sheet` builds that program and runs it inside the film's folder, so asset
+/// `cue render|still|sheet` builds that program and runs it inside the film's folder, so asset
 /// paths are relative to it.
 namespace film
 
@@ -26,7 +26,7 @@ pub bundle Live = { std.sys.Host, draw.Live, world.Live }
 /// `cues.json`.
 pub struct Film {
     pub cue: cues.Cue
-    /// How loud each stem is on every frame. Reads 0 until `launch audio` has run.
+    /// How loud each stem is on every frame. Reads 0 until `cue audio` has run.
     pub tel: cues.Tel
     pub sheet: cues.Sheet
     pub w: f64
@@ -111,7 +111,7 @@ priv fn side(top: std.json.Value, key: str) -> f64 fails { cues.Error } {
 
 priv fn telemetry(text: str) -> cues.Tel fails { cues.Error } {
     if text == "" { return cues.Tel {} }
-    let doc = std.json.Value.parse(text) catch { _ => { fail cues.Error { at: "assets/telemetry.json", message: "not valid JSON; run launch audio again" } } }
+    let doc = std.json.Value.parse(text) catch { _ => { fail cues.Error { at: "assets/telemetry.json", message: "not valid JSON; run cue audio again" } } }
     cues.Tel {
         kick: levels(doc, "kick"), snare: levels(doc, "snare"), bass: levels(doc, "bass"), motif: levels(doc, "motif")
         foley: levels(doc, "foley"), voice: levels(doc, "voice"), rms: levels(doc, "rms")

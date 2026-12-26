@@ -223,7 +223,7 @@ priv fn hash_open(fd: std.os.Fd) -> str needs { std.sys.Fs } fails { std.sys.IoE
     b.view_of().to_str() ?? ""
 }
 
-/// What `launch ship` checks before a film leaves.
+/// What `cue ship` checks before a film leaves.
 @derive(std.Json)
 priv struct Passed { @std.Json(rename_all: "camelCase") mp4: str, sha256: str, cues_sha256: str, width: u64, height: u64, video_qa: bool, av_sync: bool, verified_at: str }
 

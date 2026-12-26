@@ -10,7 +10,7 @@
 /// grain(mut c, STAGE, at)                                         // last, over everything
 /// ```
 ///
-/// For a look of your own see `launch parts draw.Canvas.effect`; to bend a picture, `warps`.
+/// For a look of your own see `cue parts draw.Canvas.effect`; to bend a picture, `warps`.
 namespace kit
 
 priv fn made(source: str, name: str) -> draw.Program needs { draw.Stage } { draw.Stage.program(source, name) }

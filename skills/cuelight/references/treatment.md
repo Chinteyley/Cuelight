@@ -37,25 +37,25 @@ Give the film **one product-motivated centerpiece** viewers remember and share �
 
 ## Sibling check (every film, before you choose)
 
-Run `launch siblings <any film dir>` first. It lists what every film in the studio used: palette, tempo, key, drum feel, foley kit, voice, typeface, accent hues, rendered ground, layout and cut rhythm. Two films for **different** products should differ on most of those axes, and `launch qa` flags a film that shares more than half of them with another product's film (`TOO CLOSE`). Films of the same product (`product` in `cues.json`) are a series and may share a world on purpose.
+Run `cue siblings <any film dir>` first. It lists what every film in the studio used: palette, tempo, key, drum feel, foley kit, voice, typeface, accent hues, rendered ground, layout and cut rhythm. Two films for **different** products should differ on most of those axes, and `cue qa` flags a film that shares more than half of them with another product's film (`TOO CLOSE`). Films of the same product (`product` in `cues.json`) are a series and may share a world on purpose.
 
 Diverge through the product, never by dealing random choices: a near-black dev-tool ground is fine for a dev tool, but then its type, layout, opening move, tempo and sound have to come from *this* product, not from the last film. The most common repeat is the "dark ground, brand pill top-left, headline over a UI card, mono labels, mint accent" tableau. If the siblings already show it, pick a different composition.
 
 ## Write it down
 
-Declare every choice in `cues.json` → `treatment` (`launch new` writes the empty block, and `launch lint` fails the render until each field is filled and agrees with the cue sheet):
+Declare every choice in `cues.json` → `treatment` (`cue new` writes the empty block, and `cue lint` fails the render until each field is filled and agrees with the cue sheet):
 
 | Field | What it holds |
 | --- | --- |
 | `product`, `audience` | Who it's for, in one line each |
-| `structure` | The film's shape, one of the archetypes below. `launch siblings` compares it, and also where the payoff falls (as a share of the film) |
+| `structure` | The film's shape, one of the archetypes below. `cue siblings` compares it, and also where the payoff falls (as a share of the film) |
 | `hook` | The opening move in the first 0–3 s (not "headline slam") |
 | `payoff`, `payoffShape` | The **event id** of the peak, and how the score meets it: `lift` (rises or breathes into it, the default), `release` (drops 3 dB+ out of the build onto it, for relief and calm), or `hold` (the score holds, and the picture does the work). QA checks the score stems for that shape and the picture for an arrival |
 | `ground`, `type`, `layout` | The world: ground (hex), typeface, and the composition grammar (not "headline over card" by default) |
 | `shine` | The one shiny surface in the film and why it shines, or `none` ("Shine and texture" below) |
 | `texture` | The one texture and the real material it belongs to, or `none` |
 | `palette`, `key` | `score.style` and the key/mode (`sound.md`) |
-| `musicSource` | Starts with `synth`, `track` (licensed, `launch track`) or `generated` (`launch gen music`) |
+| `musicSource` | Starts with `synth`, `track` (licensed, `cue track`) or `generated` (`cue gen music`) |
 | `musicBrief` | Optional: genre, instruments, mood, references for generated music (otherwise the palette's brief) |
 | `voice` | `none` (text-only), or the voice and why |
 | `signatureSound`, `signatureVisual` | The one sound and the one image people remember, both from the product |

@@ -1,11 +1,11 @@
 ---
-name: launch-studio
-description: "Drop-in viral video toolkit for X product launches, hackathon demo videos, cold-open UI proofs, 3D hardware drops, and soulful brand films. One native `launch` CLI does it all on the GPU: 2D scenes, path-traced 3D, score and sound design, and QA, locked to one cue sheet. Use whenever the user drops a project, repo, URL, or screen recording and wants a launch video, hackathon demo, X promo video, showcase film, or AV-sync audit."
+name: cuelight
+description: "Drop-in viral video toolkit for X product launches, hackathon demo videos, cold-open UI proofs, 3D hardware drops, and soulful brand films. One native `cue` CLI does it all on the GPU: 2D scenes, path-traced 3D, score and sound design, and QA, locked to one cue sheet. Formerly launch-studio. Use whenever the user drops a project, repo, URL, or screen recording and wants a launch video, hackathon demo, X promo video, showcase film, or AV-sync audit."
 ---
 
-# Launch Studio
+# Cuelight
 
-`$LAUNCH_HOME` is the folder this repo is cloned into, usually `~/code/launch`. The `launch` CLI resolves it on its own, and `launch doctor` prints it.
+`$LAUNCH_HOME` is the folder this repo is cloned into, usually `~/code/launch`. The `cue` CLI resolves it on its own, and `cue doctor` prints it.
 
 Turn any project repo, live URL, or screen recording into a **finished, frame-locked viral X launch video or hackathon demo** — plus a sourced `post-brief.md` ready for the companion `x-post` skill.
 
@@ -26,7 +26,7 @@ Turn any project repo, live URL, or screen recording into a **finished, frame-lo
 
 Frame for the destination from the start: X feed, Reels/TikTok 9:16, YouTube 16:9 or an App Store preview, each with its own safe box and limits (`references/platforms.md`).
 
-Use whole-frame BPMs at 60 fps (80, 90, 100, 112.5, 120, 144, 150), picked from the brand and different from the last films (`launch siblings`).
+Use whole-frame BPMs at 60 fps (80, 90, 100, 112.5, 120, 144, 150), picked from the brand and different from the last films (`cue siblings`).
 
 For a new film, run steps 1–6 straight through to the verified `.mp4` and `post-brief.md` without pausing for approval. Write output into `$LAUNCH_HOME/films/<slug>/` (or an explicit `--out` dir) — never pollute the user's project repo unless asked.
 
@@ -37,14 +37,14 @@ For a new film, run steps 1–6 straight through to the verified `.mp4` and `pos
 Run the scanner on the user's repo, URL, or recording:
 
 ```bash
-launch intake /path/to/repo --out $LAUNCH_HOME/films/<slug>
+cue intake /path/to/repo --out $LAUNCH_HOME/films/<slug>
 ```
 
 This reads `README.md`, `package.json`, git telemetry, palette hexes, and existing screenshots/recordings (ignoring `.env*` and secrets), emitting `brief.json` and sourced `facts.md`.
 
 If the project needs fresh live-app footage, capture deterministic frames or clean VFR-normalized clips per `references/capture.md` (size the window at capture so decisive text stays phone-legible at ≤ 1.5× scale).
 
-Run `launch siblings <any film dir>` first. It shows what every film in the studio already used: palette, tempo, key, drums, foley, voice, typeface, accents, ground, layout and cut rhythm. This film should differ on most of those axes unless it's the same product (`references/treatment.md`). Its last line, `studio tells`, names house habits the recent films share (serif headlines, period-ended copy, no voice, payoff at 65–80%, ticking counters); break at least one it names.
+Run `cue siblings <any film dir>` first. It shows what every film in the studio already used: palette, tempo, key, drums, foley, voice, typeface, accents, ground, layout and cut rhythm. This film should differ on most of those axes unless it's the same product (`references/treatment.md`). Its last line, `studio tells`, names house habits the recent films share (serif headlines, period-ended copy, no voice, payoff at 65–80%, ticking counters); break at least one it names.
 
 Before locking anything, write **three different stories** for this product, one line each, each with a different structure archetype, staging grammar and music source (`references/treatment.md`). Pick the one that fits the product best among those that avoid the worn tells. The first idea is usually the house style.
 
@@ -55,24 +55,24 @@ Then lock the creative choices:
 
 Then script the joins, not just the shots (`references/editing.md` §1): open on the chore and the exact control that ends it, let each feature create the need for the next, and name what carries the eye or ear across every act change (a match shape, carried motion, a sound that leads, or a bridge).
 
-If the user names a film whose editing they want, or the brief has no clear rhythm, study a reference first: `launch study ref.mp4` measures its cuts against the beat, its match cuts, its sound leads, and its bridges (`references/editing.md` §7).
+If the user names a film whose editing they want, or the brief has no clear rhythm, study a reference first: `cue study ref.mp4` measures its cuts against the beat, its match cuts, its sound leads, and its bridges (`references/editing.md` §7).
 
 ---
 
 ## 2. Scaffold the film project
 
 ```bash
-launch new <slug> --bpm <tempo> --style <palette> --size <1080x1350|1080x1080|1920x1080|1080x1920> --seconds <length>
+cue new <slug> --bpm <tempo> --style <palette> --size <1080x1350|1080x1080|1920x1080|1080x1920> --seconds <length>
 ```
 
-`--bpm` and `--style` are required, and the scaffold carries no look and no score: a grey placeholder scene, one act, and an empty `treatment` block in `cues.json`. Fill `treatment` first (hook, payoff event, ground, type, layout, shine, texture, key, music source, voice, signature sound and visual, ending; `references/treatment.md`). `launch lint` blocks the render until every field is filled and agrees with the cue sheet.
+`--bpm` and `--style` are required, and the scaffold carries no look and no score: a grey placeholder scene, one act, and an empty `treatment` block in `cues.json`. Fill `treatment` first (hook, payoff event, ground, type, layout, shine, texture, key, music source, voice, signature sound and visual, ending; `references/treatment.md`). `cue lint` blocks the render until every field is filled and agrees with the cue sheet.
 
 A film is `cues.json` plus `scene/scene.blood`, a function that paints any moment. **Read `references/native.md` before writing the scene.** It has the loop, a scene to copy, and the traps.
 
-- **2D parts:** `launch parts kit` lists moving type, captions, windows, browsers, phones, terminals, editors, chats, cursor, camera, paper, charts, clocks, cuts and end cards. Look there before drawing something by hand.
-- **3D:** `launch parts world` lists objects, materials, lights and lenses. Shots are path traced on the GPU inside the same render, so an app screen can move from flat 2D onto a real device and back. No Blender.
+- **2D parts:** `cue parts kit` lists moving type, captions, windows, browsers, phones, terminals, editors, chats, cursor, camera, paper, charts, clocks, cuts and end cards. Look there before drawing something by hand.
+- **3D:** `cue parts world` lists objects, materials, lights and lenses. Shots are path traced on the GPU inside the same render, so an app screen can move from flat 2D onto a real device and back. No Blender.
 
-**Films made for the browser** have `assets/scene.js` and no `scene/`. `launch render` and `launch qa` keep working on them; `references/hyperframes-engine.md` and `references/baku-3d.md` cover that engine. Don't start a new film there.
+**Films made for the browser** have `assets/scene.js` and no `scene/`. `cue render` and `cue qa` keep working on them; `references/hyperframes-engine.md` and `references/baku-3d.md` cover that engine. Don't start a new film there.
 
 ---
 
@@ -81,12 +81,12 @@ A film is `cues.json` plus `scene/scene.blood`, a function that paints any momen
 Read `references/av-lock.md`. Author `cues.json` with musical `"bar:beat"` times (1-indexed, e.g. `"1:1"`, `"3:3"`), acts, 4-stem score sections/chords/bass/melody, and cued visual+audio events.
 
 Choose the sound world before writing notes (`references/sound.md`), so this film doesn't sound like the last one:
-- **Palette:** `score.style` (`launch palettes`).
+- **Palette:** `score.style` (`cue palettes`).
 - **Tempo:** chosen from the brand (a whole number of frames per beat).
 - **Harmony:** a key and mode from the mood, with fresh voicings.
-- **Signature sound:** one generated or recorded sound for the product: `launch gen sfx "..." --out assets/sfx/x.wav`, then `audio.file`.
-- **Music source:** produced music by default: `launch gen music <dir> --takes 3`, composed per act with on-screen directions. Keep the synthesized score (with `score.arrange: true`) for drafts and hit-dense edits, or fit a licensed file with `launch track`. After the render, `launch audition <dir>` lays each candidate under the same picture so the owner can choose.
-- **Voice:** text-only by default for X launches. Add voice when it carries what text can't (demo cuts over ~40 s, founder stories, voice products): `audio.voice` lines, then `launch voice`, with captions from `cue.words`. Each line says what the picture can't (`references/sound.md`, "What a line says"). The ElevenLabs commands need `ELEVENLABS_API_KEY`.
+- **Signature sound:** one generated or recorded sound for the product: `cue gen sfx "..." --out assets/sfx/x.wav`, then `audio.file`.
+- **Music source:** produced music by default: `cue gen music <dir> --takes 3`, composed per act with on-screen directions. Keep the synthesized score (with `score.arrange: true`) for drafts and hit-dense edits, or fit a licensed file with `cue track`. After the render, `cue audition <dir>` lays each candidate under the same picture so the owner can choose.
+- **Voice:** text-only by default for X launches. Add voice when it carries what text can't (demo cuts over ~40 s, founder stories, voice products): `audio.voice` lines, then `cue voice`, with captions from `cue.words`. Each line says what the picture can't (`references/sound.md`, "What a line says"). The ElevenLabs commands need `ELEVENLABS_API_KEY`.
 
 Make the music and the picture one score:
 - **Payoff:** set `treatment.payoff` to the peak's event id. Breathe into it with `score.dynamics` (for example `{ "from": "8:3", "to": "9:1", "gainDb": -9, "lowpassHz": 900 }`), so the score dips and the product's own sound carries. QA then checks for the lift or breath and the visual arrival.
@@ -96,17 +96,17 @@ Make the music and the picture one score:
 
 Two fields come from the editing rules (`references/editing.md`):
 - `"nudgeFrames": -4` on a visual `cut` event lands it a few frames before its beat, so the action after the cut (a separate event with no nudge) hits the beat.
-- `"visual": { "text": "..." }` on every event that puts a line of copy on screen. `launch lint` then warns when a line gets less than its reading time.
+- `"visual": { "text": "..." }` on every event that puts a line of copy on screen. `cue lint` then warns when a line gets less than its reading time.
 
 Compile and synthesize the mastered studio soundtrack + per-frame telemetry **before** animating:
 
 ```bash
-launch audio $LAUNCH_HOME/films/<slug>
+cue audio $LAUNCH_HOME/films/<slug>
 ```
 
 This builds `cues.resolved.json`, `.build/stems/{drums,bass,music,foley,voice}.wav`, mastered `assets/soundtrack.wav` (`-13.5 LUFS` default for X, `-2.5 dBTP` WAV ceiling, exact sample-locked duration), and `assets/telemetry.json`.
 
-Check the mix before you render anything: `launch qa-audio <dir>` muxes the mastered soundtrack (AAC, like the final MP4) over a blank picture and runs the audio checks: cue timing and masking, payoff lift or breath, and phone balance. Iterate on the sound there, and render once.
+Check the mix before you render anything: `cue qa-audio <dir>` muxes the mastered soundtrack (AAC, like the final MP4) over a blank picture and runs the audio checks: cue timing and masking, payoff lift or breath, and phone balance. Iterate on the sound there, and render once.
 
 ---
 
@@ -121,9 +121,9 @@ Write `scene/scene.blood` (`references/native.md`):
 Look at every change. A still takes about a second:
 
 ```bash
-launch check <film>
-launch still <film> win.1+0.4
-launch sheet <film> win.1-3f..win.1+0.6/12
+cue check <film>
+cue still <film> win.1+0.4
+cue sheet <film> win.1-3f..win.1+0.6/12
 ```
 
 Open each picture with `Read` and fix framing, legibility, or crop faults before a full render. Judge motion from a sheet over the move, not from one still.
@@ -135,13 +135,13 @@ Open each picture with `Read` and fix framing, legibility, or crop faults before
 Other films may be rendering on this machine at the same time. Stop only your own processes, by PID; never `pkill -f` or anything else that matches by name.
 
 ```bash
-launch render $LAUNCH_HOME/films/<slug>
-launch qa $LAUNCH_HOME/films/<slug>
+cue render $LAUNCH_HOME/films/<slug>
+cue qa $LAUNCH_HOME/films/<slug>
 ```
 
-`launch render` runs `lint`, remakes the soundtrack if anything it is made from changed, and renders 60 fps H.264 with motion blur in one small process. `--draft` is half size with no blur and rough 3D, for judging timing; it and a part (`--from`, `--to`) go to `.build/preview.mp4`, never over `out.mp4`.
+`cue render` runs `lint`, remakes the soundtrack if anything it is made from changed, and renders 60 fps H.264 with motion blur in one small process. `--draft` is half size with no blur and rough 3D, for judging timing; it and a part (`--from`, `--to`) go to `.build/preview.mp4`, never over `out.mp4`.
 
-`launch qa` decodes the finished MP4 once and runs every check on it. Two of them gate; the rest are reads.
+`cue qa` decodes the finished MP4 once and runs every check on it. Two of them gate; the rest are reads.
 1. **Video (gates):** constant 60 fps, BT.709 tags, faststart, AAC stereo, `-16 to -13 LUFS`, `≤ -1.0 dBTP`, no A/V drift. It writes 393 px phone strips (`qa-strip-hook.png`, `qa-strip.png`).
 2. **AV sync (gates):** checks every declared sound onset and visual change against `cues.resolved.json`, flags stray sounds off the grid and loud score over a dead picture, and draws `av-report.png`.
 3. **Reads (never gating):**
@@ -152,7 +152,7 @@ launch qa $LAUNCH_HOME/films/<slug>
    - **Look and voice:** grain laid over the whole frame, and voice lines that repeat what the picture already says.
    - **Siblings:** what this film shares with every other film, flagged `TOO CLOSE` when it shares more than half the axes with another product's film.
 
-`.build/qa.json` holds every finding with its frame and a suggested fix. `launch ship` only takes the exact video and cue sheet that passed, so run QA again after any change.
+`.build/qa.json` holds every finding with its frame and a suggested fix. `cue ship` only takes the exact video and cue sheet that passed, so run QA again after any change.
 
 Inspect `qa-strip-hook.png`, `qa-strip.png`, `qa-strip-feed.png`, `qa-seams.png`, and `av-report.png` with `Read`.
 - **Seams:** fix any join that carries nothing (no `match`, `carried-motion`, `sound-leads`, or `bridged` tag), any unintended `audio-gap`, and any act change whose picture hasn't changed by the after-frame.
@@ -172,7 +172,7 @@ Fix what it names: time in `cues.json` and `motion.md`, light and surfaces in `t
 ## 6. Ship & pair with `x-post`
 
 ```bash
-launch ship $LAUNCH_HOME/films/<slug>
+cue ship $LAUNCH_HOME/films/<slug>
 ```
 
 Produces:

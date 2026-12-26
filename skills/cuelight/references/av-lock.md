@@ -1,6 +1,6 @@
-# AV-Lock Contract (`cues.json` → sound, scene and `launch qa`)
+# AV-Lock Contract (`cues.json` → sound, scene and `cue qa`)
 
-Audio and video drift apart whenever timestamps live in two files or visuals ignore musical energy. Launch Studio eliminates both classes of bug structurally.
+Audio and video drift apart whenever timestamps live in two files or visuals ignore musical energy. Cuelight eliminates both classes of bug structurally.
 
 ## 1. Exact frame-sample grid
 
@@ -16,7 +16,7 @@ Use integer-frame tempos whenever possible:
 
 ## 2. `cues.json` schema
 
-Every timestamp is written once as `"bar:beat"` (1-indexed, e.g. `"1:1"` = 0.0 s, `"5:1"` = bar 5 beat 1), `{ "beat": N }`, `{ "frame": F }`, or `{ "sec": S }`. An event's optional `"nudgeFrames"` (whole frames, applied after `snap`) moves it off the grid on purpose: `-4` cuts in early so the action after the cut lands on the beat (`editing.md` §2). Put each on-screen copy line in `visual.text` so `launch lint` can check its reading time.
+Every timestamp is written once as `"bar:beat"` (1-indexed, e.g. `"1:1"` = 0.0 s, `"5:1"` = bar 5 beat 1), `{ "beat": N }`, `{ "frame": F }`, or `{ "sec": S }`. An event's optional `"nudgeFrames"` (whole frames, applied after `snap`) moves it off the grid on purpose: `-4` cuts in early so the action after the cut lands on the beat (`editing.md` §2). Put each on-screen copy line in `visual.text` so `cue lint` can check its reading time.
 
 ```json
 {
@@ -70,12 +70,12 @@ Every timestamp is written once as `"bar:beat"` (1-indexed, e.g. `"1:1"` = 0.0 s
 - **Soul & Tactile:** `pencil.touch`, `pencil.stroke`, `flint`, `wood.creak`, `bulb.hum`, `glass.shatter`, `ember.ping`
 
 ### Audio files and voice (`audio.file`, `audio.voice`)
-- `"audio": { "file": "assets/sfx/scrape.wav", "gain": 0.8, "pan": 0.2, "align": "attack" }` places a recorded or generated sound (`launch gen sfx`) so its attack lands on the frame. `"align": "peak"` lands the main hit of a build-up sound, `"hitSec"` names the moment in the file, and `"align": "start"` starts the file on the frame. `"bus": "voice"` puts it on the voice stem.
-- `"audio": { "voice": "Line to speak." }` is a voiceover line. Run `launch voice <dir>` to generate it (top-level `"voice": { voiceId, model, stability, similarity, style, speed, seed }` sets the defaults). The line's speech starts on the frame, and the resolved event gains `voiceFile`, `voiceDurSec`, and `words: [{ w, t, endT }]`.
+- `"audio": { "file": "assets/sfx/scrape.wav", "gain": 0.8, "pan": 0.2, "align": "attack" }` places a recorded or generated sound (`cue gen sfx`) so its attack lands on the frame. `"align": "peak"` lands the main hit of a build-up sound, `"hitSec"` names the moment in the file, and `"align": "start"` starts the file on the frame. `"bus": "voice"` puts it on the voice stem.
+- `"audio": { "voice": "Line to speak." }` is a voiceover line. Run `cue voice <dir>` to generate it (top-level `"voice": { voiceId, model, stability, similarity, style, speed, seed }` sets the defaults). The line's speech starts on the frame, and the resolved event gains `voiceFile`, `voiceDurSec`, and `words: [{ w, t, endT }]`.
 
 ### Score (`score.*`)
-- `score.style`: the sound palette (`launch palettes`; `sound.md`).
-- `score.track`: a music file fitted to the grid by `launch track` or `launch gen music` (`{ file, gain, startSec, fadeOutSec }`).
+- `score.style`: the sound palette (`cue palettes`; `sound.md`).
+- `score.track`: a music file fitted to the grid by `cue track` or `cue gen music` (`{ file, gain, startSec, fadeOutSec }`).
 - `score.voiceDuckDb`: music ducking under voice, in dB (default 8).
 - `score.dynamics`: `[{ from, to, gainDb, lowpassHz? }]` breaths and lifts on the whole score. Foley and voice are untouched, and edges ramp over 60 ms.
 - `audio.tune`: `"root" | "third" | "fifth"` retunes a tonal built-in cue (`confirm.chime`, `ember.ping`, `ui.pop`, `impact.boom`, `sub.drop`) onto the chord under it.
@@ -98,9 +98,9 @@ Every timestamp is written once as `"bar:beat"` (1-indexed, e.g. `"1:1"` = 0.0 s
 
 ## 4. Automated verification
 
-- A scene can't read a clock, a file or a random number, so every frame is the same however it is reached. `launch check <dir>` walks them all.
-- `launch qa <dir>` decodes the MP4, reporting per-cue `AUD Δ` and `VIS Δ` in frames, flagging orphan off-grid transients and low-motion acts under loud audio, and plotting `av-report.png`.
+- A scene can't read a clock, a file or a random number, so every frame is the same however it is reached. `cue check <dir>` walks them all.
+- `cue qa <dir>` decodes the MP4, reporting per-cue `AUD Δ` and `VIS Δ` in frames, flagging orphan off-grid transients and low-motion acts under loud audio, and plotting `av-report.png`.
 - A small visual hit (a tick, a badge, one ticket) is judged inside its own region when the event has `"visual": { "bbox": [x, y, w, h] }` (fractions of the frame, or film pixels), so it isn't measured against the film's biggest frame change.
 - A cut has to land on its frame. An event with `"visual": { "kind": "move" }` starts from rest there and may be fastest up to 18 frames later.
 - `whoosh.*` and `riser` build up to their cue, so QA judges when they are loudest, not when they start. `"sync": { "lead": true }` asks for the same on any other sound.
-- `launch qa <dir>` also reads the seams, which never gate. For every hard cut and declared act change, it reports the beat offset, the focal-mass shift (match cut), carried motion, a sound lead, and whether the audio bridges the join, in `qa-seams.png`. `launch lint` warns about any `visual.text` line held for less than its reading floor.
+- `cue qa <dir>` also reads the seams, which never gate. For every hard cut and declared act change, it reports the beat offset, the focal-mass shift (match cut), carried motion, a sound lead, and whether the audio bridges the join, in `qa-seams.png`. `cue lint` warns about any `visual.text` line held for less than its reading floor.

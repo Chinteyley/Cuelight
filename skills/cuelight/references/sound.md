@@ -1,6 +1,6 @@
 # Sound
 
-The score is generated from `cues.json` by `launch audio`, so the sound, the picture, and QA all read one timeline (`av-lock.md`). This file covers choosing a sound world, writing the score, cues and signature sounds, music tracks, voiceover, and the mix.
+The score is generated from `cues.json` by `cue audio`, so the sound, the picture, and QA all read one timeline (`av-lock.md`). This file covers choosing a sound world, writing the score, cues and signature sounds, music tracks, voiceover, and the mix.
 
 ## Why films used to sound alike, and the fix
 
@@ -16,7 +16,7 @@ Write the choice into the treatment's `Audio` line (`treatment.md`).
 
 ## Palettes (`score.style`)
 
-`launch palettes` lists them. A palette only fills in what a note doesn't name: give a chord an `instrument` and that wins.
+`cue palettes` lists them. A palette only fills in what a note doesn't name: give a chord an `instrument` and that wins.
 
 | Style | Kit and groove | Pad / lead / bass | Room | For |
 | --- | --- | --- | --- | --- |
@@ -75,7 +75,7 @@ A lead line is a motif: 3–5 notes, repeated and varied. Land its highest note 
 
 - **Opening:** the first 2 s are heard. A cue, a bed, or the music reaches within 3 LU of the film's level on the hook, so a muted-then-unmuted viewer hears something right away.
 - **Peak:** the product at its most capable lands on the loudest bars, on a downbeat. Lift into it with a section change (for example `groove` → `drive`), a chord change, or a held breath before it (`editing.md` §4: drop the music before the reveal).
-- **Declare it:** `treatment.payoffShape` is `lift`, `release` or `hold`, and `launch qa` checks the score stems (not the whole mix) for that shape on the payoff.
+- **Declare it:** `treatment.payoffShape` is `lift`, `release` or `hold`, and `cue qa` checks the score stems (not the whole mix) for that shape on the payoff.
 - **Release:** a film whose payoff is relief (calm, sleep, a burden lifted) can drop out of its loudest bars onto the peak instead. Put a cue on that downbeat so the moment is still heard.
 - **Lockup:** the closing lockup lands on the final downbeat. The picture holds through the ring-out: at most 4 s, with the name at rest for at least 2 s. A fade only starts after the last beat, never over a beat.
 
@@ -87,7 +87,7 @@ A lead line is a motif: 3–5 notes, repeated and varied. Land its highest note 
 - **Signature sound:** the one sound people associate with the product. Generate it once and use it on the key moments:
 
   ```bash
-  launch gen sfx "heavy couch scraping across a wooden doorframe, then a soft thud" --out assets/sfx/scrape.wav --dur 1.4
+  cue gen sfx "heavy couch scraping across a wooden doorframe, then a soft thud" --out assets/sfx/scrape.wav --dur 1.4
   ```
 
   Then reference it from an event: `"audio": { "file": "assets/sfx/scrape.wav", "gain": 0.8 }`. The file's attack (the first 5 ms within 20 dB of its peak) is placed on the frame. Other placements:
@@ -103,11 +103,11 @@ A lead line is a motif: 3–5 notes, repeated and varied. Land its highest note 
 
 | Option | How | Pick it when |
 | --- | --- | --- |
-| **Generated track** (default) | `launch gen music <dir> --takes 3` | Most launch films. Real produced music, composed one section per act at the film's key and tempo, with on-screen directions per section. The owner preferred it over the synth for the street-food film (Dec 2026 audition), and the automatic pick matched theirs. |
+| **Generated track** (default) | `cue gen music <dir> --takes 3` | Most launch films. Real produced music, composed one section per act at the film's key and tempo, with on-screen directions per section. The owner preferred it over the synth for the street-food film (Dec 2026 audition), and the automatic pick matched theirs. |
 | **Synthesized score** | `score.style` (+ `score.arrange: true` to compose from the acts) | Drafts, offline work, and hit-dense edits where every musical hit is composed to a frame: the owner kept the synth for the search film, whose score was built around its cuts. |
-| **Fitted track** | `launch track <dir> song.mp3` | You have a licensed track that fits the brand. |
+| **Fitted track** | `cue track <dir> song.mp3` | You have a licensed track that fits the brand. |
 
-Pick by ear when you can: `launch audition <dir>` (after a render) writes the same picture and foley under the current score and under every generated take. Give those to the owner or to a model that listens. Without ears, `gen music` keeps the take whose sections turn hardest where the acts change, and that matched the owner's pick in the audition.
+Pick by ear when you can: `cue audition <dir>` (after a render) writes the same picture and foley under the current score and under every generated take. Give those to the owner or to a model that listens. Without ears, `gen music` keeps the take whose sections turn hardest where the acts change, and that matched the owner's pick in the audition.
 
 **Level and mood:** the owner's verdict on synth scores was "sounds like a loop, cheap, wrong mood or level". Write a `treatment.musicBrief` from the product's world, keep music under the foley (generated tracks are mixed at gain 0.8 by default), and let `score.dynamics` and `audio.hit` make it turn with the story.
 
@@ -120,13 +120,13 @@ Pick by ear when you can: `launch audition <dir>` (after a render) writes the sa
 
 Pass `{ "arrange": { "key": "...", "progression": ["i","VI","III","VII"], "motif": [0,2,4,3], "bassGain": 0.26 } }` to steer it. Raise `bassGain` for a heavier low end; the whole master gets quieter for it. `audio.hit` adds a composed response on any event: a chord `stab`, a lead `accent`, or a `drop` (the whole score stops for the beat before it). Stabs and accents land on the foley stem, so they still sound over a fitted track; with no chord under the event they voice the tonic triad of `score.key` / `treatment.key` (no key at all is a compile error).
 
-`launch track` measures the file's tempo and first downbeat (`track_map.py`). It stretches the file up to ±8% to the cue sheet's BPM, trims it so the first downbeat is frame 0, writes `assets/music/track.wav`, and sets `score.track`. A track further than 8% away is refused, with the nearest whole-frame BPM to switch to. Remove the score's sections and chords unless you want them layered on top. `tel.kick` and `tel.motif` then read the track's low band and upper mids, so the scene still reacts to it.
+`cue track` measures the file's tempo and first downbeat (`track_map.py`). It stretches the file up to ±8% to the cue sheet's BPM, trims it so the first downbeat is frame 0, writes `assets/music/track.wav`, and sets `score.track`. A track further than 8% away is refused, with the nearest whole-frame BPM to switch to. Remove the score's sections and chords unless you want them layered on top. `tel.kick` and `tel.motif` then read the track's low band and upper mids, so the scene still reacts to it.
 
-An ambient bed with no beat (rain, drone, soundscape) has no grid to fit: `launch track <dir> bed.wav --free` places it unstretched from its first sound (`gen music` falls back to this automatically), and the film's cues follow the picture instead of a pulse.
+An ambient bed with no beat (rain, drone, soundscape) has no grid to fit: `cue track <dir> bed.wav --free` places it unstretched from its first sound (`gen music` falls back to this automatically), and the film's cues follow the picture instead of a pulse.
 
-A generated track keeps its sections on the acts: `launch gen music` trims only its leading silence (`--trim onset`), never jumps to a detected bar 1. `launch track` clears the synthesized score's sections, chords, bass and melody unless you pass `--layer`, and a fitted track skips the palette's tape and room (it is already mixed).
+A generated track keeps its sections on the acts: `cue gen music` trims only its leading silence (`--trim onset`), never jumps to a detected bar 1. `cue track` clears the synthesized score's sections, chords, bass and melody unless you pass `--layer`, and a fitted track skips the palette's tape and room (it is already mixed).
 
-`launch gen music` builds an ElevenLabs composition plan with one section per act (acts under 3 s merge into the next). Each section is sized to its act and carries the act's energy, the BPM, and "instrumental". The plan then goes through `launch track`. It costs about $0.15 per minute of music (Dec 2026). ElevenLabs' Music Terms (Oct 9 2026) allow commercial online use on paid plans, which covers X, but not film, TV, or radio. Try a couple of seeds (`--seed`) and keep the one whose sections actually change where the acts do.
+`cue gen music` builds an ElevenLabs composition plan with one section per act (acts under 3 s merge into the next). Each section is sized to its act and carries the act's energy, the BPM, and "instrumental". The plan then goes through `cue track`. It costs about $0.15 per minute of music (Dec 2026). ElevenLabs' Music Terms (Oct 9 2026) allow commercial online use on paid plans, which covers X, but not film, TV, or radio. Try a couple of seeds (`--seed`) and keep the one whose sections actually change where the acts do.
 
 ## Voiceover
 
@@ -157,7 +157,7 @@ A line adds what the picture can't show: a motive, a consequence, a feeling, or 
 
 Read the script without the picture: it should sound like a person talking about their life, not a list of features. Then watch muted: if the voice added nothing, make the film text-only.
 
-`launch lint` warns when a line opens like an announcer, and when at least 80% of its words are already on screen while it plays ("eight" matches "8"). It skips the line's own caption (`visual.kind: "caption"`, or `visual.text` on the voice event itself) and one-word lines.
+`cue lint` warns when a line opens like an announcer, and when at least 80% of its words are already on screen while it plays ("eight" matches "8"). It skips the line's own caption (`visual.kind: "caption"`, or `visual.text` on the voice event itself) and one-word lines.
 
 ### Producing it
 
@@ -172,7 +172,7 @@ Read the script without the picture: it should sound like a person talking about
 ]
 ```
 
-- `launch voice <dir>` generates one take per line (ElevenLabs `eleven_v4`, character timestamps). Takes are cached in `assets/voice/` by text, voice, and settings, so only changed lines are regenerated. `eleven_v4` ignores `speed` (the compiler rejects it); pace a line with punctuation and line breaks, or switch `voice.model` to `eleven_multilingual_v2`. Each take records where speech starts in the file, and the line is placed so speech starts on its frame. It needs `ELEVENLABS_API_KEY` (env, or `~/.config/launch/secrets.env`).
+- `cue voice <dir>` generates one take per line (ElevenLabs `eleven_v4`, character timestamps). Takes are cached in `assets/voice/` by text, voice, and settings, so only changed lines are regenerated. `eleven_v4` ignores `speed` (the compiler rejects it); pace a line with punctuation and line breaks, or switch `voice.model` to `eleven_multilingual_v2`. Each take records where speech starts in the file, and the line is placed so speech starts on its frame. It needs `ELEVENLABS_API_KEY` (env, or `~/.config/launch/secrets.env`).
 - **Captions:** the kit's `captions` sets them from the word timings; `cue.words(e)` and `cue.word_at(at, e)` give those for your own. `tel.voice(at)` is the voice's envelope.
 - **Event length:** a voice event's `durFrames` defaults to the take's length. Lint warns when a line runs into the next one, and when a line has no current take.
 - **Ducking:** music and bass duck by `voiceDuckDb` under speech, and drums duck partly.
@@ -181,22 +181,22 @@ Read the script without the picture: it should sound like a person talking about
   - Spell numbers the way they're said ("seventy-five centimeters").
   - Put one idea per line, and cut where you'd breathe.
   - Audio tags like `[excited]`, `[whispers]`, or `[laughs]` are spoken as direction, not as words, and they're stripped from captions. Use one per film at most.
-- **Voice choice:** `launch voices --search warm` lists voices. Pick by the brand's voice: calm and low for finance, bright for consumer, and the founder's own cloned voice only with their consent.
+- **Voice choice:** `cue voices --search warm` lists voices. Pick by the brand's voice: calm and low for finance, bright for consumer, and the founder's own cloned voice only with their consent.
 - **Cost:** about $0.08 per 1,000 characters, so a 30 s script costs cents.
 
 ## Levels
 
-- `launch audio` masters to `masterTargetLufs` (default −13.5 LUFS) with a −2.5 dBTP WAV ceiling, and `launch qa` holds the encoded MP4 to −16 to −13 LUFS and ≤ −1.0 dBTP.
+- `cue audio` masters to `masterTargetLufs` (default −13.5 LUFS) with a −2.5 dBTP WAV ceiling, and `cue qa` holds the encoded MP4 to −16 to −13 LUFS and ≤ −1.0 dBTP.
 - A cue stacked on the peak's kick can push the true peak over after the AAC encode. Trim that cue 1–2 dB rather than moving it off the beat.
 - Voice should sit clearly over the music. If `qa-phone.mp4` makes words hard to follow, raise `voiceDuckDb` (10–12) before raising the voice.
 
 ## Ears
 
-`launch qa` writes `.build/qa-foley-solo.mp4` (effects only) and `.build/qa-phone.mp4` (mono, 280 Hz–6.4 kHz, roughly a phone speaker). When a model that takes audio is reachable, ask it about taste, never timing:
+`cue qa` writes `.build/qa-foley-solo.mp4` (effects only) and `.build/qa-phone.mp4` (mono, 280 Hz–6.4 kHz, roughly a phone speaker). When a model that takes audio is reachable, ask it about taste, never timing:
 - Does the palette suit the product and its audience?
 - Does the ending land or cut off?
 - Does the mix build to the peak?
 - Does any cue grate?
 - Is every voice word clear on the phone preview?
 
-Write its answers in the film notes. Timing is `launch qa`'s job.
+Write its answers in the film notes. Timing is `cue qa`'s job.

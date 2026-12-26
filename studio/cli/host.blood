@@ -236,7 +236,7 @@ fn is_word_byte(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z'
 /// compile is a mistake in this program, not in the film.
 fn pattern(source: str, unicode: bool = false) -> regex.Matcher fails { Stop } {
     regex.Matcher.compile(source, unicode: unicode, budget: .Runtime) catch {
-        regex.Refused { why, .. } => fail Stop { why: "launch has a broken pattern, $source: $why" }
+        regex.Refused { why, .. } => fail Stop { why: "cue has a broken pattern, $source: $why" }
     }
 }
 

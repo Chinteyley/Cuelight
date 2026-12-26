@@ -8,7 +8,7 @@ Feed viewers decide in **0.5 seconds** whether to stay or scroll. Strong launch 
 | --- | --- | --- |
 | **Brand / Launch / Viral** (X, IG, LinkedIn) | **18–32 s** | High completion rate, easy rewatches, zero padding |
 | **Product Proof / Demo** | **22–38 s** | Room for a real run + decisive payoff without dragging |
-| **Deep walkthrough** (only when explicitly requested) | **40–60 s** | Pass `--long` to `launch qa`; every extra 10 s must earn a genuinely new scene |
+| **Deep walkthrough** (only when explicitly requested) | **40–60 s** | Pass `--long` to `cue qa`; every extra 10 s must earn a genuinely new scene |
 
 Avoid 50–60 s cuts built from slowly swapping static cards. If a scene adds no new visual or emotional information, tighten it.
 

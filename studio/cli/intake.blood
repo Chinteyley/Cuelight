@@ -1,4 +1,4 @@
-/// `launch intake`: reads a repository or a recording and writes down what a film can use, each
+/// `cue intake`: reads a repository or a recording and writes down what a film can use, each
 /// claim with its source. `brief.json` is for programs, `facts.md` for whoever writes the film.
 ///
 /// It never opens hidden files, so no `.env`, and doesn't point anyone at a file of credentials.
@@ -14,7 +14,7 @@ struct History { commits: i64 = 0, url: str = "", mins: Option<i64> = .None }
 struct Readme { title: str = "", tagline: str = "", metrics: Vec<str> = [], tables: Vec<Vec<str>> = [] }
 
 pub fn intake(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
-    let usage = "launch intake <repo-or-video> [--out <folder>]"
+    let usage = "cue intake <repo-or-video> [--out <folder>]"
     let w = Words { list: args }
     let named = w.value("--out", usage)?
     let .Some(source) = w.word() else { fail misused("the repository or video is missing", usage) }

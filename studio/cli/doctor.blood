@@ -1,10 +1,10 @@
-/// `launch doctor` and `palettes`: what's installed, and which sounds there are.
+/// `cue doctor` and `palettes`: what's installed, and which sounds there are.
 namespace studio.cli
 
 struct Tool { name: str, program: str, args: Vec<str>, required: bool = false, about: str = "" }
 
 pub fn doctor(move args: Vec<str>) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
-    Words { list: args }.done("launch doctor")?
+    Words { list: args }.done("cue doctor")?
     let version: Vec<str> = ["--version"]
     let tools: Vec<Tool> = [
         Tool { name: "blood", program: "blood", args: version.clone(), required: true }
@@ -33,6 +33,6 @@ pub fn doctor(move args: Vec<str>) needs { std.sys.Env, std.sys.Process, std.sys
 
 /// The styles, one a line.
 pub fn palettes(move args: Vec<str>) needs { std.sys.Stdio } fails { Stop, std.sys.IoError } {
-    Words { list: args }.done("launch palettes")?
+    Words { list: args }.done("cue palettes")?
     for style in studio.audio.STYLES { say(style)? }
 }

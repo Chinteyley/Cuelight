@@ -1,11 +1,11 @@
-/// `launch qa` and `launch siblings`: the checks on a finished film, and what it shares with others.
+/// `cue qa` and `cue siblings`: the checks on a finished film, and what it shares with others.
 namespace studio.cli
 
 /// Decodes the finished video once and runs every check on it. A pass is remembered for `ship`.
 /// `motion`, `figure` and `cue` are checks on one file.
 pub fn qa(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Stop, std.sys.IoError } {
     if !args.is_empty() && one_of(["motion", "figure", "cue"], args[0]) { return judge(args)? }
-    let usage = "launch qa <film> [--video out.mp4] [--long] [--silent]"
+    let usage = "cue qa <film> [--video out.mp4] [--long] [--silent]"
     let w = Words { list: args }
     let video = w.value("--video", usage)? ?? "out.mp4"
     let long = w.has("--long")
@@ -13,7 +13,7 @@ pub fn qa(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process,
     let dir = w.film()?
     w.done(usage)?
     if !video.starts_with("/") { video = std.path.normalize("$dir/$video") }
-    if !std.sys.Fs.exists(video)? { fail Stop { why: "there is no $video: run `launch render` first" } }
+    if !std.sys.Fs.exists(video)? { fail Stop { why: "there is no $video: run `cue render` first" } }
     let words: Vec<str> = [dir.clone(), "--mp4", video, "--films", "${home()?}/films"]
     // A browser film has its size in its page, where the checks look for it
     let _ = compile_script(dir)?
@@ -25,7 +25,7 @@ pub fn qa(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process,
 }
 
 pub fn siblings(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { Stop, std.sys.IoError } {
-    let usage = "launch siblings <film> [--films <folder>]"
+    let usage = "cue siblings <film> [--films <folder>]"
     let w = Words { list: args }
     let films = if w.value("--films", usage)? is .Some(path) { absolute(path)? } else { "${home()?}/films" }
     let dir = w.film()?
