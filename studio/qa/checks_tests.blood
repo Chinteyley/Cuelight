@@ -43,6 +43,18 @@ test "a whoosh is judged by its crest, a tap by its start" {
     }
 }
 
+test "a louder sound soon after isn't taken for a quiet one, or for the crest of a whoosh" {
+    for sfx in ["click", "whoosh.short"] {
+        let sheet = SHEET.replace("\"click\"}", "\"$sfx\"}").replace("\"visual\": {\"kind\": \"cut\"}}", "\"visual\": {\"kind\": \"cut\"}}, {\"id\": \"boom\", \"frame\": 100, \"t\": 1.667, \"audio\": {\"sfx\": \"click\"}, \"visual\": {\"kind\": \"cut\"}}")
+        let film = Film.parse(sheet)?
+        let mix = Vec.filled<f32>(144000, 0.0)
+        for (at, level) in [(90u64, 0.08f64), (100, 0.8)] { for i in 0..2400u64 { mix[at * 800 + i] = (level * std.f64.sin(i.to_f64() * 0.26) * std.f64.exp(-i.to_f64() / 400.0)).to_f32() } }
+        let still = Vec.filled<f64>(180, 0.0)
+        let got = Sync.check(film, Motion { level: still.clone(), mean: still, boxes: [[], []] }, Tracks { foley: .Some(mix.clone()), mix, voice: .None, score: .None }, 180, true)
+        assert got.fails == 0
+    }
+}
+
 test "a spoken line whose voice stem is silent fails, whatever else is in the mix" {
     let film = Film.parse(SHEET.replace("{\"sfx\": \"click\"}", "{\"voice\": \"Hi there\"}"))?
     let mix = [(0.4 * std.f64.sin(i.to_f64() * 0.0654)).to_f32() for i in 0..144000]

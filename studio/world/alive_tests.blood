@@ -175,3 +175,28 @@ test "a face with no eyes to turn isn't asked to blink" {
     assert mixamo(2.0).looks(1.15, [glance(1.0, 30.0, 0.0)]).keys.is_empty()
     assert !teddy().looks(1.15, [glance(1.0, 30.0, 0.0)]).keys.is_empty()
 }
+
+test "a leap or a spin takes the feet over from a walk without a snap, and gives them back" {
+    let a = teddy()
+    let walk = a.walk(1.5)
+    let h = a.leap(2.0)
+    for n in 0..2u64 {
+        let last = walk.clone()
+        for i in 0..3700u64 {
+            let t = i.to_f64() / 1000.0
+            let p = walk.clone().with(if n == 0 { h.pose(t) } else { a.spin(t - 0.5, turns: 1.0) })
+            // The push and the flight are as quick as they are; the ends are what must join up
+            let calm = if n == 0 { t < h.leaves() || t > h.lands + 0.1 } else { t < 0.6 || t > 1.8 }
+            for j in 0..2u64 { if calm { assert p.reached[j].1.by.distance(last.reached[j].1.by) < 0.004 } }
+            last = p
+        }
+        for j in 0..2u64 { assert last.reached[j].1.by == walk.reached[j].1.by }
+    }
+}
+
+test "the top of a leap is as high as it says, however small" {
+    for high in [0.0f64, 0.05, 0.1, 0.36, 0.7] {
+        let h = teddy().leap(2.0, high: high)
+        assert h.meets(h.top()).is_some() && h.meets(h.top() + 0.001).is_none()
+    }
+}
