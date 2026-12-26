@@ -122,11 +122,12 @@ fn Plan.perform(mut p: Plan, film: Film, who: Ensemble) fails { Error } {
         }
     }
     if !film.is_muted("melody") {
-        for m in film.melody {
+        for i in 0..film.melody.len() {
+            let m = film.melody[i]
             if m.instrument is .Some(name) { if !is_recorded(name) { p.lead(m.sample, m.dur_sec, m.midi, m.gain, m.pan, name)?; continue } }
             let beat = t.of(m.sample.to_f64())
             if m.instrument is .Some(name) {
-                p.strike(name, t.at(beat), 0.75, Touch { midi: m.midi, hold: m.dur_sec, gain: m.gain / 0.24, pan: if m.pan == 0.0 { .None } else { .Some(m.pan) }, tap: .Some(.MotifTap) })
+                p.tune(t, film.melody, i, name)
             } else {
                 p.hook(t, beat, m, level_at(parts, beat), who)
             }
@@ -140,8 +141,8 @@ priv fn is_recorded(instrument: str) -> bool {
     false
 }
 
-priv const RECORDED: [str; 18] = [
-    "piano", "glock", "marimba", "violins", "violins-spic", "violins-pizz", "violas", "violas-pizz", "cellos", "cellos-spic"
+priv const RECORDED: [str; 21] = [
+    "piano", "glock", "marimba", "vibraphone", "vibraphone-hard", "kalimba", "violins", "violins-spic", "violins-pizz", "violas", "violas-pizz", "cellos", "cellos-spic"
     "horn", "trombone-stab", "trumpet-stab", "clarinet", "clarinet-sus", "bassoon", "bass", "upright"
 ]
 
@@ -543,6 +544,29 @@ fn Plan.hook(mut p: Plan, t: Beats, beat: f64, m: Note, level: u64, who: Ensembl
         }
     }
     if level == 0 { p.strike("glock", at, force * 0.6, n) }
+}
+
+/// Note `i` of a tune the sheet gives to `name` alone. `gain` is how hard it's played, not only how
+/// loud: 0.24 is an even mezzo-forte, and half that is a softer stroke with a softer sound.
+fn Plan.tune(mut p: Plan, t: Beats, notes: Vec<Note>, i: u64, name: str) {
+    let m = notes[i]
+    let beat = t.of(m.sample.to_f64())
+    // The beat leans, the eighths carry, the sixteenths between are lighter, and a line that climbs grows
+    let part = beat - std.f64.floor(beat + 0.05)
+    let force = 0.72 * std.f64.pow(hi(0.01, m.gain / 0.24), 0.74)
+    force *= if part < 0.05 { 1.06 } else if std.f64.abs(part - 0.5) < 0.12 { 1.0 } else { 0.93 }
+    if i > 0 && notes[i - 1].midi < m.midi { force *= 1.03 }
+    // Whoever the sheet names is the soloist: closer than the band, because a room favours some notes over
+    // others and a tune alone shows it. A bar rings until it's struck again. Only a vibraphone has a pedal, so only there `durSec` counts
+    let hold = if !is_struck(name) || name.starts_with("vibraphone") { hi(0.1, m.dur_sec) } else { 0.0 }
+    let release: Option<f64> = .None
+    for k in (i + 1)..notes.len() {
+        if notes[k].midi != m.midi { continue }
+        let gap = (notes[k].sample - m.sample).to_f64() / SR
+        if is_struck(name) && gap > 0.02 && (hold == 0.0 || gap < hold + 0.4) { hold = gap; release = .Some(0.07) }
+        break
+    }
+    p.strike(name, t.at(beat), lo(1.0, force), Touch { midi: m.midi, hold, release, gain: 1.3, room: 0.45, pan: if m.pan == 0.0 { .None } else { .Some(m.pan) }, tap: .Some(.MotifTap), loose: 3.0 })
 }
 
 /// A composed answer to an event: the band hits the chord, or a bright instrument its top note.

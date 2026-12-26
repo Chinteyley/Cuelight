@@ -33,11 +33,12 @@ Write the choice into the treatment's `Audio` line (`treatment.md`).
 
 ### Recorded instruments
 
-The two `live-` palettes play recordings of real players, several per note and loudness, in one measured room. Fetch them once with `cue instruments` (520 MB; all free for commercial films without credit, listed in `SOURCES.txt` beside them). A film that needs them and doesn't have them says so.
+The two `live-` palettes play recordings of real players, several per note and loudness, in one measured room. Fetch them once with `cue instruments` (620 MB; all free for commercial films without credit, listed in `SOURCES.txt` beside them). A film that needs them and doesn't have them says so.
 
 - The arranger, `energy` and `dynamics` work as in any palette. `energy` decides who plays: about 0.3 is snaps, a few piano notes and pizzicato, 0.6 brings the kit, 0.8 and up the whole band. For a build and a drop, put a quiet act right before the payoff.
 - `sections[].drums` takes the seven patterns, not a synth kit name.
-- A note may name a recorded instrument: `piano`, `glock`, `marimba`, `violins`, `violins-spic` (short), `violins-pizz`, `violas`, `violas-pizz`, `cellos`, `cellos-spic`, `horn`, `trombone-stab`, `trumpet-stab`, `clarinet`, `clarinet-sus`, `bassoon`, `bass`, `upright`.
+- A note may name a recorded instrument: `piano`, `marimba`, `vibraphone` (soft mallets), `vibraphone-hard`, `kalimba`, `glock`, `violins`, `violins-spic` (short), `violins-pizz`, `violas`, `violas-pizz`, `cellos`, `cellos-spic`, `horn`, `trombone-stab`, `trumpet-stab`, `clarinet`, `clarinet-sus`, `bassoon`, `bass`, `upright`.
+- **A melody of your own** on one of those is played as a solo over the band. A note's `gain` is how hard it is struck (0.24 is an even mezzo-forte), so vary it to phrase. Fast repeats never use the same stroke twice. `marimba` is at home from F2 to C7, `vibraphone` from A3 to E6, `kalimba` from F3 to about C6, `glock` from C5 up; outside that they are stretched. `durSec`/`durBeats` holds the pedal on a vibraphone; the others ring.
 - The studio's effect names play recordings here too, no two alike, and get louder as the band does. The master keeps the dynamics.
 
 Two films for the **same** product may share a palette when they're a series. Two films for different products should not, unless the brands really share a world.

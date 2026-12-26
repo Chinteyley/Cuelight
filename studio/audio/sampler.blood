@@ -16,6 +16,8 @@ pub struct Played {
     pub reach: f64 = 100.0
     /// Semitones it slides up by over its first third of a second.
     pub glide: f64 = 0.0
+    /// dB above 2 kHz: where a stick lands changes a note's colour a little every time.
+    pub tone: f64 = 0.0
 }
 
 /// Neighbours either side of a point the interpolation reads, before pitching up widens it.
@@ -156,6 +158,12 @@ priv fn played(xs: [f32], t: Recording, p: Played) -> Vec<f32> {
     let out_fade = lo(if ends { 12000.0 } else { 48.0 }, after.to_f64() / 3.0)
     // Cutting into a recording that was already sounding needs a softer start
     let in_fade = if start > 1.0 { hi(48.0, before.to_f64() * 0.6) } else { 24.0 }
+    // Nothing a pitched instrument says is an octave under its note; what's there is the building
+    let floor_hz = if t.key > 1 { midi_hz(t.key.to_f64()) * 0.5 } else { 12.0 }
+    let low: [audio.sfx.Biquad; 2] = [audio.sfx.biquad_highpass(SR, floor_hz, 0.707), audio.sfx.biquad_highpass(SR, floor_hz, 0.707)]
+    let lift = db(p.tone) - 1.0
+    let dark = 1.0 - std.f64.exp(-std.f64.TAU * 2000.0 / SR)
+    let under: [f64; 2] = [0.0, 0.0]
     let plain = p.step == 1.0 && p.glide == 0.0 && start == std.f64.floor(start)
     let pos = start
     for i in 0..n {
@@ -177,8 +185,12 @@ priv fn played(xs: [f32], t: Recording, p: Played) -> Vec<f32> {
             let u = lo(1.0, k / arrive)
             g *= p.swell + (1.0 - p.swell) * u * u
         }
-        out[i * 2] = (l.to_f64() * g).to_f32()
-        out[i * 2 + 1] = (r.to_f64() * g).to_f32()
+        let both: [f32; 2] = [l, r]
+        for c in 0..2u64 {
+            let x = low[c].step(both[c].to_f64())
+            under[c] += dark * (x - under[c])
+            out[i * 2 + c] = ((x + (x - under[c]) * lift) * g).to_f32()
+        }
         pos += if p.glide == 0.0 { p.step } else {
             let u = std.f64.clamp((k - before.to_f64()) / (0.3 * SR), 0.0, 1.0)
             p.step * std.f64.exp2(p.glide * (u - 1.0 + std.f64.sin(u * std.f64.PI) * 0.2) / 12.0)

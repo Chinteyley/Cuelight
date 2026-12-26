@@ -1,10 +1,10 @@
 /// `cue instruments`: the recordings behind the live palettes, fetched once into the cache folder.
 ///
-/// Every file is pinned: a git commit or a zip's sha256 says which one, and the sha256 of what
+/// Every file is pinned: a git commit or an archive's sha256 says which one, and the sha256 of what
 /// arrives has to be the one it was measured with. Only then is it cut, into a WAV the engine reads.
 namespace studio.cli
 
-priv const NO_INSTRUMENTS: str = "this film plays recorded instruments, and they aren't on this machine yet. Run `cue instruments` once: it downloads 520 MB and keeps 460 MB in the cache folder"
+priv const NO_INSTRUMENTS: str = "this film plays recorded instruments, and they aren't on this machine yet. Run `cue instruments` once: it downloads 620 MB and keeps 540 MB in the cache folder"
 
 /// Files ffmpeg cuts in one go.
 priv const CUTS: u64 = 24
@@ -45,13 +45,13 @@ priv fn fetch_group(archive: studio.audio.Archive, g: studio.audio.Group, source
         }
         download(wanted)?
     } else {
-        let zip = "$raw/${source.name}.zip"
+        let packed = "$raw/${source.name}.archive"
         let dir = "$raw/${source.name}"
-        if !std.sys.Fs.exists(zip)? {
+        if !std.sys.Fs.exists(packed)? {
             std.sys.Fs.make_dir_all(dir)?
-            download([(source.url.clone(), zip.clone())])?
-            if std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read(zip)?)) != source.sha256 { delete(zip); fail Stop { why: "${source.url} isn't the file it was; nothing was kept" } }
-            let done = quiet("unzip", ["-q", "-o", zip.clone(), "-d", dir.clone()])
+            download([(source.url.clone(), packed.clone())])?
+            if std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read(packed)?)) != source.sha256 { delete(packed); fail Stop { why: "${source.url} isn't the file it was; nothing was kept" } }
+            let done = quiet("tar", ["-xf", packed.clone(), "-C", dir.clone()])
             if !done.ok { fail Stop { why: "couldn't open ${source.url}: ${done.err.trim()}" } }
         }
         for id in g.from..g.until { files.push("$dir/${archive.paths[id]}") }
@@ -90,7 +90,7 @@ priv fn download(wanted: Vec<(str, str)>) needs { std.sys.Process } fails { Stop
     for i in 0..wanted.len() {
         // Each file is its own request, so each needs its own settings
         if i > 0 { config.push("next\n") }
-        config.push("silent\nshow-error\nfail\nlocation\ngloboff\nretry = 4\nmax-time = 600\nproto = \"=https\"\nurl = ${curl_quoted(wanted[i].0)}\noutput = ${curl_quoted(wanted[i].1)}\n")
+        config.push("silent\nshow-error\nfail\nlocation\ngloboff\nretry = 5\nretry-all-errors\nconnect-timeout = 20\nspeed-limit = 1000\nspeed-time = 30\nmax-time = 600\nproto = \"=https\"\nurl = ${curl_quoted(wanted[i].0)}\noutput = ${curl_quoted(wanted[i].1)}\n")
     }
     let child = std.sys.spawn_stdin(c) catch { std.sys.IoError { kind, .. } => fail Stop { why: "can't run curl: $kind" } }
     child.write_all(std.bytes.of_str(config)) catch { std.sys.IoError { .. } => {} }
