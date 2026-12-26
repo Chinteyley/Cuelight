@@ -1,0 +1,111 @@
+/// Holding a film's cue sheet and scene to the direction it declares. A direction that contradicts
+/// itself never compiles (`cues.read_direction`); what a film does against its own rules only warns,
+/// because it may be about to change either.
+namespace studio.cli
+
+fn direction_rules(mut r: Report, s: Script, dir: str) needs { std.sys.Fs, std.sys.Env } fails { Stop, std.sys.IoError } {
+    if !s.sheet.direction.declared { return }
+    keeps_direction(mut r, s, film_code(dir)?, toolkit_parts()?)?
+}
+
+/// The scene's Blood, without its comments: a rule may be named there.
+priv fn film_code(dir: str) -> str needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let out = ""
+    for name in names_in("$dir/scene")? { if name.ends_with(".blood") { for line in read_text("$dir/scene/$name")?.split("\n") { out.push(line.split("//")[0]); out.push("\n") } } }
+    out
+}
+
+/// Every part a scene can call, as `glass_wipe` or `Take.orbit`.
+priv fn toolkit_parts() -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { Stop, std.sys.IoError } {
+    let named = pattern("(?m)^pub fn ([A-Za-z_.]+)")?
+    let out: Vec<str> = []
+    for package in ["kit", "world"] {
+        let folder = "${home()?}/studio/$package"
+        for f in names_in(folder)? {
+            if !f.ends_with(".blood") || f.ends_with("_tests.blood") { continue }
+            let text = read_text("$folder/$f")?
+            for c in named.captures_all(text) { out.push(c.text(text, 1) ?? "") }
+        }
+    }
+    out
+}
+
+/// What a word in `never` is called in the toolkit, where that isn't the word itself.
+priv fn called(word: str) -> Vec<str> {
+    match word {
+        "particles" | "confetti" | "sparks" => ["spray", "scatter", "gather", "reform"]
+        "bounce" => ["spring"]
+        "fade" | "crossfade" => ["dissolve"]
+        "handheld" | "shake" => ["handheld"]
+        "gradient" | "gradients" => ["gradient", "duotone"]
+        _ => [word.clone()],
+    }
+}
+
+/// The parts a word forbids that `code` calls. `.None` when no part goes by that name, so only eyes
+/// can tell.
+fn forbidden(word: str, parts: [str], code: str) -> Option<Vec<str>> fails { Stop } {
+    let known = false
+    let used: Vec<str> = []
+    for name in called(std.text.lower(word.trim()).replace(" ", "_").replace("-", "_")) {
+        for part in parts {
+            let own = part.split(".")
+            let call = own[own.len() - 1]
+            if call != name && !one_of(call.split("_"), name) { continue }
+            known = true
+            // `kit.push(mut c, …)` is a cut and `out.push(x)` is a list
+            let before = if own.len() > 1 { "\\." } else { "(?:^|[^.\\w]|kit\\.|world\\.)" }
+            let after = if one_of(["push", "gather", "scatter"], call) { "\\(mut " } else { "\\(" }
+            if regex.is_match(pattern("$before$call$after")?, code) && !one_of(used, call) { used.push(call.clone()) }
+        }
+    }
+    if known { .Some(used) } else { .None }
+}
+
+/// The joins in `kit/cuts.blood` and the word each goes by in `cuts`.
+priv const JOINS: [(str, str); 10] = [("push", "push"), ("wipe", "wipe"), ("iris", "iris"), ("match_cut", "match"), ("dissolve_to", "dissolve"), ("melt_to", "melt"), ("whip_to", "whip"), ("zoom_through", "zoom"), ("glass_wipe", "glass"), ("turn_page", "page")]
+
+fn keeps_direction(mut r: Report, s: Script, code: str, parts: [str]) fails { Stop } {
+    let d = s.sheet.direction
+    for (key, value, why) in [
+        ("because", d.because, "name the product fact it comes from, or it is decoration")
+        ("frameTell", d.frame_tell, "say how to know this film from one frame")
+        ("secondTell", d.second_tell, "say how to know it from one second of movement"),
+    ] { if value.trim() == "" { r.warns("direction.$key is empty — $why (treatment.md)") } }
+
+    if (d.hand.hold > 1 || d.hand.force != cues.Force.Ease) && code != "" {
+        if !code.contains("direction") {
+            r.warns("direction: the scene never asks s.film.direction, so it can't hold ${d.hand.hold} or move by ${d.hand.force.name()} — start paint with `let at = s.film.direction.at(at)`")
+        } else if d.hand.force != cues.Force.Ease {
+            let own: Vec<str> = []
+            for call in ["land", "leave", "ease", "spring", "chase", "fall"] {
+                // `direction.land(` is the film's own; `kit.land(` and a bare `land(` are everyone's
+                if regex.is_match(pattern("(?:^|[^.\\w]|kit\\.)$call\\(")?, code) { own.push(call.clone()) }
+            }
+            if !own.is_empty() { r.warns("direction.force is ${d.hand.force.name()}, but the scene also moves by ${std.text.join(own, ", ")} — use s.film.direction.land and leave") }
+        }
+    }
+
+    let by_eye: Vec<str> = []
+    for word in d.never {
+        if word.trim() == "" { continue }
+        let heard = [e.id.clone() for e in s.sheet.events if text_at(e.audio, "sfx") == word || text_at(e.audio, "sfx").starts_with("$word.")]
+        if !heard.is_empty() { r.warns("direction.never \"$word\": heard at ${std.text.join(heard, ", ")}") }
+        match forbidden(word, parts, code)? {
+            .Some(used) => { if !used.is_empty() { r.warns("direction.never \"$word\": the scene calls ${std.text.join(used, ", ")}") } }
+            .None => { if heard.is_empty() && !word.contains(".") { by_eye.push(word.clone()) } }
+        }
+    }
+    if !by_eye.is_empty() { r.lines.push("LINT NOTE direction.never: only eyes can check ${std.text.join(by_eye, "; ")}") }
+
+    if !d.cuts.is_empty() {
+        for (call, word) in JOINS {
+            if d.cuts.any({ c => std.text.lower(c).contains(word) }) { continue }
+            if regex.is_match(pattern("(?:^|[^.\\w]|kit\\.)$call\\(mut ")?, code) { r.warns("direction.cuts: the scene joins shots with $call, which isn't one of ${std.text.join(d.cuts, ", ")}") }
+        }
+    }
+    if d.broken is .Some(b) {
+        let payoff = text_at(s.raw, "treatment.payoff")
+        if payoff != "" && payoff != b.event { r.warns("direction.break is on \"${b.event}\", but the payoff is \"$payoff\" — the one broken rule is what makes a payoff land") }
+    }
+}

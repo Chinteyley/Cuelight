@@ -1,0 +1,304 @@
+/// The rules one film sets itself: how often a new picture comes, what moves things, what the
+/// camera may do, which inks it owns and what it never does. `cues.json` says them once, under
+/// `direction`; scenes move by them (`kit`), and `cue lint` and `cue qa` hold the film to them.
+///
+/// ```json
+/// "direction": {
+///   "name": "Twelve", "because": "things in this shop are handled", "from": "table-top puppets",
+///   "hold": 5, "force": "pose", "camera": "nudge", "inks": ["#2B4C7E", "#F2E8D5"],
+///   "cuts": ["popin"], "never": ["dissolve", "glass"],
+///   "break": { "event": "win", "rule": "hold", "to": 1 }
+/// }
+/// ```
+namespace cues
+
+/// What moves things. Each has its own numbers, in metres and seconds, because a sign that hangs
+/// on a short chain and one on a long rope are two different films.
+@derive(Copy, Eq, Show)
+pub enum Force {
+    /// A steady hand: starts and stops softly.
+    Ease
+    /// A puppet between pictures: wind-up, stretch, past it, rest, and nothing in between.
+    Pose
+    /// An escapement: `strokes` jerks a beat, each ending on the music.
+    Clockwork { strokes: f64 }
+    /// Something hanging `length` metres under a moving hand. `damping` is the share of a full stop.
+    Swing { length: f64, damping: f64 }
+    /// A ball let go on a ramp of `slope` degrees.
+    Roll { slope: f64 }
+    /// Shoved once, then only friction (`grip`: 0.05 ice, 0.35 wood).
+    Slide { grip: f64 }
+    /// There, and in the next picture elsewhere.
+    Step
+}
+
+pub const FORCES: str = "ease, pose, clockwork, swing, roll, slide, step"
+
+/// The rule a film breaks once, so that its payoff lands.
+pub struct Break {
+    pub event: str
+    pub rule: str
+    pub to: str
+    /// From the event to its end, or to the end of its act when it has no length.
+    pub from_frame: i64
+    pub to_frame: i64
+    /// The film's hand meanwhile.
+    pub hand: Hand
+}
+
+/// How things move at one moment: what scenes ask, through `kit`'s `at`, `land` and `leave`.
+@derive(Copy)
+pub struct Hand {
+    /// Frames each picture stays.
+    pub hold: i64
+    pub force: Force
+    pub fps: f64
+    pub beat_sec: f64
+    /// How wide the frame's short side is in the story's own world.
+    pub metres: f64
+}
+
+pub struct Direction {
+    /// Whether the film wrote one. Without it every rule is what films did before there were any.
+    pub declared: bool
+    pub name: str
+    /// The product fact this comes from, the field it borrows from, the limit it accepts.
+    pub because: str
+    pub from: str
+    pub limit: str
+    pub hand: Hand
+    /// The share of a frame the shutter is open, when the film says.
+    pub shutter: Option<f64>
+    pub space: str
+    pub camera: str
+    pub lens: Option<f64>
+    pub light: Direction.Light
+    pub materials: Vec<str>
+    pub inks: Vec<u32>
+    pub lettering: str
+    pub words: str
+    pub cuts: Vec<str>
+    pub sound: Vec<str>
+    pub humour: str
+    pub never: Vec<str>
+    /// How to know the film from one frame, and from one second.
+    pub frame_tell: str
+    pub second_tell: str
+    pub broken: Option<Break>
+    /// Where the count of held pictures starts again: every event, so a hit is never shown late, and
+    /// the end of a break in the hold, so no picture from before it comes back.
+    pub starts: Vec<i64>
+    /// As written.
+    pub raw: std.json.Value
+}
+
+pub struct Direction.Light {
+    /// Degrees round from the camera: negative is left.
+    pub side: Option<f64>
+    pub kelvin: Option<f64>
+    pub sources: Option<f64>
+}
+
+pub fn Direction.none(fps: f64, beat_sec: f64) -> Direction {
+    Direction {
+        declared: false, name: "", because: "", from: "", limit: ""
+        hand: Hand { hold: 1, force: .Ease, fps, beat_sec, metres: 1.0 }
+        shutter: .None, space: "", camera: "", lens: .None, light: Direction.Light { side: .None, kelvin: .None, sources: .None }
+        materials: [], inks: [], lettering: "", words: "", cuts: [], sound: [], humour: "", never: []
+        frame_tell: "", second_tell: "", broken: .None, starts: [], raw: .Null
+    }
+}
+
+/// The hand at `frame`: the film's own, or what the break puts in its place.
+pub fn Direction.hand_at(d: Direction, frame: i64) -> Hand {
+    if d.broken is .Some(b) { if frame >= b.from_frame && frame < b.to_frame { return b.hand } }
+    d.hand
+}
+
+/// The first frame of the picture that shows at `frame`.
+pub fn Direction.picture(d: Direction, frame: i64) -> i64 {
+    let hold = d.hand_at(frame).hold
+    if hold <= 1 { return frame }
+    let from: i64 = 0
+    for s in d.starts { if s <= frame { from = s } else { break } }
+    from + (frame - from) / hold * hold
+}
+
+pub fn Force.name(f: Force) -> str {
+    match f { .Ease => "ease", .Pose => "pose", .Clockwork { .. } => "clockwork", .Swing { .. } => "swing", .Roll { .. } => "roll", .Slide { .. } => "slide", .Step => "step" }
+}
+
+priv fn plain_force(name: str) -> Option<Force> {
+    match name {
+        "ease" => .Some(.Ease), "pose" => .Some(.Pose), "step" => .Some(.Step)
+        "clockwork" => .Some(.Clockwork { strokes: 4.0 })
+        "swing" => .Some(.Swing { length: 0.25, damping: 0.2 })
+        "roll" => .Some(.Roll { slope: 12.0 })
+        "slide" => .Some(.Slide { grip: 0.35 })
+        _ => .None,
+    }
+}
+
+priv const KEYS: [str; 24] = [
+    "name", "because", "from", "limit", "hold", "force", "metres", "shutter", "space", "camera", "lens", "light", "materials", "inks", "type", "words", "cuts", "sound", "humour", "never", "frameTell", "secondTell", "break", "chance",
+]
+
+/// Reads the `direction` in `raw`. `path` is where that is, for messages. The break needs the
+/// compiled events and acts. A direction that contradicts itself is an error; one the film doesn't
+/// follow is for lint and QA to say.
+pub fn read_direction(raw: std.json.Value, path: str, fps: f64, beat_sec: f64, total_frames: i64, events: [Sheet.Event], acts: [Sheet.Act]) -> Direction fails { Error } {
+    let out = Direction.none(fps, beat_sec)
+    for e in events { if out.starts.is_empty() || out.starts[out.starts.len() - 1] != e.frame { out.starts.push(e.frame) } }
+    let o = object(raw, "direction", path)?
+    if o.is_null() { return out }
+    let at = at_key(path, "direction")
+    known(o, at, KEYS)?
+    out.declared = true
+    out.raw = o.clone()
+    out.name = text(o, "name", at)? ?? ""
+    out.because = text(o, "because", at)? ?? ""
+    out.from = text(o, "from", at)? ?? ""
+    out.limit = text(o, "limit", at)? ?? ""
+    out.space = text(o, "space", at)? ?? ""
+    out.camera = text(o, "camera", at)? ?? ""
+    out.lettering = text(o, "type", at)? ?? ""
+    out.words = text(o, "words", at)? ?? ""
+    out.humour = text(o, "humour", at)? ?? ""
+    out.frame_tell = text(o, "frameTell", at)? ?? ""
+    out.second_tell = text(o, "secondTell", at)? ?? ""
+    out.materials = texts(o, "materials", at)?
+    out.cuts = texts(o, "cuts", at)?
+    out.sound = texts(o, "sound", at)?
+    out.never = texts(o, "never", at)?
+    out.lens = num(o, "lens", at)?
+    let light = object(o, "light", at)?
+    known(light, "$at.light", ["side", "kelvin", "sources"])?
+    out.light = Direction.Light { side: num(light, "side", "$at.light")?, kelvin: num(light, "kelvin", "$at.light")?, sources: num(light, "sources", "$at.light")? }
+    if num(o, "hold", at)? is .Some(n) { out.hand.hold = holds(n, fps, "$at.hold")? }
+    out.hand.force = read_force(o, at)? ?? .Ease
+    if num(o, "metres", at)? is .Some(n) {
+        if n <= 0.0 { fail Error { at: "$at.metres", message: "write how many metres the frame's short side spans in the story's world, like 0.4 for a table top" } }
+        out.hand.metres = n
+    }
+    if num(o, "shutter", at)? is .Some(n) {
+        if n < 0.0 || n > 1.0 { fail Error { at: "$at.shutter", message: "write the share of a frame the shutter stays open, 0 to 1" } }
+        if n > 0.0 && out.hand.hold > 1 { fail Error { at: "$at.shutter", message: "a picture held for ${out.hand.hold} frames has nothing to blur; write 0, or hold 1" } }
+        out.shutter = .Some(n)
+    }
+    let inks = texts(o, "inks", at)?
+    for i in 0..inks.len() {
+        let .Some(c) = rgb(inks[i]) else { fail Error { at: "$at.inks[$i]", message: "\"${inks[i]}\" is not a colour; write it like \"#FF4C3B\"" } }
+        out.inks.push(c)
+    }
+    if out.hand.force is .Pose && out.hand.hold == 1 { fail Error { at: "$at.hold", message: "poses need pictures that hold; write a hold of 2 or more, like 5, or another force" } }
+    if out.cuts.len() > 1 && out.cuts.contains("none") { fail Error { at: "$at.cuts", message: "\"none\" and other cuts can't both be true" } }
+    out.agrees(at)?
+    out.broken = out.read_break(o, at, fps, total_frames, events, acts)?
+    if out.broken is .Some(b) { if b.rule == "hold" && !out.starts.contains(b.to_frame) { out.starts.push(b.to_frame); out.starts.sort() } }
+    out
+}
+
+/// A film can't be made of what it never does.
+priv fn Direction.agrees(d: Direction, at: str) fails { Error } {
+    for i in 0..d.never.len() {
+        let word = std.text.lower(d.never[i].trim())
+        if word == "" { continue }
+        let where = if word == d.hand.force.name() { "force" } else if word == std.text.lower(d.camera) { "camera" } else if lists(d.cuts, word) { "cuts" } else if lists(d.materials, word) { "materials" } else if lists(d.sound, word) { "sound" } else { "" }
+        if where != "" { fail Error { at: "$at.never[$i]", message: "\"${d.never[i]}\" is also this film's $where; take it out of one of them" } }
+    }
+}
+
+priv fn lists(items: [str], word: str) -> bool {
+    for x in items { if std.text.lower(x) == word { return true } }
+    false
+}
+
+priv fn holds(n: f64, fps: f64, at: str) -> i64 fails { Error } {
+    let allowed = ""
+    for h in [1.0f64, 2.0, 3.0, 4.0, 5.0, 6.0, 10.0, 12.0] {
+        // A second must be a whole number of pictures, or some would stay longer than others
+        if fps % h != 0.0 { continue }
+        if n == h { return h.to_i64() }
+        allowed.push(if allowed == "" { "${h.to_i64()}" } else { ", ${h.to_i64()}" })
+    }
+    fail Error { at: at.clone(), message: "a picture holds for $allowed frames at ${fps.to_i64()} fps, not ${js_number(n)}" }
+}
+
+priv fn read_force(o: std.json.Value, at: str) -> Option<Force> fails { Error } {
+    let .Some(v) = field(o, "force") else { return .None }
+    let own = if v.is_object() { text(v, "law", "$at.force")? ?? "" } else { text(o, "force", at)? ?? "" }
+    let .Some(force) = plain_force(own) else {
+        fail Error { at: "$at.force", message: if own == "" { "say which \"law\" it is: $FORCES" } else { "\"$own\" is not a force; use one of $FORCES" } }
+    }
+    if !v.is_object() { return .Some(force) }
+    let path = "$at.force"
+    .Some(match force {
+        .Clockwork { strokes } => { known(v, path, ["law", "strokes"])?; .Clockwork { strokes: above(v, "strokes", path, strokes)? } }
+        .Swing { length, damping } => { known(v, path, ["law", "length", "damping"])?; .Swing { length: above(v, "length", path, length)?, damping: std.f64.min(above(v, "damping", path, damping)?, 0.95) } }
+        .Roll { slope } => { known(v, path, ["law", "slope"])?; .Roll { slope: std.f64.min(above(v, "slope", path, slope)?, 90.0) } }
+        .Slide { grip } => { known(v, path, ["law", "grip"])?; .Slide { grip: above(v, "grip", path, grip)? } }
+        _ => { known(v, path, ["law"])?; force }
+    })
+}
+
+priv fn above(o: std.json.Value, key: str, path: str, usual: f64) -> f64 fails { Error } {
+    let n = num(o, key, path)? ?? usual
+    if n > 0.0 { return n }
+    fail Error { at: at_key(path, key), message: "write a number above 0, like $usual" }
+}
+
+priv const RULES: [str; 12] = ["hold", "force", "camera", "inks", "cuts", "light", "materials", "type", "words", "sound", "never", "shutter"]
+
+priv fn Direction.read_break(d: Direction, o: std.json.Value, dir: str, fps: f64, total_frames: i64, events: [Sheet.Event], acts: [Sheet.Act]) -> Option<Break> fails { Error } {
+    let b = object(o, "break", dir)?
+    if b.is_null() { return .None }
+    let at = "$dir.break"
+    known(b, at, ["event", "rule", "to"])?
+    let id = text(b, "event", at)? ?? ""
+    let hit: Option<u64> = .None
+    let ids: Vec<str> = []
+    for i in 0..events.len() { ids.push(events[i].id.clone()); if events[i].id == id { hit = .Some(i) } }
+    let .Some(i) = hit else { fail Error { at: "$at.event", message: unknown("event", id, ids) } }
+    let rule = text(b, "rule", at)? ?? ""
+    if !lists(RULES, rule) { fail Error { at: "$at.rule", message: unknown("rule", rule, RULES) } }
+    if field(o, rule).is_none() { fail Error { at: "$at.rule", message: "the direction has no \"$rule\", so there is nothing to break; declare it first" } }
+    let to = match field(b, "to") { .Some(v) => match v { .Number { value } => value.text.clone(), .Str { value } => value.clone(), _ => "" }, .None => "" }
+    if to == "" { fail Error { at: "$at.to", message: "say what takes its place" } }
+    let hand = d.hand
+    if rule == "hold" {
+        let n = holds(std.num.parse_f64(to) ?? 0.0, fps, "$at.to")?
+        hand.hold = n
+        if n == d.hand.hold { fail Error { at: "$at.to", message: "the film already holds $n; a break has to change something" } }
+    }
+    if rule == "force" {
+        let .Some(f) = plain_force(to) else { fail Error { at: "$at.to", message: "\"$to\" is not a force; use one of $FORCES" } }
+        hand.force = f
+        if to == d.hand.force.name() { fail Error { at: "$at.to", message: "the film already moves by $to; a break has to change something" } }
+    }
+    if rule == "camera" && to == d.camera { fail Error { at: "$at.to", message: "the camera is already \"$to\"; a break has to change something" } }
+    let e = events[i]
+    let end = e.end_frame
+    if e.dur_frames <= 0 {
+        end = total_frames
+        for a in acts { if a.from_frame <= e.frame && a.to_frame > e.frame { end = a.to_frame; break } }
+    }
+    .Some(Break { event: move id, rule: move rule, to: move to, from_frame: e.frame, to_frame: end, hand })
+}
+
+/// Fails on a key nobody reads, which is a rule the film would silently not have.
+priv fn known(o: std.json.Value, at: str, keys: [str]) fails { Error } {
+    let .Object { keys: written, .. } = o else { return }
+    for i in 0..written.len() { if !keys.any({ k => k == written[i] }) { fail Error { at: "$at.${written[i]}", message: unknown("key", written[i], keys) } } }
+}
+
+priv fn rgb(s: str) -> Option<u32> {
+    let digits = if s.starts_with("#") { s[1..s.len()] } else if s.starts_with("0x") { s[2..s.len()] } else { return .None }
+    if digits.len() != 6 { return .None }
+    let out: u32 = 0
+    for i in 0..6 {
+        let c = digits.byte(i)
+        let n: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None }
+        out = out * 16 + n.to_u32()
+    }
+    .Some(out)
+}

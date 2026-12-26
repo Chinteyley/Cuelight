@@ -29,6 +29,8 @@ pub struct Film {
     /// How loud each stem is on every frame. Reads 0 until `cue audio` has run.
     pub tel: cues.Tel
     pub sheet: cues.Sheet
+    /// How this film moves, from `direction` in `cues.json`.
+    pub direction: kit.Direction
     pub w: f64
     pub h: f64
 }
@@ -57,13 +59,22 @@ pub fn run<S>(setup: (move Film) -> Result<S, cues.Error>, paint: (S, cues.Time,
     try {
         let ask = Ask.read(std.os.args())?
         if ask.draft { world.World.rough() }
-        world.World.shutter(ask.how.shutter)
         let film = load()?
+        if !ask.shuttered { ask.how.shutter = film.sheet.direction.shutter ?? ask.how.shutter }
+        let open = ask.how.shutter
+        world.World.shutter(open)
+        let rules = film.sheet.direction.clone()
         let format = draw.Format { w: film.w.to_u32(), h: film.h.to_u32(), fps: film.sheet.fps, frames: film.sheet.total_frames }
         let marks = Marks.new(film.sheet)
         for path in fonts()? { draw.load_font(path)? }
         let scene = setup(move film)?
-        ask.run(format, marks, scene, paint)?
+        if rules.declared {
+            // A held picture is a still: a 3D shot in it must not blur towards the next
+            ask.run(format, marks, scene) { s, at, mut c =>
+                world.World.shutter(if rules.hand_at(at.frame).hold > 1 { 0.0 } else { open })
+                paint(s, at, mut c)
+            }?
+        } else { ask.run(format, marks, scene, paint)? }
         0
     } catch {
         cues.Error { at, message } => { std.sys.Stdio.eprintln("$at: $message"); 1 }
@@ -99,7 +110,8 @@ priv fn load() -> Film needs { std.sys.Fs } fails { cues.Error, std.sys.IoError,
     let sheet = cues.compile(source, voice_manifest: manifest, voice_files: takes, track_feel: feel)?
     let top = std.json.Value.parse(source) catch { _ => { fail cues.Error { at: "cues.json", message: "not valid JSON" } } }
     let tel = text_or_empty("assets/telemetry.json")?
-    Film { cue: cues.Cue.new(sheet), tel: telemetry(tel)?, w: side(top, "width")?, h: side(top, "height")?, sheet }
+    let (w, h) = (side(top, "width")?, side(top, "height")?)
+    Film { cue: cues.Cue.new(sheet), tel: telemetry(tel)?, w, h, direction: kit.Direction.new(sheet.direction.clone(), std.f64.min(w, h)), sheet }
 }
 
 priv fn side(top: std.json.Value, key: str) -> f64 fails { cues.Error } {

@@ -24,6 +24,14 @@ pub fn Sheet.to_json(s: Sheet) -> str {
     if s.loops { o.bool("loop", true) }
     o.key("treatment")
     o.value(s.treatment)
+    if s.direction.declared { o.key("direction"); o.value(s.direction.raw) }
+    if s.direction.broken is .Some(b) {
+        o.key("directionBreak")
+        o.open('{')
+        o.int("fromFrame", b.from_frame)
+        o.int("toFrame", b.to_frame)
+        o.close('}')
+    }
     o.acts("acts", "actMap", s)
     o.events("events", "eventMap", s)
     o.key("score")

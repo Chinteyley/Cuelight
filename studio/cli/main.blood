@@ -17,6 +17,7 @@ pub fn main() -> u8 {
                 "still" => still(move rest)?,
                 "sheet" => sheet(move rest)?,
                 "render" => provide { std.tasks.PoolTasks } { render(move rest)? },
+                "pitch" => provide { std.tasks.PoolTasks } { pitch(move rest)? },
                 "parts" => parts(move rest)?,
                 "lint" => lint(move rest)?,
                 "cues" => cues(move rest)?,
@@ -57,6 +58,8 @@ priv const HELP: str = "cue <command> <film folder>
   render <film> [--out out.mp4]
   render <film> --draft | --from T --to T      a quick look, .build/preview.mp4
   render <film> --fresh                        draw all of it, also what hasn't changed since the last render
+  pitch  <film> [--at T] [--only N] [--draft]  one moment in six directions, side by side, pitch/grid.mp4
+  pitch  <film> --take N [--sound M]           writes the chosen direction into cues.json
   parts  [kit | kit.window]     what a scene can draw with
 
   cues     <film>               compile cues.json

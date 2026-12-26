@@ -1,0 +1,255 @@
+/// Whether the finished film keeps the direction it declared: how long its pictures hold, what the
+/// camera does, which inks are on screen, how its shots change. It only ever warns, and only a film
+/// that declares a direction is asked.
+namespace studio.qa
+
+/// The declared rules that a decoded picture can answer for.
+pub struct Film.Direction {
+    pub hold: i64
+    pub camera: str
+    pub inks: Vec<[f64; 3]>
+    pub cuts: Vec<str>
+    /// The one rule that goes, what takes its place, and when.
+    pub rule: str
+    pub to: str
+    pub from_frame: i64
+    pub to_frame: i64
+    /// The frames where the count of held pictures starts again: each event, and the end of a break.
+    pub starts: Vec<i64>
+}
+
+priv fn read_direction(v: std.json.Value, move starts: Vec<i64>) -> Option<Film.Direction> {
+    let .Some(d) = part(v, "direction") else { return .None }
+    let out = Film.Direction { hold: whole(d, "hold", 1), camera: std.text.lower(text(d, "camera")), inks: [], cuts: strings(d, "cuts"), rule: "", to: "", from_frame: 0, to_frame: 0, starts: move starts }
+    for s in strings(d, "inks") {
+        out.inks.push(parts_of(std.num.parse_i64_radix(s.replace("#", "").replace("0x", ""), 16) ?? 0))
+    }
+    if part(d, "break") is .Some(b) {
+        out.rule = text(b, "rule")
+        if part(b, "to") is .Some(x) { out.to = x.as_str() ?? fix(x.as_f64() ?? 0.0, 0) }
+    }
+    if part(v, "directionBreak") is .Some(b) { out.from_frame = whole(b, "fromFrame", 0); out.to_frame = whole(b, "toFrame", 0) }
+    if out.rule == "hold" { out.starts.push(out.to_frame) }
+    .Some(out)
+}
+
+priv fn strings(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if part(v, key) is .Some(xs) { if xs.is_array() { for i in 0..xs.len() { if xs.at_view(i) is .Some(x) { if x.as_str() is .Some(s) { out.push(s) } } } } }
+    out
+}
+
+/// Whether `frame` is where the film lets `rule` go.
+priv fn breaks(d: Film.Direction, rule: str, frame: u64) -> bool {
+    d.rule == rule && frame.to_i64() >= d.from_frame && frame.to_i64() < d.to_frame
+}
+
+/// Per frame: whether the film's own count puts a new picture there.
+priv fn due(d: Film.Direction, frames: u64) -> Vec<bool> {
+    let out: Vec<bool> = []
+    let from: u64 = 0
+    for i in 0..frames {
+        if d.starts.contains(i.to_i64()) { from = i }
+        let hold = if breaks(d, "hold", i) { std.num.parse_u64(d.to) ?? 1 } else { d.hold.to_u64() }
+        out.push((i - from) % std.num.max(hold, 1) == 0)
+    }
+    out
+}
+
+/// Whether the camera's rule can be measured, which costs a pass of optical flow.
+priv fn measures_camera(d: Film.Direction) -> bool {
+    for word in ["locked", "nudge", "rail"] { if d.camera.starts_with(word) { return true } }
+    false
+}
+
+/// Per frame: whether a new picture came, by how much of the frame changed. A codec never repeats a
+/// held picture exactly, so what counts is measured against the film's own moves.
+pub fn new_pictures(mean: [f64]) -> Vec<bool> {
+    if mean.len() == 0 { return [] }
+    let bar = std.f64.max(0.0004, 0.12 * percentile(mean, 95.0))
+    [x > bar for x in mean]
+}
+
+/// The usual number of frames from one new picture to the next, and how many of the gaps have it.
+/// `.None` when too little moves to say. Only gaps that lie in `counted` are used.
+pub fn usual_gap(fresh: [bool], counted: u64 -> bool) -> Option<(u64, f64)> {
+    let gaps = Vec.filled<u64>(16, 0)
+    let n: u64 = 0
+    let last: Option<u64> = .None
+    for i in 0..fresh.len() {
+        if !counted(i) { last = .None; continue }
+        if !fresh[i] { continue }
+        // A longer wait is the film resting, not its cadence
+        if last is .Some(from) { if i - from < 16 { gaps[i - from] += 1; n += 1 } }
+        last = .Some(i)
+    }
+    if n < 8 { return .None }
+    let best: u64 = 1
+    for g in 1..16 { if gaps[g] > gaps[best] { best = g } }
+    .Some((best, gaps[best].to_f64() / n.to_f64()))
+}
+
+priv fn linear(v: f64) -> f64 { if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) } }
+
+/// Two inks printed over each other: each lets through its share of the light.
+priv fn over(a: [f64; 3], b: [f64; 3]) -> [f64; 3] { from_light(linear(a[0]) * linear(b[0]), linear(a[1]) * linear(b[1]), linear(a[2]) * linear(b[2])) }
+
+priv fn oklab(c: [f64; 3]) -> [f64; 3] { from_light(linear(c[0]), linear(c[1]), linear(c[2])) }
+
+/// OKLab of linear light.
+priv fn from_light(r: f64, g: f64, b: f64) -> [f64; 3] {
+    let l = std.f64.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    let m = std.f64.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    let s = std.f64.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s, 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s]
+}
+
+/// How far apart two colours (0xRRGGBB) look: 0.02 is just seen, 1 is black and white.
+pub fn colour_gap(a: u32, b: u32) -> f64 {
+    let (x, y) = (oklab(parts_of(a.to_i64())), oklab(parts_of(b.to_i64())))
+    std.f64.sqrt((x[0] - y[0]) * (x[0] - y[0]) + (x[1] - y[1]) * (x[1] - y[1]) + (x[2] - y[2]) * (x[2] - y[2]))
+}
+
+priv fn parts_of(rgb: i64) -> [f64; 3] { [(rgb / 65536).to_f64() / 255.0, (rgb / 256 % 256).to_f64() / 255.0, (rgb % 256).to_f64() / 255.0] }
+
+/// Squared distance from `p` to the line between `a` and `b`.
+priv fn off_line(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+    let dot = 0.0
+    let size = 1e-12
+    for k in 0..3 { dot += (p[k] - a[k]) * (b[k] - a[k]); size += (b[k] - a[k]) * (b[k] - a[k]) }
+    let u = std.f64.max(0.0, std.f64.min(1.0, dot / size))
+    let d = 0.0
+    for k in 0..3 { let x = p[k] - a[k] - u * (b[k] - a[k]); d += x * x }
+    d
+}
+
+/// The share of the pixels of `frames` (RGB bytes) that `inks` could have made: one of them, a tint
+/// between two, or two printed over each other.
+pub fn ink_share(frames: Vec<Vec<u8>>, inks: Vec<[f64; 3]>) -> f64 {
+    let dots = [oklab(c) for c in inks]
+    for i in 0..inks.len() { for j in i + 1..inks.len() { dots.push(over(inks[i], inks[j])) } }
+    let hit: u64 = 0
+    let seen: u64 = 0
+    for f in frames {
+        let i: u64 = 0
+        while i + 2 < f.len() {
+            let p = oklab([f[i].to_f64() / 255.0, f[i + 1].to_f64() / 255.0, f[i + 2].to_f64() / 255.0])
+            let near = 1e9
+            for a in 0..dots.len() { for b in a..dots.len() { near = std.f64.min(near, off_line(p, dots[a], dots[b])) } }
+            if near <= 0.06 * 0.06 { hit += 1 }
+            seen += 1
+            // Every fifth pixel of 11,520 is plenty for a share
+            i += 15
+        }
+    }
+    hit.to_f64() / std.num.max(seen, 1).to_f64()
+}
+
+/// Under this many pixels a frame, at 1920 wide, the camera stands.
+priv const STANDS: f64 = 1.5
+
+/// Over this many pixels at 1920 wide the whole frame has moved: codec noise reads as 0.2, and the
+/// kit's own nudge as 1.4 to 6.
+priv const JOGS: f64 = 0.5
+
+/// What the film did about each rule it declared.
+pub struct Direction { pub lines: Vec<str>, pub findings: Vec<Finding> }
+
+priv fn Direction.says(mut r: Direction, rule: str, kept: bool, what: str, fix: str, at: Option<u64> = .None) {
+    r.lines.push("  ${if kept { "ok  " } else { "WARN" }} $rule: $what")
+    if !kept { r.findings.push(Finding { check: "direction.$rule", severity: .Warn, at_frame: at, message: what.clone(), fix: fix.clone() }) }
+}
+
+pub fn Direction.check(d: Film.Direction, p: Picture) -> Direction {
+    let r = Direction { lines: [], findings: [] }
+    r.holds(d, p.meter.mean, p.fps)
+    if p.pan is .Some(pan) { r.camera(d, pan, new_pictures(p.meter.mean)) }
+    if d.inks.len() > 0 {
+        let at = look_frames(p.seen)
+        let kept: Vec<Vec<u8>> = []
+        for i in 0..std.num.min(at.len(), p.looks.len()) { if !breaks(d, "inks", at[i]) { kept.push(p.looks[i].clone()) } }
+        if kept.len() > 0 {
+            let share = ink_share(kept, d.inks)
+            r.says("inks", share >= 0.85, "${fix(share * 100.0, 0)}% of the picture is in the ${d.inks.len()} declared ink${plural(d.inks.len())} (wants 85%)", "take the stray colours out, or declare them")
+        }
+    }
+    if d.cuts.len() > 0 {
+        let soft = d.cuts.all({ c => c == "none" || !hard(c) })
+        let hits = [c for c in p.cuts if !breaks(d, "cuts", c)]
+        r.says("cuts", !soft || hits.len() == 0, "${hits.len()} hard cut${plural(hits.len())}, declared ${std.text.join(d.cuts, ", ")}", "carry the shot over with a declared cut", if hits.len() > 0 { .Some(hits[0]) } else { .None })
+    }
+    r
+}
+
+/// The one judge of how long pictures hold, for a finished film and for a cell of a pitch.
+pub fn Direction.cadence(film: Film, meter: Moves.Meter) -> Direction {
+    let r = Direction { lines: [], findings: [] }
+    if film.direction is .Some(d) { r.holds(d, meter.mean, film.fps.to_f64()) }
+    r
+}
+
+priv fn Direction.holds(mut r: Direction, d: Film.Direction, mean: [f64], fps: f64) {
+    let fresh = new_pictures(mean)
+    let due = due(d, fresh.len())
+    if held(fresh, due, { i => !breaks(d, "hold", i) }) is .Some(found) {
+        r.says("hold", found.0, "${found.1}, declared ${d.hold}", "draw from s.film.direction.at(at), and keep grain, clocks and cameras on it too")
+    } else { r.lines.push("  --   hold: too little moves to tell") }
+    if d.rule == "hold" {
+        if held(fresh, due, { i => breaks(d, "hold", i) }) is .Some(found) {
+            r.says("break", found.0, "from ${seconds(d.from_frame.to_u64(), fps)} ${found.1}, declared ${d.to}", "the break is what the film was saving up for: let it show", .Some(d.from_frame.to_u64()))
+        }
+    }
+}
+
+/// Whether new pictures come when they are `due`, and usually every time, and what was seen. `.None`
+/// when too little moves to say. The gaps alone can't tell: an event starts the count again.
+priv fn held(fresh: [bool], due: [bool], counted: u64 -> bool) -> Option<(bool, str)> {
+    let .Some((gap, share)) = usual_gap(fresh, counted) else { return .None }
+    let came = [due[i] for i in 0..fresh.len() if fresh[i] && counted(i)]
+    let late = came.count({ on => !on }).to_f64() / came.len().to_f64()
+    let every = usual_gap([fresh[i] for i in 0..fresh.len() if due[i] && counted(i)], { _ => true }) ?? (1, 1.0)
+    let off = if late > 0.1 { ", ${fix(late * 100.0, 0)}% of them off the film's count" } else { "" }
+    .Some((late <= 0.1 && every.0 == 1, "a new picture every $gap frame${plural(gap)} (${fix(share * 100.0, 0)}% of them)$off"))
+}
+
+priv fn plural(n: u64) -> str { if n == 1 { "" } else { "s" } }
+
+/// Whether a cut of this name may look like a hard one: any does that isn't known to be drawn out.
+priv fn hard(name: str) -> bool {
+    for slow in ["dissolve", "melt", "wipe", "iris", "push", "zoom", "turn", "page", "whip", "fade", "morph", "one-take"] { if name.contains(slow) { return false } }
+    true
+}
+
+priv fn Direction.camera(mut r: Direction, d: Film.Direction, pan: Camera, fresh: [bool]) {
+    // The flow leaves out the first frame
+    let used = [i for i in 0..pan.speeds.len() if !breaks(d, "camera", i + 1)]
+    if used.len() == 0 { return }
+    let stood = [i for i in used if !pan.carried(i)].len().to_f64() / used.len().to_f64()
+    if d.camera.starts_with("locked") {
+        r.says("camera", stood >= 0.98, "stands for ${fix(stood * 100.0, 0)}% of the film, declared locked (wants 98%)", "keep the camera still, or declare how it moves")
+        return
+    }
+    if d.camera.starts_with("nudge") {
+        let new = [i for i in used if fresh[i + 1]]
+        let jogs = [i for i in new if pan.whole[i] > JOGS].len()
+        // A cut carries the whole frame too, so a few are no habit
+        r.says("camera", jogs > 0 && jogs * 4 >= new.len(), "the whole frame jogged with $jogs of ${new.len()} new pictures, declared nudge", "shift the frame by s.film.direction.nudge(at)")
+        return
+    }
+    // A rail: one way at a time, at one speed.
+    let along: Vec<f64> = []
+    let off: u64 = 0
+    for i in used {
+        // Something that crosses a standing frame is no camera
+        if pan.speeds[i] < STANDS || !pan.carried(i) { continue }
+        let (x, y) = (std.f64.abs(pan.drift[i].0), std.f64.abs(pan.drift[i].1))
+        let (long, short) = if x > y { (x, y) } else { (y, x) }
+        if short > std.f64.max(0.5, long * 0.12) { off += 1 }
+        along.push(long)
+    }
+    if along.len() == 0 { r.says("camera", false, "never moves, declared rail", "slide it along one axis, or declare it locked"); return }
+    let usual = median(along)
+    let even = [v for v in along if std.f64.abs(v - usual) <= std.f64.max(0.75, usual * 0.12)].len().to_f64() / along.len().to_f64()
+    let straight = 1.0 - off.to_f64() / along.len().to_f64()
+    r.says("camera", even >= 0.8 && straight >= 0.9, "slides along one axis ${fix(straight * 100.0, 0)}% of the time and at one speed ${fix(even * 100.0, 0)}%, declared rail", "move it on one axis at a time, at a constant speed, with no ease at either end")
+}
