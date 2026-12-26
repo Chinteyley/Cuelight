@@ -17,8 +17,15 @@ impl std.Show for Error {
 @derive(Copy, Eq)
 pub struct Format { pub w: u32, pub h: u32, pub fps: u64, pub frames: i64 }
 
+/// H.264 is for posting: 8 bits, plays everywhere. The others are masters with ten bits or more, so a
+/// slow dark gradient has no steps: HEVC Main10, ProRes 4444 (12 bits, can keep alpha), ProRes 422 HQ.
 @derive(Copy, Eq)
-pub enum Codec { H264, Hevc, ProRes }
+pub enum Codec { H264, Hevc, ProRes, ProResHq }
+
+/// The curve of an HDR file. HLG also looks right on an ordinary screen; PQ (HDR10) states exact
+/// brightness. Either way the 2D stays at ordinary white, and only 3D highlights go past it.
+@derive(Copy, Eq)
+pub enum Hdr { Off, Hlg, Pq }
 
 pub struct Options {
     pub codec: Codec = .H264
@@ -36,7 +43,9 @@ pub struct Options {
     pub to: i64 = 0
     /// The film's soundtrack. A stretch of the film gets the same stretch of sound.
     pub sound: str = ""
-    /// Keep transparency (ProRes only).
+    /// Needs a master codec.
+    pub hdr: Hdr = .Off
+    /// Keep transparency (ProRes 4444 only).
     pub alpha: bool = false
 }
 
@@ -113,8 +122,8 @@ priv fn draw(mut d: Desk, o: Options, frame: i64, reuse: bool, scene: (cues.Time
     instants
 }
 
-priv fn open(f: Format, scale: f64) needs { Host } fails { Error } {
-    if Host.open(f.w, f.h, scale.to_f32()) == 0 {
+priv fn open(f: Format, scale: f64, hdr: Hdr = .Off) needs { Host } fails { Error } {
+    if Host.open(f.w, f.h, scale.to_f32(), match hdr { .Off => 0, .Hlg => 1, .Pq => 2 }) == 0 {
         check()?
         fail Error { message: "the native host didn't start" }
     }
@@ -122,9 +131,10 @@ priv fn open(f: Format, scale: f64) needs { Host } fails { Error } {
 
 /// Renders the film to a video file with no sound.
 pub fn Format.record(f: Format, path: str, scene: (cues.Time, mut Canvas) -> () fails E, o: Options = Options {}) -> Stats needs { Host } fails { Error, E } {
-    open(f, o.scale)?
+    if o.hdr != .Off && o.codec == .H264 { fail Error { message: "HDR needs more bits than H.264 has: use hevc, prores or prores-hq" } }
+    open(f, o.scale, o.hdr)?
     defer Host.close()
-    let codec: u32 = match o.codec { .H264 => 0, .Hevc => 1, .ProRes => 2 }
+    let codec: u32 = match o.codec { .H264 => 0, .Hevc => 1, .ProRes => 2, .ProResHq => 3 }
     let to = if o.to > 0 { std.num.min(o.to, f.frames) } else { f.frames }
     let fps = f.fps.to_f64()
     if Host.record(path, codec, o.quality.to_f32(), f.fps.to_u32(), 1, o.sound, o.from.to_f64() / fps, (to - o.from).to_f64() / fps) == 0 { check()? }

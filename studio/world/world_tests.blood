@@ -217,6 +217,33 @@ priv fn blurred(samples: u32, channel: u64 = 0, scene: f64 -> Scene) -> Vec<f64>
     sums
 }
 
+/// A lamp in the dark or, without one, an evenly lit wall: how bright each column is, seen through a lens.
+priv fn seen_through(optics: Optics, lamp: bool) -> Vec<f64> needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
+    let path = "/tmp/studio-world-test-${std.sys.Clock.now()}.png"
+    draw.Format { w: 64, h: 64, fps: 30, frames: 1 }.still(0, path, { t, c =>
+        let p = shot("lens", t, c.w, c.h, samples: 32, optics: optics) { _ =>
+            let s = Scene.new(Camera { at: (0.0, 0.0, 0.5), to: (0.0, 0.0, 0.0), lens: 50.0 }, Sky { level: if lamp { 0.0 } else { 0.6 } })
+            s.add(block(2.0, 2.0, 0.02, 0.0), plastic(draw.hex(if lamp { 0x000000 } else { 0xBBBBBB })), at(0.0, 0.0, -0.3))
+            if lamp { s.add(ball(0.02), light(40.0, draw.WHITE)) }
+            s
+        }
+        c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
+    })?
+    let got = image.decode(std.sys.Fs.read(path)?.view_of(), image.Caps {})?
+    std.sys.Fs.remove(path)?
+    [got.pixels[(64 * 32 + x) * 4].to_f64() for x in 0u64..64]
+}
+
+test "a lens spreads the light of a lamp, and leaves what is not bright as it was" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let (bare, clean, vintage) = (seen_through(.None, true)?, seen_through(.Clean, true)?, seen_through(.Vintage, true)?)
+        // Beside the lamp, more with a stronger lens; less far away than close by.
+        assert clean[42] > bare[42] + 4.0 && vintage[42] > clean[42] && clean[42] > clean[60] + 4.0
+        let (wall, through) = (seen_through(.None, false)?, seen_through(.Clean, false)?)
+        for x in 24u64..40 { assert std.f64.abs(wall[x] - through[x]) < 4.0 }
+    }
+}
+
 priv fn mean(xs: Vec<f64>) -> f64 {
     let sum = 0.0
     for x in xs { sum += x }

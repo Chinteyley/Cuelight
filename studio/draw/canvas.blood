@@ -549,7 +549,14 @@ pub fn Canvas.backdrop(mut c: Canvas, r: Rect, radius: f64, blur: f64) {
 
 /// Draws onto a separate sheet of its own size and hands it back as a picture: a phone's screen to
 /// tilt, a window to put on a laptop.
-pub fn Canvas.surface(mut c: Canvas, w: f64, h: f64, draw: (mut Canvas) -> () fails E) -> Image fails E { c.onto(rect(0.0, 0.0, w, h), 1.0, draw)? }
+pub fn Canvas.surface(mut c: Canvas, w: f64, h: f64, draw: (mut Canvas) -> () fails E) -> Image fails E { c.onto(rect(0.0, 0.0, w, h), sheet_scale(w, h, c.scale), draw)? }
+
+/// Pixels to the unit for a sheet of its own: one, or as many as a master above the film's size has,
+/// as far as the GPU has room for.
+pub fn sheet_scale(w: f64, h: f64, film: f64) -> f64 { std.f64.max(1.0, std.f64.min(film, 8192.0 / std.f64.max(std.f64.max(w, h), 1.0))) }
+
+/// How many pixels the finished list covers.
+pub fn Canvas.pixels(c: Canvas) -> (u32, u32) { (std.f64.round(c.w * c.scale).to_u32(), std.f64.round(c.h * c.scale).to_u32()) }
 
 /// Draws what lies in `r` onto its own sheet with `k` pixels to the unit.
 fn Canvas.onto(mut c: Canvas, r: Rect, k: f64, draw: (mut Canvas) -> () fails E) -> Image fails E {

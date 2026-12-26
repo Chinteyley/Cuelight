@@ -66,6 +66,8 @@ struct Frame {
     v4 cloud;   // how far the clouds have drifted, one over their size
     v4 around;  // picture of the surroundings: turn in radians, multiplier; how far the fog reaches, _
     u4 place;   // which picture that is, the size asked for (a draft is drawn smaller), _
+    v4 veil;    // the lens: share of the light it scatters, light back from the film, streak, how much narrower than high its opening is
+    v4 rim;     // in the corners: how much darker, how far the colours part, how soft; 1 if there is a lens at all
 };
 
 // A thing that gives off light without being a lamp, at one place it stands.
@@ -80,7 +82,7 @@ struct Slot { float keep, share; uint32_t other, _; };
 struct Vertex { float px, py, pz, nx, ny, nz, u, v; };
 
 enum { ITEM_CATCHER = 1, ITEM_THIN = 2, ITEM_PRINTED = 4 };
-enum { FRAME_OPAQUE = 1, FRAME_SKY = 2, FRAME_CATCHER = 4, FRAME_GLASS = 8 };
+enum { FRAME_OPAQUE = 1, FRAME_SKY = 2, FRAME_CATCHER = 4, FRAME_GLASS = 8, FRAME_HDR = 16 };
 enum { LAMP_RECT = 0, LAMP_SUN = 1, LAMP_SPHERE = 2, LAMP_SPOT = 3 };
 enum { SEE_CAMERA = 1, SEE_LIGHT = 2, SEE_SHADOW = 4, SEE_GLASS = 8, SEE_DEEP = 16 };
 enum { GLOW_BOTH = 1, GLOW_FLIP = 2, GLOW_MOST = 8 };
