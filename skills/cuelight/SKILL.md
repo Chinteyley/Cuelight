@@ -142,10 +142,11 @@ cue qa $LAUNCH_HOME/films/<slug>
 
 `cue render` runs `lint`, remakes the soundtrack if anything it is made from changed, and renders 60 fps H.264 with motion blur in one small process. `--draft` is half size with no blur and rough 3D, for judging timing; it and a part (`--from`, `--to`) go to `.build/preview.mp4`, never over `out.mp4`.
 
-`cue qa` decodes the finished MP4 once and runs every check on it. Two of them gate; the rest are reads.
+`cue qa` decodes the finished MP4 once and runs every check on it. Two of them gate, three when `cues.json` says `"loop": true`; the rest are reads.
 1. **Video (gates):** constant 60 fps, BT.709 tags, faststart, AAC stereo, `-16 to -13 LUFS`, `≤ -1.0 dBTP`, no A/V drift. It writes 393 px phone strips (`qa-strip-hook.png`, `qa-strip.png`).
 2. **AV sync (gates):** checks every declared sound onset and visual change against `cues.resolved.json`, flags stray sounds off the grid and loud score over a dead picture, and draws `av-report.png`.
-3. **Reads (never gating):**
+3. **Loop (gates a film that says it loops):** picture, motion and loudness from the last frame to the first.
+4. **Reads (never gating):**
    - `qa-seams.png` and the `SEAMS` table show every hard cut and declared act change as before | after, tagged `early`, `on-beat`, `match`, `carried-motion`, `sound-leads`, `bridged`, or `audio-gap`.
    - `qa-strip-feed.png` shows the strip after X's 480×600 @ 950 kbps re-encode.
    - Two listening previews: `.build/qa-foley-solo.mp4` (effects only) and `.build/qa-phone.mp4` (mono, 280 Hz–6.4 kHz).

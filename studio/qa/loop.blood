@@ -1,0 +1,212 @@
+/// Whether a film that says `"loop": true` starts again without anyone seeing where. Gates only such a film.
+namespace studio.qa
+
+/// What the pass over the picture keeps for [[Loop]]: what is up to `REACH` frames from the join, on either side.
+pub struct Ends {
+    /// 0 keeps nothing.
+    pub frames: u64
+    first: std.bytes.Bytes
+    /// How much the whole picture changes from the last frame to the first.
+    join: f64
+    /// Up to the last frame, and from the first one on. Both go away from the join.
+    tail: Side
+    head: Side
+}
+struct Side {
+    /// How much each picture differs from the one before it on this way.
+    changes: Vec<f64>
+    /// The small gray of each, and of the one it starts from.
+    grays: Vec<Vec<u8>>
+}
+
+/// A picture held for longer than this many frames is no animation.
+priv const REACH: u64 = 15
+/// How many moves on each side say what is usual there.
+priv const AROUND: u64 = 5
+/// Under this a change can't be seen: it is what encoding does to a still picture.
+priv const UNSEEN: f64 = 0.002
+
+fn Ends.new(frames: u64) -> Ends { Ends { frames, first: std.bytes.Bytes.new(), join: 0.0, tail: Side { changes: [], grays: [] }, head: Side { changes: [], grays: [] } } }
+
+/// Takes frame `i`: the whole picture with its colours, the one before it, and its small gray.
+fn Ends.see(mut e: Ends, i: u64, was: [u8], now: [u8], gray: [u8]) {
+    let reach = std.num.min(REACH, (e.frames - 1) / 2)
+    let change = if i > 0 && (i <= reach || i + reach >= e.frames) { mean_change(was[0..now.len()], now) } else { 0.0 }
+    if i == 0 { e.first.push_bytes(now) }
+    if i <= reach { e.head.grays.push(gray.to_vec()); if i > 0 { e.head.changes.push(change) } }
+    if i + reach + 1 >= e.frames { e.tail.grays.push(gray.to_vec()); if i + reach >= e.frames { e.tail.changes.push(change) } }
+    if i + 1 == e.frames { e.join = mean_change(now, e.first.view_of()); e.tail.changes.reverse(); e.tail.grays.reverse() }
+}
+
+/// The verdict on the join from the last frame to the first.
+pub struct Loop {
+    pub lines: Vec<str>
+    pub findings: Vec<Finding>
+    pub fails: u64
+}
+
+/// How a picture moves: every small block's speed, in pixels a frame.
+priv fn moving_(a: Vec<u8>, b: Vec<u8>, w: u64, h: u64) -> Plane { Fits.of(Plane.sampled(a, w, h, w)).flow(Fits.of(Plane.sampled(b, w, h, w))) }
+
+/// A move from one picture to the next that isn't the same one held, and how many frames from the join it is.
+priv struct Step { flow: Plane, at: f64 }
+
+/// The two moves nearest the join, the nearest first: drawn on twos or threes, or at 24 pictures a second in a film of
+/// 60, most frames only show the last picture again. `sign` is 1 after the join and -1 before it. A side that stands
+/// still has moves of nothing.
+priv fn Side.steps(s: Side, seen: f64, sign: f64, w: u64, h: u64) -> Vec<Step> {
+    let at_ = s.moves(seen)
+    for i in 0..2u64 { if at_.len() < 2 && !at_.contains(i) { at_.push(i) } }
+    let out: Vec<Step> = []
+    for k in 0..2u64 {
+        let i = at_[k]
+        let (near_, far) = (s.grays[i].clone(), s.grays[i + 1].clone())
+        out.push(Step { flow: if sign > 0.0 { moving_(near_, far, w, h) } else { moving_(far, near_, w, h) }, at: sign * (i.to_f64() + 1.0) })
+    }
+    out
+}
+/// Which of its changes are moves.
+priv fn Side.moves(s: Side, seen: f64) -> Vec<u64> { [i for i in 0..s.changes.len() if s.changes[i] > seen] }
+/// The changes from the join to the last of the moves that say what is usual.
+priv fn Side.beside(s: Side, seen: f64) -> Vec<f64> {
+    let m = s.moves(seen)
+    s.changes[0..(if m.len() > AROUND { m[AROUND - 1] + 1 } else { s.changes.len() })].to_vec()
+}
+priv fn Side.usual(s: Side, seen: f64) -> f64 { median([x for x in s.beside(seen) if x > seen]) }
+/// How many frames it stands still from the join on.
+priv fn Side.stands(s: Side, seen: f64) -> u64 { let m = s.moves(seen); if m.len() > 0 { m[0] } else { s.changes.len() } }
+/// The longest a picture is held.
+priv fn Side.longest(s: Side, seen: f64) -> u64 {
+    let (most, last) = (0u64, 0u64)
+    for i in s.moves(seen) { most = std.num.max(most, i - last); last = i }
+    most
+}
+
+/// How much faster or slower, or another way, it goes from one move to the other, for every frame between them.
+priv fn bend(a: Step, b: Step) -> f64 {
+    let d = Plane { px: [a.flow.px[i] - b.flow.px[i] for i in 0..a.flow.px.len()], w: a.flow.w, h: a.flow.h }
+    std.f64.sqrt(along(d, d)) / std.f64.abs(a.at - b.at)
+}
+/// How much two moves have in common: their speeds multiplied, below 0 when they go against each other.
+priv fn along(a: Plane, b: Plane) -> f64 { let s = 0.0; for i in 0..a.px.len() { s += a.px[i].to_f64() * b.px[i].to_f64() }; s * 2.0 / a.px.len().to_f64() }
+priv fn same(a: Plane, b: Plane) -> f64 { along(a, b) / std.f64.sqrt(std.f64.max(along(a, a) * along(b, b), 1e-18)) }
+
+priv fn Loop.line(mut l: Loop, level: str, what: str, message: str) { l.lines.push("${left(level, 5)} ${left(what, 8)} $message") }
+priv fn Loop.fail(mut l: Loop, what: str, message: str, fix: str) {
+    l.fails += 1
+    l.line("FAIL", what, message)
+    l.findings.push(Finding { check: "loop.$what", severity: .Fail, at_frame: .Some(0), message: message.clone(), fix: fix.clone() })
+}
+
+/// `offset_sec` is when the first beat falls. `stir` is the change at every frame, as holds are judged by; `rms` the
+/// mix's [[loudness]], if it has any.
+pub fn Loop.check(e: Ends, layout: Layout, fps: f64, bpm: f64, offset_sec: f64, stir: [f64], rms: Option<Vec<f64>>) -> Loop {
+    let out = Loop { lines: [], findings: [], fails: 0 }
+    if e.frames < 2 * AROUND + 2 || e.tail.grays.len() < 3 { out.fail("picture", "too short to judge", "make it longer than ${2 * AROUND + 2} frames"); return out }
+    // More than this is a new picture, less the last one held. Where nothing much ever changes, half of what does
+    let seen = UNSEEN
+    let top = 0.0
+    for x in e.tail.changes { top = std.f64.max(top, x) }
+    for x in e.head.changes { top = std.f64.max(top, x) }
+    seen = std.f64.min(seen, 0.5 * top)
+    // It has to follow from what comes before it and lead to what comes after
+    let usual = std.f64.min(e.tail.usual(seen), e.head.usual(seen))
+    let most = std.f64.max(1.5 * usual, UNSEEN)
+    let sizes = "the last frame to the first changes ${fix(e.join * 100.0, 2)}% of the picture, the frames around it ${fix(usual * 100.0, 2)}%"
+    let as_still = std.f64.max(1.5 * e.join, UNSEEN)
+    // Pictures are held elsewhere too, or it was slowing down to a stop
+    let held = e.tail.beside(seen).any({ x => x <= as_still }) || e.head.beside(seen).any({ x => x <= as_still })
+        || std.f64.min(2.0 * e.tail.changes[0] - e.tail.changes[1], 2.0 * e.head.changes[0] - e.head.changes[1]) <= as_still
+    if e.join > most { out.fail("picture", "it jumps: $sizes", "end where it begins: at the last frame every clock should be one frame short of a whole turn") }
+    else if usual > UNSEEN && e.join < 0.2 * usual && !held {
+        out.line("WARN", "picture", "it stops for a frame: $sizes")
+        out.findings.push(Finding { check: "loop.picture", severity: .Warn, at_frame: .Some(0), message: "the first frame is shown twice", fix: "stop one frame sooner: the last frame is the one before the first" })
+    } else { out.line("ok", "picture", sizes) }
+
+    // Which way things move, and how fast, before the join, after it and over it
+    let (w, h) = (CUT_W, layout.cut_h)
+    let (a, b) = (e.tail.steps(seen, -1.0, w, h), e.head.steps(seen, 1.0, w, h))
+    let scale = layout.w.to_f64() / w.to_f64() * fps / 60.0
+    let (before, after) = (std.f64.sqrt(along(a[0].flow, a[0].flow)) * scale, std.f64.sqrt(along(b[0].flow, b[0].flow)) * scale)
+    let (slow, fast) = (std.f64.min(before, after), std.f64.max(before, after))
+    // How long it stands still on each side, if the join isn't a move itself
+    let (still_a, still_b) = (e.tail.stands(seen), e.head.stands(seen))
+    let rests = e.join <= seen && still_a >= 2 && still_b >= 2 && still_a + still_b + 1 > std.num.max(e.tail.longest(seen), e.head.longest(seen))
+    if fast < 0.7 { out.line("ok", "motion", "it hardly moves there") }
+    else if rests { out.line("ok", "motion", "it comes to rest there") }
+    else {
+        let same_way = same(a[0].flow, b[0].flow)
+        let how = "${fix(before, 1)} px from picture to picture before the join, ${fix(after, 1)} after, ${fix(same_way * 100.0, 0)}% the same way"
+        let off = slow < 0.5 * fast || same_way < 0.5
+        let (back, turn) = (false, bend(a[0], b[0]))
+        if e.join > seen {
+            let over = Step { flow: moving_(e.tail.grays[0], e.head.grays[0], w, h), at: 0.0 }
+            let on = std.f64.min(same(a[0].flow, over.flow), same(b[0].flow, over.flow))
+            back = std.f64.sqrt(along(over.flow, over.flow)) * scale > 0.25 * slow && on < 0.5
+            turn = std.f64.max(bend(a[0], over), bend(over, b[0]))
+        }
+        // Slowing down and going back is fine at the pace it does so on either side
+        let smooth = turn <= 1.5 * std.f64.max(bend(a[1], a[0]), bend(b[0], b[1]))
+        if off && !smooth { out.fail("motion", "it doesn't carry over: $how", "let every move go through the join at one speed, or slow down to it and away from it alike") }
+        else if back && !smooth && e.join <= most { out.fail("motion", "it steps back: $how, but not over the join", "end sooner: the last frame is already past the first") }
+        else { out.line("ok", "motion", how) }
+    }
+
+    if rms is .Some(r) {
+        let n = r.len()
+        let (here, gap_, hole) = joint(r, 0)
+        // The film's own beats say how big a step, and how deep a gap, sounds right
+        let (steps, gaps): (Vec<f64>, Vec<f64>) = ([], [])
+        let beat = GRAINS.to_f64() * 60.0 / bpm
+        let at = offset_sec * GRAINS.to_f64()
+        at -= std.f64.floor(at / beat) * beat
+        while at < n.to_f64() {
+            let f = std.f64.round(at).to_u64()
+            if f >= 2 * TENTH && f + 2 * TENTH <= n { let q = joint(r, f); steps.push(q.0); gaps.push(q.1) }
+            at += beat
+        }
+        let (step, gap) = (own(steps), own(gaps))
+        let how = "${fix(here, 1)} dB from the end to the start, and up to ${fix(step, 1)} is this film's own beat"
+        // With no other beat, a note that has died away before the next looks the same as a gap or a mix faded out: only
+        // a silence that goes on after the join can't be that
+        let alone = steps.len() == 0
+        let deep = if alone { hole } else { gap_ }
+        if deep > gap { out.fail("sound", "it drops out: ${fix(deep, 1)} dB under what plays just before and after, and up to ${fix(gap, 1)} is this film's own beat", "let the sound run on to the last sample and start on the first") }
+        else if alone { out.line("ok", "sound", "no gap; it has no other beat to hold the step of ${fix(here, 1)} dB against, so listen to it") }
+        else if here > step { out.fail("sound", "it jumps: $how", "end on a whole bar, with the score still playing, and set no `score.dynamics` at either end") }
+        else { out.line("ok", "sound", how) }
+    }
+
+    let still: u64 = 0
+    while still < stir.len() { if stir[stir.len() - 1 - still] >= 0.004 { break }; still += 1 }
+    let more: u64 = 1
+    while more < stir.len() && still < stir.len() { if stir[more] >= 0.004 { break }; more += 1 }
+    let sec = (still + more - 1).to_f64() / fps
+    if sec >= 0.1 { out.line("note", "rest", "the picture stands nearly still for ${fix(sec, 2)}s around the join") }
+    out
+}
+
+/// A tenth of a second of [[loudness]].
+priv const TENTH: u64 = GRAINS / 10
+
+/// Round moment `f`, as the film goes round: the step in loudness from the tenth of a second before it to the one
+/// after, and how far the quietest hundredth in there, and the one right on it, are under what plays on both sides.
+/// Shorter than that is the fade of 3 ms at either end that `cue` gives a looping mix.
+priv fn joint(r: [f64], f: u64) -> (f64, f64, f64) {
+    let low = 0.0
+    for i in 0..2 * TENTH - 1 { low = std.f64.min(low, around_(r, f, 2 * TENTH + i, 2)) }
+    let beside = std.f64.min(around_(r, f, 0, 2 * TENTH), around_(r, f, 4 * TENTH, 2 * TENTH))
+    (std.f64.abs(around_(r, f, 3 * TENTH, TENTH) - around_(r, f, 2 * TENTH, TENTH)), std.f64.max(beside - low, 0.0), std.f64.max(beside - around_(r, f, 3 * TENTH - 1, 2), 0.0))
+}
+/// How loud `n` from `from` on are, counted from three tenths of a second before `f`.
+priv fn around_(r: [f64], f: u64, from: u64, n: u64) -> f64 {
+    // Whole rounds are added, so that it is never before the first
+    let start = f + from + r.len() * (3 * TENTH / r.len() + 1) - 3 * TENTH
+    loud([r[(start + i) % r.len()] for i in 0..n])
+}
+
+/// What is let through at the join: a little more than nearly every beat has.
+priv fn own(beats: Vec<f64>) -> f64 { if beats.len() == 0 { 6.0 } else { std.f64.max(6.0, 1.2 * percentile(beats, 90.0)) } }
+
+/// Loudness in decibels; anything under -50 is silence.
+priv fn loud(rms: [f64]) -> f64 { let s = 0.0; for x in rms { s += x * x }; std.f64.max(10.0 * std.f64.log10(s / rms.len().to_f64() + 1e-12), -50.0) }
