@@ -74,6 +74,7 @@ pub fn new(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
   \"treatment\": {
     ${std.text.join(look, ",\n    ")}
   },
+  \"direction\": { \"name\": \"\", \"because\": \"\", \"limit\": \"\", \"hold\": 1, \"force\": \"ease\", \"camera\": \"\", \"cuts\": [], \"never\": [], \"frameTell\": \"\", \"secondTell\": \"\" },
   \"acts\": [{ \"id\": \"film\", \"from\": \"1:1\", \"to\": \"${bars + 1}:1\", \"label\": \"Film\", \"energy\": 0.5, \"timeMode\": \"\", \"timeCue\": \"\" }],
   \"score\": { ${quoted("style", style ?? "")}, \"sections\": [], \"chords\": [], \"bassline\": [], \"melody\": [] },
   \"events\": [{ \"id\": \"open\", \"at\": \"1:1\", \"visual\": { \"kind\": \"placeholder\" } }]
@@ -85,7 +86,7 @@ pub fn new(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
     std.sys.write_text("$out/AGENTS.md", NOTE)?
     std.sys.write_text("$out/CLAUDE.md", NOTE)?
     std.sys.Stdio.write_out("scaffolded $out (${width}x$height, $seconds s at $tempo BPM, ${style ?? ""})
-Next: fill in \"treatment\" in cues.json (cue lint lists what's missing), then write the score and scene/scene.blood.
+Next: fill in \"treatment\" and \"direction\" in cues.json (cue lint lists what's missing), then write the score and scene/scene.blood.
 ")?
 }
 

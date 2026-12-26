@@ -1,0 +1,112 @@
+namespace studio.qa
+
+/// How much each of 600 frames differs from the one before, when a new picture comes every `hold`
+/// frames: codec noise between them, and a second of rest in the middle.
+priv fn changes(hold: u64) -> Vec<f64> { [if i > 0 && i % hold == 0 && (i < 240 || i > 300) { 0.01 + 0.004 * std.f64.sin(i.to_f64()) } else { 0.0002 } for i in 0..600] }
+
+test "the hold is read off the picture, through noise and rests" {
+    for hold in [1u64, 2, 5, 12] {
+        let .Some(got) = usual_gap(new_pictures(changes(hold)), { _ => true }) else { std.r#test.fail_msg("nothing at $hold"); return }
+        assert got.0 == hold && got.1 > 0.95
+    }
+    assert usual_gap(new_pictures(Vec.filled<f64>(600, 0.0)), { _ => true }) is .None
+}
+
+/// A rendered film as QA sees it, with nothing filled in but its frames' changes.
+priv fn rendered(film: Film, mean: Vec<f64>, colour: [u8; 3]) -> Picture {
+    let p = Picture.new(Layout.new(320, 400), film, 60.0, Watch { frames: 600, tiles: [] })
+    p.seen = 600
+    p.mean = mean.clone()
+    p.meter.mean = mean.clone()
+    let frame: Vec<u8> = []
+    for i in 0..LOOK_W * LOOK_H { for k in 0..3 { frame.push(if i % 2 == 0 { colour[k] } else { 255 }) } }
+    for _ in 0..16 { p.looks.push(frame.clone()) }
+    p
+}
+
+priv fn kept(hold: u64, colour: [u8; 3], cuts: Vec<u64>) -> Vec<str> fails { std.json.Bad } {
+    let film = Film.parse("""
+        { "fps": 60, "totalFrames": 600, "direction": { "hold": 5, "inks": ["#FF4C3B", "#00747A", "#FFFFFF"], "cuts": ["dissolve"], "break": { "event": "win", "rule": "hold", "to": 1 } },
+          "directionBreak": { "fromFrame": 480, "toFrame": 600 } }
+        """)?
+    let .Some(d) = film.direction else { return ["no direction"] }
+    let mean = changes(hold)
+    for i in 480..600 { mean[i] = 0.01 }
+    let p = rendered(film, mean, colour)
+    p.cuts = cuts.clone()
+    [f.check.clone() for f in Direction.check(d, p).findings]
+}
+
+test "a film that keeps its direction is told nothing, and one on every frame is told so" {
+    assert kept(5, [0, 116, 122], [])? == []
+    assert kept(1, [0, 116, 122], [])? == ["direction.hold"]
+    assert kept(5, [90, 60, 200], [120])? == ["direction.inks", "direction.cuts"]
+}
+
+/// What QA says of a film that declares `hold`, with events every `every` frames, whose picture
+/// changes `after` frames past each of its own multiples of `gap`.
+priv fn counted(hold: u64, every: u64, gap: u64, after: u64) -> Vec<str> fails { std.json.Bad } {
+    let hits = ["{\"id\": \"e$i\", \"frame\": ${i * every}}" for i in 0..600 / every]
+    let film = Film.parse("{ \"fps\": 60, \"totalFrames\": 600, \"events\": [${std.text.join(hits, ",")}], \"direction\": { \"hold\": $hold } }")?
+    let .Some(d) = film.direction else { return ["no direction"] }
+    let p = rendered(film, [if i > after && i % gap == after { 0.01 } else { 0.0002 } for i in 0..600u64], [0, 0, 0])
+    [f.check.clone() for f in Direction.check(d, p).findings]
+}
+
+test "a held picture is judged by the film's own count, which every event starts again" {
+    assert counted(12, 10, 10, 0)? == []
+    assert counted(5, 600, 5, 0)? == []
+    assert counted(5, 600, 5, 2)? == ["direction.hold"]
+    assert counted(5, 600, 10, 0)? == ["direction.hold"]
+}
+
+priv fn texture(x: u64, y: u64) -> f32 { (128.0 + 60.0 * std.f64.sin(x.to_f64() * 0.35) * std.f64.cos(y.to_f64() * 0.29)).to_f32() }
+
+/// A frame whose picture, or only the block in the middle of it, has moved `by` pixels.
+priv fn frame(whole: bool, by: u64) -> Plane {
+    Plane { w: 160, h: 120, px: [texture(if whole || (i % 160 > 50 && i % 160 < 110) { i % 160 + by } else { i % 160 }, i / 160) for i in 0..19200u64] }
+}
+
+test "a camera is what carries the whole frame, not something large that passes" {
+    for whole in [true, false] {
+        let c = Camera.new(60.0)
+        c.see(frame(whole, 0))
+        c.see(frame(whole, 2))
+        assert c.carried(0) == whole
+    }
+}
+
+test "a nudge is the whole frame jogging, not something that moves in it" {
+    let film = Film.parse("{ \"fps\": 60, \"totalFrames\": 600, \"direction\": { \"camera\": \"nudge\" } }")?
+    let .Some(d) = film.direction else { std.r#test.fail_msg("no direction"); return }
+    for whole in [true, false] {
+        // At 30 fps too: a jog is a distance, not a speed
+        let c = Camera.new(30.0)
+        for i in 0..12u64 { c.see(frame(whole, i % 2)) }
+        let p = rendered(film, changes(1), [0, 0, 0])
+        p.pan = .Some(c)
+        assert [f.check.clone() for f in Direction.check(d, p).findings] == (if whole { [] } else { ["direction.camera"] })
+    }
+}
+
+test "a cell of a pitch and a finished film hear the same about their holds" {
+    let hits = ["{\"id\": \"e$i\", \"frame\": ${i * 10}}" for i in 0..18]
+    for (gap, said) in [(10u64, 0u64), (7, 1)] {
+        let film = Film.parse("{ \"fps\": 60, \"totalFrames\": 180, \"events\": [${std.text.join(hits, ",")}], \"direction\": { \"hold\": 12 } }")?
+        let m = Moves.Meter.new(16, 9)
+        for i in 0..180u64 { m.see(Vec.filled<u8>(144, (i / gap * 9).to_u8())) }
+        assert Direction.cadence(film, m).findings.len() == said
+    }
+}
+
+test "a rail is a camera that slides, not something that crosses a standing frame" {
+    let film = Film.parse("{ \"fps\": 60, \"totalFrames\": 600, \"direction\": { \"camera\": \"rail\" } }")?
+    let .Some(d) = film.direction else { std.r#test.fail_msg("no direction"); return }
+    for whole in [true, false] {
+        let c = Camera.new(60.0)
+        for i in 0..12u64 { c.see(frame(whole, 2 * i)) }
+        let p = rendered(film, changes(1), [0, 0, 0])
+        p.pan = .Some(c)
+        assert [f.check.clone() for f in Direction.check(d, p).findings] == (if whole { [] } else { ["direction.camera"] })
+    }
+}
