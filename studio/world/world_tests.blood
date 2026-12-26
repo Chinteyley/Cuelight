@@ -198,16 +198,16 @@ test "nothing 3D is loaded until a shot asks, and the same shot is the same pict
 }
 
 /// How bright each column of a small noisy shot is, 0 to 255, in red (0), green or blue.
-priv fn columns(samples: u32, channel: u64 = 0, scene: () -> Scene) -> Vec<f64> needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
-    blurred(samples, channel) { _ => scene() }?
+priv fn columns(samples: u32, channel: u64 = 0, denoise: f64 = 0.0, scene: () -> Scene) -> Vec<f64> needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
+    blurred(samples, channel, denoise) { _ => scene() }?
 }
 
 /// The same of a scene that moves, given how far open the shutter is, 0 to 1.
-priv fn blurred(samples: u32, channel: u64 = 0, scene: f64 -> Scene) -> Vec<f64> needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
+priv fn blurred(samples: u32, channel: u64 = 0, denoise: f64 = 0.0, scene: f64 -> Scene) -> Vec<f64> needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
     let path = "/tmp/studio-world-test-${std.sys.Clock.now()}.png" // tests run side by side
     let f = draw.Format { w: 64, h: 64, fps: 30, frames: 1 }
     f.still(0, path, { t, c =>
-        let p = shot("columns", t, c.w, c.h, samples: samples, denoise: 0.0) { q => scene(q.sub * 2.0) }
+        let p = shot("columns", t, c.w, c.h, samples: samples, denoise: denoise) { q => scene(q.sub * 2.0) }
         c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
     })?
     let got = image.decode(std.sys.Fs.read(path)?.view_of(), image.Caps {})?
@@ -215,6 +215,46 @@ priv fn blurred(samples: u32, channel: u64 = 0, scene: f64 -> Scene) -> Vec<f64>
     let sums = Vec.filled<f64>(64, 0.0)
     for i in 0u64..4096 { sums[i % 64] += got.pixels[i * 4 + channel].to_f64() / 64.0 }
     sums
+}
+
+/// A lamp in the dark or, without one, an evenly lit wall: how bright each column is, seen through a lens.
+/// With `display`, one with a black line down the middle of its white fills the frame.
+priv fn seen_through(optics: Optics, lamp: bool, display: bool = false) -> Vec<f64> needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
+    let path = "/tmp/studio-world-test-${std.sys.Clock.now()}.png"
+    draw.Format { w: 64, h: 64, fps: 30, frames: 1 }.still(0, path, { t, c =>
+        let p = shot("lens", t, c.w, c.h, samples: 32, optics: optics) { _ =>
+            let s = Scene.new(Camera { at: (0.0, 0.0, 0.5), to: (0.0, 0.0, 0.0), lens: 50.0 }, Sky { level: if lamp { 0.0 } else { 0.6 } })
+            s.add(block(2.0, 2.0, 0.02, 0.0), plastic(draw.hex(if lamp { 0x000000 } else { 0xBBBBBB })), at(0.0, 0.0, -0.3))
+            if lamp { s.add(ball(0.02), light(40.0, draw.WHITE)) }
+            if display {
+                let page = screen("page", 64.0, 64.0) { mut c => c.fill(draw.ink(draw.WHITE)); c.rect(draw.rect(28.0, 0.0, 8.0, 64.0), draw.ink(draw.BLACK)) }
+                s.add(poster(0.6, 0.6), Material { screen: .Some(page), ..black_glass() }, HERE)
+            }
+            s
+        }
+        c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
+    })?
+    let got = image.decode(std.sys.Fs.read(path)?.view_of(), image.Caps {})?
+    std.sys.Fs.remove(path)?
+    [got.pixels[(64 * 32 + x) * 4].to_f64() for x in 0u64..64]
+}
+
+test "a lens spreads the light of a lamp, and leaves what is not bright as it was" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let (bare, clean, vintage) = (seen_through(.None, true)?, seen_through(.Clean, true)?, seen_through(.Vintage, true)?)
+        // Beside the lamp, more with a stronger lens; less far away than close by.
+        assert clean[42] > bare[42] + 4.0 && vintage[42] > clean[42] && clean[42] > clean[60] + 4.0
+        let (wall, through) = (seen_through(.None, false)?, seen_through(.Clean, false)?)
+        for x in 24u64..40 { assert std.f64.abs(wall[x] - through[x]) < 4.0 }
+    }
+}
+
+test "black type on a display in the shot stays black through a lens" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let (bare, clean) = (seen_through(.None, false, true)?, seen_through(.Clean, false, true)?)
+        assert bare[32] < 30.0 && bare[4] > 240.0
+        assert clean[32] < bare[32] + 20.0 && clean[4] > bare[4] - 4.0
+    }
 }
 
 priv fn mean(xs: Vec<f64>) -> f64 {
@@ -345,6 +385,31 @@ priv fn apart(prism: f64) -> f64 needs { std.sys.Fs, std.sys.Clock, draw.Host, W
     mean(columns(256, 2) { => wedge(prism) }?) - mean(columns(256, 0) { => wedge(prism) }?)
 }
 
+test "cleaning the grain leaves dim wax as bright as it was" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let clean = mean(columns(32, 0, 1.0) { => lit_from_behind(0.002) }?)
+        let slow = mean(columns(1024) { => lit_from_behind(0.002) }?)
+        assert slow > 5.0
+        assert std.f64.abs(clean - slow) < slow * 0.08
+    }
+}
+
+/// Thin dark posts, a little askew, in front of a bright wall.
+priv fn posts() -> Scene {
+    let s = Scene.new(Camera { at: (0.0, 0.0, 0.5), to: (0.0, 0.0, 0.0), lens: 500.0 }, Sky { level: 1.0 })
+    s.add(block(2.0, 2.0, 0.02, 0.0), light(0.8), at(0.0, 0.0, -0.3))
+    for i in 0..5 { s.add(block(0.0007, 0.05, 0.0007, 0.0), light(0.0), at((i.to_f64() - 2.0) * 0.0043, 0.0, 0.0)) }
+    s
+}
+
+test "an outline is as smooth after a few samples as after very many" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let few = columns(32, 0, 1.0) { => posts() }?
+        let many = columns(1024) { => posts() }?
+        for i in 0u64..64 { assert std.f64.abs(few[i] - many[i]) < 3.0 }
+    }
+}
+
 test "a thin film colours a reflection, and a prism pulls red and blue apart" {
     provide { std.sys.Host, draw.Live, Live } {
         assert std.f64.abs(mean(columns(16, 0) { => sheet(0.0) }?) - mean(columns(16, 2) { => sheet(0.0) }?)) < 1.0
@@ -448,6 +513,21 @@ test "fog lies over a shadow floor as thick as it does beside it" {
     }
 }
 
+test "a camera that rises out of the fog while the shutter is open sees less of it" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let seen = blurred(64) { k =>
+            let y = 0.4 * k
+            let s = Scene.new(Camera { at: (0.0, y, 1.0), to: (0.0, y, 0.0) }, Sky { level: 0.0 })
+            s.behind = .Flat { color: draw.WHITE }
+            s.fog = .Some(Fog { density: 10.0, reach: 1.0, thins: 100.0, top: 0.25 })
+            s
+        }?
+        // Clear for the last third of the time. Halfway it is still in the thick of it, where all is black.
+        let mid = seen[seen.len() / 2]
+        assert mid > 40.0 && mid < 130.0
+    }
+}
+
 /// A white card in the dark that fills the picture.
 priv fn dark_card() -> Scene {
     let s = Scene.new(Camera { at: (0.0, 0.0, 1.0), to: (0.0, 0.0, 0.0), lens: 36.0 }, Sky { level: 0.0 })
@@ -509,6 +589,21 @@ test "fog looks the same through a pane that bends nothing" {
     }
 }
 
+test "clouds dim what is behind them as much seen straight as through a pane" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let pane = Material { ior: 1.0, thin: true, rough: 0.0, ..glass() }
+        let seen = [columns(64) { =>
+            let s = Scene.new(Camera { at: (0.0, 0.0, 1.0), to: (0.0, 0.0, 0.0) }, Sky { level: 0.0 })
+            s.add(poster(2.0, 2.0), light(1.0))
+            s.fog = .Some(Fog { color: draw.BLACK, reach: 1.5, density: 2.0, clouds: 1.0, size: 0.3 })
+            if on { s.add(poster(2.0, 2.0), pane.clone(), at(0.0, 0.0, 0.99)) }
+            s
+        }? for on in [false, true]]
+        assert mean(seen[0]) > 20.0 && mean(seen[0]) < 220.0
+        for i in 0u64..64 { assert std.f64.abs(seen[0][i] - seen[1][i]) < 8.0 }
+    }
+}
+
 test "a glowing thing throws a shadow on the shadow floor" {
     provide { std.sys.Host, draw.Live, Live } {
         let seen = pixels("glow-shadow") { t, mut c =>
@@ -563,5 +658,188 @@ test "a shader edited between two renders is read again" {
         }
         std.sys.Fs.remove(file)?
         assert seen[0] < 5.0 && seen[1] > 100.0
+    }
+}
+
+/// Four frames of a card with its own shader and a ball with a picture on it, rendered after `former`.
+priv fn over(dir: str, out: str, size: f64, former: Option<draw.Former>, optics: Optics = .None) -> draw.Stats needs { draw.Host, draw.Stage, World } fails { draw.Error } {
+    draw.Format { w: 64, h: 64, fps: 30, frames: 4 }.record("$dir/$out", { t, mut c =>
+        let p = shot("reuse", t, c.w, c.h, samples: 16, optics: optics) { _ =>
+            let s = shaded_card("$dir/own.metal")
+            s.add(ball(size), Material { picture: .Some(draw.Stage.image("$dir/p.png")) }, at(0.02 * t.frame.to_f64(), 0.0, 0.1))
+            s
+        }
+        c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
+    }, former: former.clone())?
+}
+
+priv fn dimmed(by: str) -> str { "void surface(thread Look &s, Spot p) { s.color *= $by; }\n" }
+
+test "a shot is taken from the last render until its picture, its shader, its lens or a shape in it changes" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let dir = "/tmp/studio-world-test-reuse"
+        std.sys.Fs.make_dir_all(dir)?
+        let flat = draw.Format { w: 8, h: 8, fps: 30, frames: 1 }
+        flat.still(0, "$dir/p.png", { _, mut c => c.fill(draw.ink(draw.hex(0xFF0000))) })?
+        std.sys.write_text("$dir/own.metal", dimmed("0.5"))?
+        let first = over(dir, "a.mp4", 0.02, .None)?
+        assert first.reused == 0 && !first.prints.any({ p => p == "" })
+        let old = draw.Former { path: "$dir/a.mp4", sum: draw.sum_of("$dir/a.mp4"), prints: first.prints.clone() }
+        assert over(dir, "b.mp4", 0.02, .Some(old.clone()))?.reused == 4
+        assert over(dir, "b.mp4", 0.03, .Some(old.clone()))?.reused == 0
+        assert over(dir, "b.mp4", 0.02, .Some(old.clone()), .Clean)?.reused == 0
+        std.sys.write_text("$dir/own.metal", dimmed("0.6"))?
+        assert over(dir, "b.mp4", 0.02, .Some(old.clone()))?.reused == 0
+        std.sys.write_text("$dir/own.metal", dimmed("0.5"))?
+        flat.still(0, "$dir/p.png", { _, mut c => c.fill(draw.ink(draw.hex(0xFE0000))) })?
+        assert over(dir, "b.mp4", 0.02, .Some(old))?.reused == 0
+        // What a shader takes from another file, from the clock or from what this run calls it can change
+        // without it, so such a shot is always drawn again (Metal's compiler may not open a file here, so some are left out)
+        for lean in ["#if 0\n#include \"dim.h\"\n#endif", "#if 0\n#inc\\\nlude \"dim.h\"\n#endif", "#/**/define UNUSED", "/*\n%:include <dim.h>\n*/", "#define GLUED(a, b) a##b", 
+            "constant int at = __TI\\\rME__[7];", "constant int at = __TI\\\u{B}\nME__[7];", "constant int at = __TI\\\nME__[7];", "static char me() { return __PRETTY_FUNCTION__[10]; }", "static uint n(Spot s) { return s.own_ids; }",
+            "constant int at = __TIME__[7]; // tint"] {
+            std.sys.write_text("$dir/own.metal", "$lean\n${dimmed("0.5")}")?
+            let prints: Vec<str> = over(dir, "a.mp4", 0.02, .None)?.prints catch { draw.Error { .. } => [""] } // some don't compile, which is as good
+            assert prints.all({ p => p == "" })
+        }
+        std.sys.write_text("$dir/own.metal", "// hex(0xE5482D) is #E5482D, whatever __TIME__ it is\n#define HALF \\\n 0.5\n${dimmed("HALF")}")?
+        assert !over(dir, "a.mp4", 0.02, .None)?.prints.any({ p => p == "" })
+        for x in ["a.mp4", "b.mp4", "own.metal", "p.png"] { std.sys.Fs.remove("$dir/$x")? }
+    }
+}
+
+/// Two things with a shader each, of which `first` is asked for first.
+priv fn pair_of(dir: str, first: str, t: cues.Time, mut c: draw.Canvas) needs { draw.Host, World } {
+    let p = shot("pair", t, c.w, c.h, samples: 8, denoise: 0.0) { _ =>
+        let _ = shader("$dir/$first.metal")
+        let s = shaded_card("$dir/a.metal")
+        s.add(block(0.01, 0.01, 0.002, 0.0), Material { shader: .Some(shader("$dir/b.metal")) }, at(0.0, 0.0, 0.01))
+        s
+    }
+    c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
+}
+
+/// Its picture and its print.
+priv fn paired(dir: str, first: str) -> (Vec<u8>, str) needs { std.sys.Fs, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
+    let f = draw.Format { w: 64, h: 64, fps: 30, frames: 1 }
+    f.still(0, "$dir/pair.png") { t, mut c => pair_of(dir, first, t, mut c) }?
+    let got = image.decode(std.sys.Fs.read("$dir/pair.png")?.view_of(), image.Caps {})?
+    let film = f.record("$dir/pair.mp4") { t, mut c => pair_of(dir, first, t, mut c) }?
+    (got.pixels, film.prints[0].clone())
+}
+
+test "which of two shaders is asked for first changes nothing, and a change in one redraws what the other paints" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let held = std.r#test.TempDir.with_prefix("pair")?
+        defer std.r#test.TempDir.close_quiet(move held)
+        let dir = held.join("x")?.replace("/x", "")
+        // Compiled together, the second sees what the first defines
+        std.sys.write_text("$dir/a.metal", "#define SEEN 1\nvoid surface(thread Look &s, Spot p) { s.color = 0.2; }\n")?
+        std.sys.write_text("$dir/b.metal", "#ifdef SEEN\nvoid surface(thread Look &s, Spot p) { s.color = 0.9; }\n#else\nvoid surface(thread Look &s, Spot p) { s.color = 0.0; }\n#endif\n")?
+        let one = paired(dir, "a")?
+        let two = paired(dir, "b")?
+        assert one.0 == two.0 && one.1 == two.1 && one.1 != ""
+    }
+}
+
+/// A film of something whose shape at the shutter's end is made anew, the same, if `again`: its bytes and its print.
+priv fn swung(again: bool) -> (Vec<u8>, str) needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
+    let path = "/tmp/studio-world-test-${std.sys.Clock.now()}"
+    let f = draw.Format { w: 64, h: 64, fps: 30, frames: 1 }
+    f.still(0, "$path.png") { t, mut c => swing(again, t, mut c) }?
+    let print = f.record("$path.mp4") { t, mut c => swing(again, t, mut c) }?.prints[0].clone()
+    let got = image.decode(std.sys.Fs.read("$path.png")?.view_of(), image.Caps {})?
+    for kind in ["png", "mp4"] { std.sys.Fs.remove("$path.$kind")? }
+    (got.pixels, print)
+}
+priv fn swing(again: bool, t: cues.Time, mut c: draw.Canvas) needs { draw.Host, World } {
+    let p = shot("swung", t, c.w, c.h, samples: 16, denoise: 0.0) { q =>
+        let s = Scene.new(Camera { at: (q.sub * 0.1, 0.0, 0.5), to: (0.0, 0.0, 0.0) }, Sky { level: 1.0 })
+        s.add(if again && q.sub > 0.0 { block(0.1, 0.1, 0.1).bend(0.0) } else { block(0.1, 0.1, 0.1) }, plastic(draw.WHITE))
+        s
+    }
+    c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
+}
+
+test "a shape made anew without a change is the same shape, to the last pixel" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let (one, two) = (swung(false)?, swung(true)?)
+        assert one.1 != "" && one.1 == two.1 && one.0 == two.0
+    }
+}
+
+test "every file of the 3D engine is part of its prints" {
+    provide { std.sys.Host } {
+        let host = "${std.sys.Env.var("LAUNCH_ROOT") ?? ".."}/studio/world/host"
+        let named = std.sys.Fs.read_text("$host/prints.h")?
+        for f in std.sys.Fs.list(host)? { if !named.contains("#embed \"${f.name}\"") { std.r#test.fail_msg(f.name) } }
+    }
+}
+
+/// A white card under an even sky: all its light comes by way of bounces.
+priv fn overcast() -> Scene {
+    let s = Scene.new(Camera { at: (0.0, 0.0, 1.0), to: (0.0, 0.0, 0.0), lens: 36.0 }, Sky { level: 0.4, horizon: draw.WHITE, ground: draw.WHITE })
+    s.add(poster(2.0, 2.0), Material { color: draw.WHITE, shine: 0.0, wear: 0.0, chalk: 0.0 })
+    s
+}
+
+test "a card is as bright with few samples as with many, whatever their number" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let many = mean(columns(1024) { => overcast() }?)
+        assert many > 100.0 && many < 200.0
+        for n in [3u32, 10, 16, 17, 32, 64] {
+            assert std.f64.abs(mean(columns(n, 0, 1.0) { => overcast() }?) - many) < 2.0
+        }
+    }
+}
+
+/// A black wall with small lamps before it and a narrow glowing card that crosses it.
+priv fn small_and_bright(k: f64, lamps: bool) -> Scene {
+    let s = Scene.new(Camera { at: (0.0, 0.0, 1.0), to: (0.0, 0.0, 0.0), lens: 36.0 }, Sky { level: 0.0 })
+    s.add(block(4.0, 4.0, 0.1), light(0.0), at(0.0, 0.0, -0.4))
+    if lamps { for i in 0..64 { s.add(ball(0.0015), light(20.0), at((i % 8).to_f64() * 0.08 - 0.27, (i / 8).to_f64() * 0.08 - 0.29, 0.0)) } }
+    else { s.add(block(0.004, 2.0, 0.001, 0.0), light(4.0), at(0.64 * k - 0.32, 0.0, 0.0)) }
+    s
+}
+
+test "what is small and bright is seen as often as the samples meet it" {
+    provide { std.sys.Host, draw.Live, Live } {
+        for n in [32u32, 64] { for lamps in [true, false] {
+            let few = blurred(n, 0, 1.0) { k => small_and_bright(k, lamps) }?
+            let all_ = blurred(n, 0, 0.0) { k => small_and_bright(k, lamps) }?
+            assert mean(all_) > 2.0
+            assert std.f64.abs(mean(few) - mean(all_)) < mean(all_) * 0.03
+        } }
+    }
+}
+
+/// Swings past a display that, if `blinks`, shows something else for part of the time the shutter is open.
+priv fn blinking(blinks: bool, t: cues.Time, mut c: draw.Canvas) needs { draw.Host, draw.Stage, World } {
+    let p = shot("blinking", t, c.w, c.h, samples: 16, denoise: 0.0) { q =>
+        let shown = screen("blinking", 64.0, 64.0) { mut c =>
+            c.fill(draw.ink(draw.WHITE))
+            if blinks && q.sub > 0.0 { c.rect(draw.rect(0.0, 0.0, 32.0, 64.0), draw.ink(draw.BLACK)) }
+        }
+        let s = Scene.new(Camera { at: (q.sub * 0.1, 0.1, 0.5), to: (0.0, 0.0, 0.0) }, Sky { level: 0.0 })
+        s.add(block(1.0, 0.02, 1.0, 0.0), plastic(draw.WHITE), at(0.0, -0.11, 0.0))
+        s.display(0.2, 0.2, 0.0, .Some(shown), 4.0)
+        s
+    }
+    c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
+}
+
+test "a shot that is drawn another way because a display changed under the open shutter has another print" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let path = "/tmp/studio-world-test-${std.sys.Clock.now()}"
+        let f = draw.Format { w: 64, h: 64, fps: 30, frames: 1 }
+        let seen: Vec<(str, Vec<u8>)> = []
+        for blinks in [false, true] {
+            f.still(0, "$path.png") { t, mut c => blinking(blinks, t, mut c) }?
+            let print = f.record("$path.mp4") { t, mut c => blinking(blinks, t, mut c) }?.prints[0].clone()
+            seen.push((print, image.decode(std.sys.Fs.read("$path.png")?.view_of(), image.Caps {})?.pixels))
+        }
+        for kind in ["png", "mp4"] { std.sys.Fs.remove("$path.$kind")? }
+        assert seen[0].0 != "" && (seen[0].1 == seen[1].1 || seen[0].0 != seen[1].0)
+        assert seen[0].1 != seen[1].1
     }
 }

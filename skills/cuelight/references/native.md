@@ -16,6 +16,8 @@ cue render <film>
 
 A still takes under a second after an edit, so look at every change. Use `sheet` over the start and end of a move to judge motion; a single still can't show it. Read each picture before going on.
 
+A second render draws the frames that changed, plus the unchanged ones after them up to the next key frame (about half a second of film), and takes the rest from the last one. A new sound redraws nothing unless the picture follows the music, a new word only its own stretch; the last line says how many it reused. It compares what is really in a frame (pictures, footage, fonts, shaders, models, settings, the engine) and draws whatever it isn't sure of. `--fresh` draws everything.
+
 A moment is an event id (`win.1`, `win.1+0.4`, `win.1-6f`), a bar and beat (`3:1`), `0`, `2.5s`, `90f` or `end`. `--out` is relative to the film. `<film>` is a folder, or the name of one in `films/`.
 
 `cue check` is the seek test too: a scene can't read a clock, a file or a random number, so every frame is the same however you reach it.
@@ -84,26 +86,42 @@ The shutter is on by default and only costs time where something moves. Objects 
 `world.shot` path-traces a small scene and hands back a picture to place like any other:
 
 ```blood
+let place = world.at(0.0, 0.0, -0.05).yaw(-14.0)
+let laptop = world.subject(0.32, 0.22, 0.24, place)          // width, height, depth in metres
 let pic = world.shot("desk", at, c.w, c.h) { at =>
-    let s = world.Scene.new(world.Camera { at: (0.16, 0.40, 1.02), to: (0.0, 0.11, -0.05), lens: 58.0, fstop: 4.0 })
-    s.studio_lights((0.0, 0.08, 0.0), 0.5)
-    s.desk()
-    s.laptop(world.Laptop { screen: .Some(screen), lid: 110.0 }, world.at(0.0, 0.0, -0.05).yaw(-14.0))
-    s
+    let t = s.cue.since(at, s.open)
+    let scene = world.Scene.new(laptop.framed(c.w, c.h, world.Set.Desk.hero()).push(t, 4.0, 0.2).camera())
+    scene.set(.Desk, laptop)
+    scene.rig(.Daylight, laptop)
+    scene.laptop(world.Laptop { screen: .Some(screen), lid: 110.0 }, place)
+    scene
 }
 c.image(pic, rect(0.0, 0.0, c.w, c.h))
 ```
+
+**Start from a subject, a set, a rig and a move**, as above, and change them only when the picture asks for it. All four take their sizes from the subject, a box you give in metres, so the same lines light and frame a ring or a sofa.
+
+- **Rigs** (`scene.rig(.Product, subject, finish: .Dark, side: 1.0)`): `.Product` is one big soft light with a dark side. `.Reveal` draws only the edges. `.Daylight` is a tall window, `.Table` a soft light overhead for things seen from above, `.Evening` a low sun, `.Night` a room lit by the screen in it. Say `finish` when the subject is pale, dark, metal or glass; each is lit differently. For glass, also pass the camera's `turn`, so the lit wall is behind it. A rig is a whole lighting plan: use one, and add no `studio_lights`.
+- **Sets** (`scene.set(.Gallery, subject)`): `.Sweep` is seamless paper, `.Desk` a desk with a few things on it, `.Stage` a dark floor in thin haze (`haze: 5.0` shows the lamp's beam), `.Gallery` a plinth before a wall with an arch. Each has framings that suit it: `.hero()`, `.wide()` and `.detail()`. `props: false` empties it, `color:` repaints it. Call `set` before `rig`.
+- **Framing** (`subject.framed(c.w, c.h, turn: 20.0, above: 8.0, fill: 0.5, x: -0.2)`) finds the distance for the film's shape and keeps the whole subject inside, also during the moves. It picks a lens and an f-stop for the size; `lens:` and `fstop:` override them. `x` and `y` leave room for copy.
+- **Moves** chain onto a framing, and each ends on it: `push`, `pull`, `slide`, `orbit`, `crane`, `rack` (focus from another point), `handheld`. They take seconds since a cue and how many seconds to go, start and stop like a dolly, and stand still afterwards. Start one before the last has stopped and its speed carries over. Give a move 3 to 6 s; under 2 s a camera has no weight. Open the film on a camera that is already rolling (`push(t + 1.5, 5.0, 0.3)`): one that starts from rest leaves the first half second frozen, and `cue qa` warns about it.
+- **Across a cut**, `detail.carry(t, 2.0) { t => wide_take(cut + t) }` goes on at the speed the last shot had and lets it die out. For a push into a screen, or between two cameras set by hand: `a.glide(b, t, 3.0)`.
+- **Exposure**: the rigs are set for a subject of middling colour. For one nearly black or white, `scene.expose(subject, color: hex(0x151515))` goes last. To judge a still, draw `world.zones(mut c, pic, r)` over it: green and pink are where the hero belongs, blue is nearly black, yellow nearly white, red burnt out. Take it out again.
+- `studio/world/examples/sets` shows every rig, move and set once.
+
+The rest of the parts, for building your own:
 
 - Sizes are metres. There are laptops, phones, keycaps, coins, boxes, a mug, a desk lamp, a desk, light through a window, extruded letters and logos, `.glb` models, and solids to build your own; `cue parts world` lists them with materials and lights.
 - `world.screen("app", w, h) { mut c => ... }` draws the picture for a display. `Camera.project`, `Laptop.on_screen` and `Phone.on_screen` say where a 2D label goes.
 - To go into a screen, ease `wide.toward(laptop.close_up(place, w, h), k)` from 0 to 1. `Phone.close_up` does the same for a phone. Start the display's drawing with `world.as_stage(mut c, w, h)`, so the same function draws the screen and the 2D scene after it (the `inside` shot).
 - For an object over a flat ground, set `s.behind = .Clear` and add `s.shadow_floor()`.
 - The function that calls it needs `draw.Stage, world.World`.
-- A frame takes 0.3 to 0.7 s at 1080×1350, so a 3-second 3D shot at 60 fps takes one to two minutes. `--draft` is about ten times faster. Hold the shot still where you can: an unchanged world isn't traced again.
+- A 3D frame takes 0.3 to 1.4 s at 1080×1350, so a 3-second shot at 60 fps takes one to four minutes; fine detail all over the picture costs most. `--draft` is about ten times faster. Hold the shot still where you can: an unchanged world isn't traced again.
 - A shot takes 32 samples a pixel. Give one that holds still or sits in low light 128 to 256 (`world.shot("desk", at, c.w, c.h, samples: 128) { ... }`): grain shows most when nothing moves.
 - Motion blur follows the film's `--shutter`; `Shot.shutter` overrides it for one shot.
+- **A lens**: `optics: .Clean`, `.Vintage` or `.Anamorphic` on the shot (`world.shot("desk", at, c.w, c.h, optics: .Clean)`) adds the glow, soft corners and colour edges of real glass, from the light itself, so only what is truly bright glows. Anamorphic also draws a faint line through lamps and makes out-of-focus discs oval. `optics_by` weakens it. Off by default; it never touches 2D over the shot.
 - Light and roughness follow the same rules as in Blender: `baku-3d.md` §3.
-- Weak spots: thin rims fray a little, glass throws no focused light, and there are no people or ready-made rooms.
+- Weak spots: thin rims fray a little, glass throws no focused light, and there are no people.
 - `studio/world/examples/shots` is one film with seven shots to copy from, an event each, and `examples/looks` is seven more for the parts below.
 - **Your own material**: `Material { shader: .Some(world.shader("scene/glaze.metal", t)) }` runs `void surface(thread Look &s, Spot p)`, and `float bump(Spot p)` for relief. `cue check` names a mistake by the file's own line.
 - **Air**: `s.fog = .Some(world.Fog { density: 0.3 })`, with `clouds` and `drift` for mist, and `s.spot(...)` for a beam in it. **Surroundings**: `Sky { around: .Some(world.STUDIO) }`, `WINDOW`, `DUSK`, or `world.environment("assets/room.hdr")`; they light the scene and show only with `s.behind = .Sky`.
@@ -121,6 +139,16 @@ c.image(pic, rect(0.0, 0.0, c.w, c.h))
 - Looks, bends and particles are ready parts: `kit.effects` (lens blurs, glass, liquid, prints, screens, grades, mesh gradients, dissolves), `kit.warps` (corner pin, mesh warp, flag, fold, page curl) and `kit.particles` (`spray`, `scatter`, `gather`, `reform`). Most wrap a closure and treat what it draws as one picture. `studio/kit/examples/harbour` shows each once. One per scene, with a reason, is plenty.
 - `whip_to`, `zoom_through`, `dissolve_to`, `melt_to`, `glass_wipe` and `turn_page` in `kit.cuts` are over at 0, with the next scene whole and at rest. To start on a cue, pass `t - over`.
 - `draw.Stage.program(source, "name")` with `c.shade(...)` runs a Metal shader of your own over a rectangle, and `c.effect(...)` runs it over anything drawn. It takes several pictures, 32 numbers and any amount of `data:`, and has noise, shapes and colour in `fx::`; `cue parts draw.Canvas.effect` and the top of `studio/draw/shade.blood` list them. Keep it a pure function of what it is given, time included (`t:`). `cue check` names a mistake by the scene's file and line.
+
+## Grade, HDR and master files
+
+- `c.look(at, draw.PRINT) { mut c => ... }` grades all that is drawn inside: a whole film, or one shot. `PRINT`, `GOLDEN` and `OVERCAST` leave white, black and strong brand colours alone. Mix your own from `draw.Look { exposure, warmth, green, lift, gamma, gain, contrast, saturation, dark_saturation, light_saturation, darks, lights, lut, by, grain }`: `draw.Look { warmth: 0.05, ..draw.PRINT }`. `cue parts draw.Look` says what each does.
+- A LUT from another tool: `lut: .Some(draw.Stage.lut("assets/film.cube"))`, 3D `.cube` files for Rec.709 pictures. It changes white and brand colours if its maker did, so look at them.
+- `grain: 0.015` is film grain that moves. It is off unless asked for, and makes files bigger. Post the film without it if the site compresses hard.
+- One grade and one lens for the whole film. If you can name the effect in a still, halve it.
+- `cue render <film>` is H.264, 8 bits, for posting. Masters go to `master.mov` (`master.mp4` for HEVC), so the posting file stays: `--codec hevc` (10 bits), `--codec prores-hq` (4:2:2, 10 bits), `--codec prores` (4444, 12 bits, `--alpha` keeps transparency). Dark gradients have no steps in them.
+- `--hdr hlg` or `--hdr pq` with a master codec keeps the light above white in 3D shots, up to 1000 nits. White paper, text and interface stay at ordinary white, 203 nits. HLG also plays on ordinary screens; PQ is what HDR10 delivery asks for. Nothing in a scene changes. The `kit.effects` that repaint a picture stop at white, so keep a lamp that should glow out of them.
+- `--scale 2` draws everything again at twice the size (2160x2700), type, sheets and 3D included; it isn't enlarged. It takes about four times as long. Photos and footage need the pixels themselves.
 
 ## Blood in a scene
 

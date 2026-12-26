@@ -12,6 +12,31 @@ pub fn lint(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proces
 /// Prints every finding, and stops when one is a failure.
 pub fn lint_film(dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
     let native = is_native(dir)?
+    lint_scene(dir, native, broken_rules(dir, native)?)?
+}
+
+/// The rest of a lint that has found `failures` so far.
+fn lint_scene(dir: str, native: bool, move failures: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    if native {
+        // The scene itself: compiles it and draws every frame's list
+        try { check([dir.clone()])? } catch {
+            Stop { why, .. } => { if why != "" { std.sys.Stdio.eprintln(why) }; failures += 1 }
+            e => fail e
+        }
+    } else if !std.sys.Fs.exists("$dir/index.html")? {
+        std.sys.Stdio.eprintln(why_not_native(dir)?)
+        failures += 1
+    } else if !run("bunx", ["--bun", "hyperframes", "check"], dir)? {
+        failures += 1
+    }
+    if failures > 0 { fail Stop { why: "lint failed ($failures issue(s))" } }
+    say(if native { PASSED } else { "lint PASSED (cues valid, zero hardcoded scene timestamps, hyperframes check clean)" })?
+}
+
+const PASSED: str = "lint PASSED (cues valid, every frame of the scene checks)"
+
+/// Everything but the scene itself: prints the findings and counts the failures.
+fn broken_rules(dir: str, native: bool) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
     let r = Report { lines: [], failures: 0 }
     if !native { scene_rules(mut r, dir)? }
     let s = compile_script(dir)?
@@ -22,21 +47,7 @@ pub fn lint_film(dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std
     music_rules(mut r, s)
     voice_rules(mut r, s.sheet, dir)?
     for line in r.lines { std.sys.Stdio.eprintln(line) }
-
-    if native {
-        // The scene itself: compiles it and draws every frame's list
-        try { check([dir.clone()])? } catch {
-            Stop { why, .. } => { if why != "" { std.sys.Stdio.eprintln(why) }; r.failures += 1 }
-            e => fail e
-        }
-    } else if !std.sys.Fs.exists("$dir/index.html")? {
-        std.sys.Stdio.eprintln(why_not_native(dir)?)
-        r.failures += 1
-    } else if !run("bunx", ["--bun", "hyperframes", "check"], dir)? {
-        r.failures += 1
-    }
-    if r.failures > 0 { fail Stop { why: "lint failed (${r.failures} issue(s))" } }
-    say(if native { "lint PASSED (cues valid, every frame of the scene checks)" } else { "lint PASSED (cues valid, zero hardcoded scene timestamps, hyperframes check clean)" })?
+    r.failures
 }
 
 /// Findings, in the order they were made.

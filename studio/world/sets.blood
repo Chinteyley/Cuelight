@@ -1,0 +1,237 @@
+/// Places to shoot in, built around the subject. Each stands the subject's foot at y = 0, leaves it
+/// clear, and has framings that suit it:
+///
+/// ```blood
+/// let vase = subject(0.09, 0.24, 0.09)
+/// let take = vase.framed(c.w, c.h, Set.Gallery.hero()).push(t, 5.0, 0.2)
+/// let s = Scene.new(take.camera())
+/// s.set(.Gallery, vase)
+/// s.rig(.Evening, vase)
+/// ```
+namespace world
+
+@derive(Copy, Eq)
+pub enum Set {
+    /// Seamless paper: floor and wall in one, with nothing on it. Takes any rig.
+    Sweep
+    /// A desk against a wall, with a few things someone left there. True to size, so for what stands on a
+    /// desk: up to about 60 cm wide. For `.Daylight`, `.Evening` and `.Night`.
+    Desk
+    /// A dark floor in thin haze, with one lamp far up at the back. For `.Reveal`.
+    Stage
+    /// A plinth before a plaster wall with an arch in it. Grows with the subject. For `.Evening`,
+    /// `.Daylight` and `.Product`.
+    Gallery
+}
+
+@derive(Copy)
+pub struct Dressing {
+    /// The paper, the wall or the plaster; each set has its own quiet one.
+    pub color: Option<draw.Color> = .None
+    /// The things standing about. Without them the set is bare.
+    pub props: bool = true
+    /// How thick the stage's haze is. 1 only softens the dark; from 4 the lamp's beam shows and the blacks
+    /// turn grey.
+    pub haze: f64 = 1.0
+    /// Seconds, to let the haze drift.
+    pub t: f64 = 0.0
+}
+
+/// The picture to land on: the subject well inside the frame, seen a little from the side.
+pub fn Set.hero(k: Set) -> Angle {
+    match k {
+        .Sweep => Angle { turn: 24.0, above: 9.0, fill: 0.58, y: -0.06 }
+        .Desk => Angle { turn: 16.0, above: 13.0, fill: 0.52, y: -0.12 }
+        .Stage => Angle { turn: 18.0, above: 4.0, fill: 0.52, y: -0.14 }
+        .Gallery => Angle { turn: 14.0, above: 5.0, fill: 0.42, y: -0.02 }
+    }
+}
+/// The place, with the subject in it.
+pub fn Set.wide(k: Set) -> Angle {
+    match k {
+        .Sweep => Angle { turn: 0.0, above: 5.0, fill: 0.28, y: -0.2 }
+        .Desk => Angle { turn: 8.0, above: 12.0, fill: 0.40, y: -0.24 }
+        .Stage => Angle { turn: 0.0, above: 3.0, fill: 0.24, y: -0.38 }
+        .Gallery => Angle { turn: 6.0, above: 3.0, fill: 0.24, y: 0.0 }
+    }
+}
+/// Near enough for the material to be the picture.
+pub fn Set.detail(k: Set) -> Angle {
+    let a = k.hero()
+    Angle { turn: a.turn + 14.0, above: a.above + 6.0, fill: 0.86, y: 0.0, ..a }
+}
+
+/// Builds the place around the subject.
+pub fn Scene.set(mut s: Scene, which: Set, on: Subject, how: Dressing = Dressing {}) {
+    let k = std.f64.max(on.size(), 0.01)
+    s.behind = .Flat { color: draw.hex(0x08090A) }
+    // Sets face the camera's side of the world; only the subject is turned
+    let m = on.foot.point(0.0, 0.0, 0.0)
+    let half = std.f64.max(on.w, on.d) * 0.5
+    s.group(at(m.0, m.1, m.2)) { s =>
+        match which {
+            .Sweep => sweep_set(mut s, k, half, how)
+            .Desk => desk_set(mut s, half, how)
+            .Stage => stage_set(mut s, k, how)
+            .Gallery => gallery_set(mut s, k, half, how)
+        }
+    }
+}
+
+// --- paper ----------------------------------------------------------------------------------
+
+priv fn sweep_set(mut s: Scene, k: f64, half: f64, how: Dressing) {
+    s.clear_behind = half + 2.0 * k
+    let paper_ = Material { grain: .Paper, grain_scale: 4.0 * std.f64.clamp(k / 0.3, 0.3, 3.0), bump: 0.35, ..backdrop(how.color ?? draw.hex(0x7E7E7E)) }
+    s.add(sweep(36.0 * k, 16.0 * k, 14.0 * k, 1.8 * k), paper_, at(0.0, 0.0, -s.clear_behind))
+}
+
+// --- desk -----------------------------------------------------------------------------------
+
+priv const DESK_BACK: f64 = 0.44
+
+priv fn desk_set(mut s: Scene, half: f64, how: Dressing) {
+    s.clear_behind = DESK_BACK - 0.02
+    let wall = Material { grain: .Paper, grain_scale: 6.0, bump: 0.6, ..painted_wall(how.color ?? draw.hex(0x9C9D92)) }
+    s.desk(Desk { top: oak(draw.hex(0x9A7350)), wall, w: 2.2, d: 0.86 })
+    if !how.props { return }
+    // Two books with a sprig on them, behind on the window's side
+    let x = -(half + 0.19)
+    s.group(at(x, 0.0, -0.21).yaw(9.0)) { s =>
+        book(mut s, 0.165, 0.026, 0.235, draw.hex(0x5C6660), HERE)
+        book(mut s, 0.150, 0.019, 0.215, draw.hex(0xA9674A), at(0.004, 0.026, -0.002).yaw(-13.0))
+        s.group(at(0.0, 0.045, 0.0)) { s => sprig(mut s, 0.27) }
+    }
+    // A mug on the far side, further off than the subject
+    s.mug(Mug { finish: Material { color: draw.hex(0xC9C1B2), rough: 0.62, shine: 0.5, wear: 0.4 } }, at(half + 0.16, 0.0, -0.17).yaw(150.0))
+    // A notebook and pencil nearer to the camera
+    s.group(at(half + 0.17, 0.0, 0.13).yaw(-17.0)) { s =>
+        book(mut s, 0.13, 0.010, 0.19, draw.hex(0x2F3437), HERE)
+        s.add(cylinder(0.0036, 0.162, 0.0006), Material { color: draw.hex(0xB9833A), rough: 0.55 }, at(0.012, 0.0137, 0.01).yaw(66.0).roll(90.0))
+    }
+}
+
+/// A closed cloth-bound book lying down, its spine to the left.
+priv fn book(mut s: Scene, w: f64, tall: f64, d: f64, color: draw.Color, where_: Place) {
+    s.group(where_) { s =>
+        let cloth = Material { color, rough: 0.85, shine: 0.3, chalk: 0.5, grain: .Paper, grain_scale: 0.5, bump: 1.4, wear: 0.3 }
+        let t = 0.0022
+        s.add(block(w, t, d, 0.0007), cloth, at(0.0, t * 0.5, 0.0))
+        s.add(block(w, t, d, 0.0007), cloth, at(0.0, tall - t * 0.5, 0.0))
+        s.add(block(t, tall, d, 0.0009), cloth, at(-(w - t) * 0.5, tall * 0.5, 0.0))
+        s.add(block(w - 0.006, tall - 2.0 * t, d - 0.008, 0.0004), paper(draw.hex(0xDCD3C0)), at(-0.001, tall * 0.5, 0.0))
+    }
+}
+
+/// A few stems of olive in a small clay jar, `tall` metres from the table up.
+priv fn sprig(mut s: Scene, tall: f64) {
+    let k = tall / 0.27
+    let clay = Material { color: draw.hex(0xB7A48C), rough: 0.8, shine: 0.35, chalk: 0.6, wear: 0.5 }
+    let belly = thrown([(0.024 * k, 0.0), (0.033 * k, 0.018 * k), (0.035 * k, 0.040 * k), (0.026 * k, 0.066 * k), (0.015 * k, 0.076 * k), (0.017 * k, 0.086 * k)])
+    let jar: Vec<(f64, f64)> = [(0.0, 0.0)]
+    for q in belly { jar.push(q) }
+    for q in [(0.0135 * k, 0.086 * k), (0.0115 * k, 0.074 * k), (0.0, 0.066 * k)] { jar.push(q) }
+    s.add(lathe(jar, 0.0015 * k), clay)
+    let bark = Material { color: draw.hex(0x6B5B45), rough: 0.85, shine: 0.3 }
+    let leaf = Material { color: draw.hex(0x6E7A58), rough: 0.62, shine: 0.6, thin: true, soft: 0.35, wear: 0.5 }
+    for j in 0..STEMS.len() {
+        let stem = STEMS[j]
+        let path = [stem_at(stem, i.to_f64() / 7.0, k) for i in 0..8u64]
+        s.add(tube(path, 0.0011 * k), bark)
+        s.crowd(leaf_shape(0.044 * k), leaf, LEAVES) { i =>
+            let u = 0.30 + 0.70 * (i.to_f64() + 0.5) / LEAVES.to_f64()
+            let p = stem_at(stem, u, k)
+            let q = dice3(j * 100 + i)
+            One {
+                place: at(p.0, p.1, p.2).yaw(i.to_f64() * 137.5 + j.to_f64() * 50.0 + 40.0 * q.0).pitch(38.0 + 45.0 * q.1).yaw(30.0 * (q.2 - 0.5)).size((1.05 - 0.45 * u) * (0.8 + 0.4 * q.2))
+                tint: draw.Color { r: 0.82 + 0.18 * q.0, g: 0.84 + 0.16 * q.1, b: 0.80 + 0.20 * q.2, a: 1.0 }
+            }
+        }
+    }
+}
+
+/// A smooth belly through a few points (radius, height), as a potter's wheel leaves it. Close it at the
+/// bottom and inside the lip, then [[lathe]] it.
+pub fn thrown(points: [(f64, f64)]) -> Vec<(f64, f64)> {
+    let line: Vec<(f64, f64)> = []
+    if points.len() < 2 { return points.to_vec() }
+    let last = points.len() - 1
+    for i in 0..last {
+        let (a, b, c, d) = (points[if i == 0 { 0 } else { i - 1 }], points[i], points[i + 1], points[if i + 2 > last { last } else { i + 2 }])
+        for j in 0..8u64 {
+            let u = j.to_f64() / 8.0
+            line.push((through(a.0, b.0, c.0, d.0, u), through(a.1, b.1, c.1, d.1, u)))
+        }
+    }
+    line.push(points[last])
+    line
+}
+priv fn through(a: f64, b: f64, c: f64, d: f64, u: f64) -> f64 {
+    b + 0.5 * u * (c - a + u * (2.0 * a - 5.0 * b + 4.0 * c - d + u * (3.0 * (b - c) + d - a)))
+}
+
+/// Where each stem leans, how far out its tip is, and its height as a share of the whole.
+priv const STEMS: [(f64, f64, f64); 4] = [(20.0, 0.10, 1.0), (150.0, 0.12, 0.86), (265.0, 0.08, 0.94), (325.0, 0.13, 0.72)]
+priv const LEAVES: u64 = 17
+priv fn stem_at(stem: (f64, f64, f64), u: f64, k: f64) -> (f64, f64, f64) {
+    let a = stem.0 * std.f64.PI / 180.0
+    let out = stem.1 * k * u * u
+    (std.f64.cos(a) * out, k * (0.03 + (0.27 * stem.2 - 0.03) * u), std.f64.sin(a) * out)
+}
+/// A narrow leaf growing up from its stalk, curled a little.
+priv fn leaf_shape(long: f64) -> Shape {
+    let side: Vec<(f64, f64)> = []
+    for i in 0..=8u64 { let u = i.to_f64() / 8.0; side.push((leaf_half(u) * long, u * long)) }
+    for i in 1..8u64 { let u = 1.0 - i.to_f64() / 8.0; side.push((-leaf_half(u) * long, u * long)) }
+    slab(polygon(side), 0.008 * long, 0.0).fine(0.15 * long).bend(26.0)
+}
+priv fn leaf_half(u: f64) -> f64 { 0.135 * std.f64.pow(std.f64.sin(std.f64.PI * std.f64.pow(u, 0.85)), 0.8) }
+priv fn dice3(i: u64) -> (f64, f64, f64) { (kit.dice(5, i * 3), kit.dice(5, i * 3 + 1), kit.dice(5, i * 3 + 2)) }
+
+// --- stage ----------------------------------------------------------------------------------
+
+priv fn stage_set(mut s: Scene, k: f64, how: Dressing) {
+    s.clear_behind = 6.0 * k
+    let boards = Material { color: how.color ?? draw.hex(0x1D1D1F), rough: 0.74, shine: 0.45, chalk: 0.5, wear: 0.4 }
+    s.add(floor(60.0 * k, 60.0 * k), boards)
+    s.add(block(60.0 * k, 24.0 * k, 0.1 * k), backdrop(draw.hex(0x202226)), at(0.0, 12.0 * k, -9.0 * k))
+    if how.props { s.spot(20.0, (1.5 * k, 5.2 * k, -4.4 * k), (-0.1 * k, 0.0, -0.25 * k), Light { level: 3.0, color: kelvin(4800.0) }, 0.06 * k) }
+    if how.haze > 0.0 {
+        s.fog = .Some(Fog {
+            density: 0.0025 * how.haze / k, forward: 0.5, clouds: 0.4, size: 1.1 * k, reach: 16.0 * k
+            drift: v3(0.06 * k * how.t, 0.012 * k * how.t, 0.02 * k * how.t)
+        })
+    }
+}
+
+// --- gallery --------------------------------------------------------------------------------
+
+priv fn gallery_set(mut s: Scene, k: f64, half: f64, how: Dressing) {
+    let tone = how.color ?? draw.hex(0xD3C9BE)
+    let lime = Material { chalk: 0.8, shine: 0.25, grain_scale: std.f64.clamp(k / 0.5, 0.15, 3.0), ..real("plaster_lime") }
+    let plaster = Material { color: tone, ..lime }
+    let deeper = Material { color: tone.mix(draw.BLACK, 0.30), ..lime }
+    let low = -1.25 * k
+    s.clear_behind = half + 0.95 * k
+    let z = -s.clear_behind
+    let thick = 0.42 * k
+    // The arch stands to one side, so the wall's edge and its shadow pass behind the subject
+    let (wide, spring) = (0.92 * k, low + 2.35 * k)
+    let line: Vec<(f64, f64)> = [(wide, low - 0.1 * k), (wide, spring)]
+    for i in 1..32u64 { let a = std.f64.PI * i.to_f64() / 32.0; line.push((wide * std.f64.cos(a), spring + wide * std.f64.sin(a))) }
+    line.push((-wide, spring)); line.push((-wide, low - 0.1 * k))
+    let wall = plate(30.0 * k, 16.0 * k).shift(0.0, low + 7.8 * k).cut(polygon(line).shift(0.95 * k, 0.0))
+    s.add(slab(move wall, thick, 0.012 * k), plaster, at(0.0, 0.0, z - thick * 0.5))
+    s.add(poster(30.0 * k, 16.0 * k), deeper, at(0.0, low + 7.8 * k, z - 2.6 * k))
+    // Daylight from a window further in, or the arch would be a hole
+    s.softbox(1.6 * k, 2.4 * k, (-1.0 * k, low + 2.2 * k, z - 1.2 * k), (1.7 * k, low + 1.3 * k, z - 2.6 * k), Light { level: 0.30, color: kelvin(6800.0), soft: 1.0 })
+    s.add(floor(30.0 * k, 30.0 * k), Material { offset: math.Vec2.new(0.3, 0.1), ..deeper }, at(0.0, low, 6.0 * k))
+    // The plinth: square, a little wider than the subject
+    let foot = std.f64.max(half * 2.6, 0.62 * k)
+    s.add(block(foot, -low, foot, 0.008 * k), plaster, at(0.0, low * 0.5, 0.0))
+    if !how.props { return }
+    // Something lower to the other side, half in the plinth's shade
+    let step = 0.55 * k
+    s.add(block(0.95 * k, step, 0.8 * k, 0.008 * k), Material { offset: math.Vec2.new(0.7, 0.2), ..plaster }, at(-(foot * 0.5 + 0.62 * k), low + step * 0.5, -0.30 * k).yaw(0.0))
+    s.group(at(-(foot * 0.5 + 0.66 * k), low + step, -0.30 * k)) { s => sprig(mut s, 0.95 * k) }
+}

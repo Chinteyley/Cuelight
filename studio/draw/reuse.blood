@@ -1,0 +1,45 @@
+/// Which frames of the last render can stay in the next one. A frame has a print, made by the host
+/// (`host/prints.m`) from everything that decides its pixels: the drawing lists of each instant with
+/// what is really on their pictures, 3D shots, the size, the codec, the engine and the machine.
+namespace draw
+
+/// A film as it was last rendered: the file, its SHA-256, and a print for every frame.
+pub struct Former { pub path: str, pub sum: str, pub prints: Vec<str> }
+
+/// How many frames to either side have a say in a frame's pixels. A frame stays only when all of
+/// these are the same too. Anything that looks at neighbours while drawing, like a denoiser that
+/// follows things through time, must say here how far it looks.
+const REACH: u64 = 0
+
+/// What the next render does with each frame.
+struct Plan {
+    keep: Vec<bool>
+    prints: Vec<str>
+    /// The frame whose picture this one shows: an earlier one while nothing changes.
+    drawn_at: Vec<i64>
+}
+
+/// Frames of the old film to keep. Video only decodes from a key frame on (`starts`), so what
+/// follows a change is drawn anew up to the next one. An empty print equals nothing.
+fn kept(old: [str], now: [str], starts: [u8], reach: u64 = REACH) -> Vec<bool> {
+    let out: Vec<bool> = Vec.with_capacity<bool>(now.len())
+    let running = false
+    for i in 0..now.len() {
+        running = i < old.len() && (running || starts[i] == 1)
+        let j = if i > reach { i - reach } else { 0 }
+        while running && j <= i + reach {
+            // Past the end of both there is nothing to differ.
+            if j < now.len() || j < old.len() { running = j < now.len() && j < old.len() && now[j] != "" && now[j] == old[j] }
+            j += 1
+        }
+        out.push(running)
+    }
+    out
+}
+
+/// The file's SHA-256, for the next render's [[Former]]. Empty when it can't be read.
+pub fn sum_of(path: str) -> str needs { Host } {
+    let buf = Vec.filled<u8>(64, 0)
+    let n = Host.sum(path, mut buf)
+    std.text.from_utf8_slice(buf.view_of()[0..n]) ?? ""
+}

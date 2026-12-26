@@ -147,3 +147,34 @@ priv fn held(off: f64, half: f64) -> f64 {
     let kept = half * 0.6 + room * (1.0 - std.f64.exp(-far / room))
     if off < 0.0 { -kept } else { kept }
 }
+
+// --- weight --------------------------------------------------------------------------------------
+
+/// 0 to 1 over `over` seconds, the way a camera on a dolly goes: it takes a moment to get going,
+/// rolls at one speed, and takes half as long again to stop. It is at rest at both ends, and really
+/// stops. A short move is all start and stop. For 3D moves see `world.Take`.
+pub fn dolly(t: f64, over: f64, weight: Weight = .Massive) -> f64 {
+    if over <= 0.0 { return if t < 0.0 { 0.0 } else { 1.0 } }
+    let start = 0.45 * std.f64.sqrt(mass(weight))
+    let stop = start * 1.5
+    let k = std.f64.min(1.0, over / (start + stop))
+    start *= k
+    stop *= k
+    let u = std.f64.clamp(t, 0.0, over)
+    // How far it is after u seconds, when it rolls at 1 a second.
+    let far = if u < start { start * gathered(u / start) }
+        else if u <= over - stop { u - start * 0.5 }
+        else { over - (start + stop) * 0.5 - stop * gathered((over - u) / stop) }
+    far / (over - (start + stop) * 0.5)
+}
+
+/// The rest of a move that was already going: at 0 it still runs at one a second, after `over` seconds
+/// it stands at 0. Multiply by the speed it had. Before 0 it runs evenly.
+pub fn coast(t: f64, over: f64) -> f64 {
+    if t >= over { return 0.0 }
+    if t <= 0.0 { return t - over * 0.5 }
+    t - over * gathered(t / over) - over * 0.5
+}
+
+/// How far a start gets whose speed rises along [[ease]]: half of what full speed would.
+priv fn gathered(p: f64) -> f64 { p * p * p * p * (2.5 + p * (p - 3.0)) }

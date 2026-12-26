@@ -1,0 +1,106 @@
+namespace draw
+
+test "a frame stays when it and what it leans on are the same, from a key frame on" {
+    let old: Vec<str> = ["a", "b", "c", "d", "e", "f"]
+    let starts: [u8; 6] = [1, 0, 0, 1, 0, 0]
+    // Frame 2 can't be decoded without 1, which changed; 3 begins afresh.
+    assert kept(old, ["a", "x", "c", "d", "e", "f"], starts) == [true, false, false, true, true, true]
+    // Longer or shorter than it was
+    assert kept(old, ["a", "b", "c", "d", "e", "f", "g"], starts) == [true, true, true, true, true, true, false]
+    assert kept(old, ["a", "b"], starts) == [true, true]
+    // Not knowing twice isn't being the same.
+    assert kept(["a", "", "c"], ["a", "", "c"], [1, 1, 0]) == [true, false, false]
+    // Where a frame is drawn from its neighbours too, a change or the film's end takes them along.
+    assert kept(old, ["a", "b", "c", "d", "e", "x"], [1, 1, 1, 1, 1, 1], 1) == [true, true, true, true, false, false]
+    assert kept(old, ["a", "b", "c", "d", "e"], [1, 1, 1, 1, 1, 1], 1) == [true, true, true, true, false]
+}
+
+/// A square that slides, stops, and slides on. `tone` colours it on frames 40 to 49.
+priv fn slide(at: cues.Time, tone: Color, picture: str, mut c: Canvas) needs { Stage } {
+    c.fill(ink(BLACK))
+    let x = if at.frame < 50 { at.frame.to_f64() } else { 50.0 }
+    let color = if at.frame >= 40 && at.frame < 50 { tone } else { WHITE }
+    c.rect(rect(x, 8.0, 12.0, 12.0), ink(color))
+    if at.frame >= 90 { c.image(Stage.image(picture), rect(0.0, 0.0, 32.0, 32.0)) }
+}
+
+/// A film's bytes without the second it was made in, which the file, its tracks and their media each note.
+priv fn undated(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = std.sys.Fs.read(path)?
+    for i in 0..b.len() - 16 {
+        // mvhd, tkhd, mdhd
+        if b[i + 1] == 0x76 || b[i + 1] == 0x6B || b[i + 1] == 0x64 { if b[i + 2] == 0x68 && b[i + 3] == 0x64 && (b[i] == 0x6D || b[i] == 0x74) { for k in 8u64..16 { b[i + k] = 0 } } }
+    }
+    b
+}
+
+test "a second render only draws what changed, and draws everything when in doubt" {
+    provide { std.sys.Host, Live } {
+        let dir = std.r#test.TempDir.with_prefix("reuse")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let f = Format { w: 256, h: 256, fps: 60, frames: 120 }
+        let (one, two, png) = (dir.join("one.mp4")?, dir.join("two.mp4")?, dir.join("p.png")?)
+        f.still(0, png) { _, mut c => c.fill(ink(hex(0xFF0000))) }?
+        let first = f.record(one) { at, mut c => slide(at, WHITE, png, mut c) }?
+        assert first.reused == 0 && first.prints.len() == 120
+        assert !first.prints.any({ p => p == "" })
+        // Held frames are the frame they repeat; moving ones are all different.
+        assert first.prints[60] == first.prints[50] && first.prints[10] != first.prints[11]
+        let former = Former { path: one.clone(), sum: sum_of(one), prints: first.prints.clone() }
+
+        let same = f.record(two, { at, mut c => slide(at, WHITE, png, mut c) }, former: .Some(former.clone()))?
+        assert same.reused == 120 && same.prints == first.prints
+        assert undated(two)? == undated(one)?
+
+        // Key frames lie at 0, 30, 60 and 90: ten changed frames take the ten after them along.
+        let red = f.record(two, { at, mut c => slide(at, hex(0xFF0000), png, mut c) }, former: .Some(former.clone()))?
+        assert red.reused == 100
+        let all = f.record(dir.join("all.mp4")?) { at, mut c => slide(at, hex(0xFF0000), png, mut c) }?
+        assert red.prints == all.prints
+
+        // Another picture under the same name
+        f.still(0, png) { _, mut c => c.fill(ink(hex(0x00FF00))) }?
+        assert f.record(two, { at, mut c => slide(at, WHITE, png, mut c) }, former: .Some(former.clone()))?.reused == 90
+        // Asked for in another way
+        assert f.record(two, { at, mut c => slide(at, WHITE, png, mut c) }, former: .Some(former.clone()), quality: 0.6)?.reused == 0
+        // A film that isn't the one the prints are of
+        assert f.record(two, { at, mut c => slide(at, WHITE, png, mut c) }, former: .Some(Former { path: one.clone(), sum: sum_of(png), prints: first.prints.clone() }))?.reused == 0
+    }
+}
+
+/// Four different frames as a master, graded with a LUT, rendered after `former`.
+priv fn graded(out: str, cube: str, codec: Codec, hdr: Hdr, k: Look = PRINT, former: Option<Former> = .None) -> Stats needs { Host, Stage } fails { Error } {
+    Format { w: 256, h: 256, fps: 30, frames: 4 }.record(out, { t, mut c =>
+        c.look(t, Look { lut: .Some(Stage.lut(cube)), ..k }) { mut c =>
+            c.fill(ink(hex(0x336699)))
+            c.rect(rect(t.frame.to_f64() * 20.0, 8.0, 40.0, 40.0), ink(WHITE))
+        }
+    }, codec: codec, hdr: hdr, former: former.clone())?
+}
+
+priv fn cube(top: str) -> Vec<u8> { std.bytes.of_str("LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n$top\n") }
+
+test "a master is taken from the last render until its format, its curve, its look or the LUT's numbers change" {
+    provide { std.sys.Host, Live } {
+        let dir = std.r#test.TempDir.with_prefix("graded")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (one, two, lut) = (dir.join("one.mp4")?, dir.join("two.mp4")?, dir.join("a.cube")?)
+        std.sys.Fs.write(lut, cube("1 1 1"))?
+        let first = graded(one, lut, .Hevc, .Pq)?
+        assert !first.prints.any({ p => p == "" })
+        let old = Former { path: one.clone(), sum: sum_of(one), prints: first.prints.clone() }
+        assert graded(two, lut, .Hevc, .Pq, PRINT, .Some(old.clone()))?.reused == 4
+        for (codec, hdr) in [(Codec.Hevc, Hdr.Off), (Codec.Hevc, Hdr.Hlg), (Codec.H264, Hdr.Off), (Codec.ProResHq, Hdr.Pq)] { assert graded(two, lut, codec, hdr, PRINT, .Some(old.clone()))?.reused == 0 }
+        for k in [GOLDEN, Look { grain: 0.02, ..PRINT }] { assert graded(two, lut, .Hevc, .Pq, k, .Some(old.clone()))?.reused == 0 }
+        std.sys.Fs.write(lut, cube("1 1 0.9"))?
+        assert graded(two, lut, .Hevc, .Pq, PRINT, .Some(old))?.reused == 0
+    }
+}
+
+test "every file of the engine is part of its print" {
+    provide { std.sys.Host } {
+        let host = "${std.sys.Env.var("LAUNCH_ROOT") ?? ".."}/studio/draw/host"
+        let named = std.sys.Fs.read_text("$host/prints.m")?
+        for f in std.sys.Fs.list(host)? { if !named.contains("#embed \"${f.name}\"") { std.r#test.fail_msg(f.name) } }
+    }
+}

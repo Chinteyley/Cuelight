@@ -90,6 +90,21 @@ bool oidn_ready(id<MTLDevice> d, id<MTLCommandQueue> queue) {
 
 NSString *oidn_name(void) { return name; }
 
+Print oidn_print(void) {
+    static Print print;
+    if (print_sure(print)) return print;
+    Hash h = hash_new();
+    Dl_info at = {0};
+    h.sure = dladdr((void *)f.new_device, &at) && at.dli_fname;
+    NSString *folder = at.dli_fname ? [@(at.dli_fname).stringByResolvingSymlinksInPath stringByDeletingLastPathComponent] : @"";
+    for (NSString *file in [[NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil] sortedArrayUsingSelector:@selector(compare:)]) {
+        if (![file hasPrefix:@"libOpenImageDenoise"]) continue;
+        NSData *d = [NSData dataWithContentsOfFile:[folder stringByAppendingPathComponent:file] options:NSDataReadingMappedIfSafe error:nil];
+        if (d) hash_add(&h, d.bytes, d.length); else h.sure = false;
+    }
+    return print = hash_end(h);
+}
+
 NSArray<id<MTLBuffer>> *oidn_pages(uint32_t w, uint32_t h) {
     NSUInteger bytes = (NSUInteger)w * h * 8;
     if (pages && pages[0].length >= bytes) return pages;
