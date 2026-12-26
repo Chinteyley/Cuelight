@@ -227,7 +227,7 @@ priv fn gen_music(move w: Words) needs { std.sys.Fs, std.sys.Env, std.sys.Proces
         // it and it's a new take
         let plan = std.enc.hex_str(std.crypto.sha256(plan_json(chunks, n)))
         let file = "$dir/assets/music/gen-${plain(n)}-${plan[0..8]}.mp3"
-        if fresh || !std.sys.Fs.exists(file)? { std.sys.Fs.write_atomic(file, compose(chunks, n)?)? }
+        if fresh || !std.sys.Fs.exists(file)? { save_song(compose(chunks, n)?, file)? }
         let t = p.turns(samples_of(file)?)
         let wrong = if t.wrong_way > 0 { ", ${t.wrong_way} turn(s) the wrong way" } else { "" }
         say("  take seed ${plain(n)}: turns ${fixed(t.at_acts, 1)} dB the story's way at act changes vs ${fixed(t.typical, 1)} dB typical$wrong -> $file")?
@@ -238,13 +238,22 @@ priv fn gen_music(move w: Words) needs { std.sys.Fs, std.sys.Env, std.sys.Proces
     let turned = [t.seed for t in tried if t.turns.wrong_way > 0].len()
     let why = if turned > 0 { " ($turned take(s) rejected for turning against the story)" } else { "" }
     say("keeping seed ${plain(tried[best].seed)}$why. The pick is mechanical: after the render, `launch audition $dir` and let the owner (or a model that listens) choose.")?
-    let stretch = place_track(dir, tried[best].file, Wish { gain: .Some(gain), trim: .Onset, layer })?
+    let stretch = place_track(dir, tried[best].file, Wish { gain: .Some(gain), trim: .Onset, layer, free: true })?
 
     // Stretching to the grid moves the composed section changes: say how far from their acts
     if std.f64.abs(stretch - 1.0) > 0.0001 {
         let frames = round(drift_sec(chunks, stretch) * sheet.fps.to_f64()).to_i64()
         say("section drift after stretch: up to $frames frames from their acts${if frames > 4 { " — MUSIC WARN: try another --seed for a take nearer the BPM" } else { "" }}")?
     }
+}
+
+/// Saves a take once it's known to play: `--fresh` must not trade a paid take for a broken download.
+priv fn save_song(bytes: Vec<u8>, to: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let dir = private_dir()?
+    defer delete_tree(dir)
+    std.sys.Fs.write("$dir/take.mp3", bytes)?
+    if samples_of("$dir/take.mp3")?.is_empty() { fail Stop { why: "the take ElevenLabs sent is empty" } }
+    std.sys.Fs.write_atomic(to, bytes)?
 }
 
 /// The take to keep, by position. The score rejects, it doesn't judge taste: a take that turns

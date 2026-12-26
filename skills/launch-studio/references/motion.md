@@ -16,7 +16,7 @@ Every act in `cues.json` declares `timeMode`. Any mode but `real` also needs `ti
 - The cue is visible muted, at phone size, while the time change happens. Camera speed and music are not cues.
 - Never speed up a product recording without a label. An unlabeled fast result reads as a false claim.
 - One mode per act. When time changes partway, split the act there.
-- A scene reads both fields from `cue.act(id)`.
+- A scene reads both fields from its act in `f.sheet.acts` (`time_mode`, `time_cue`).
 
 `launch lint` fails a new film with an act that has no `timeMode`, or no `timeCue` when the mode isn't `real`.
 

@@ -65,7 +65,7 @@ pub fn compile(source: str, inputs: Inputs = Inputs {}) -> Sheet fails { Error }
         fail Error { at: "score.style", message: "\"${style ?? ""}\" is not a style; use one of $STYLES" }
     }
     let samples_per_frame = sample_rate / fps
-    let grid = Grid.new(fps.to_f64(), samples_per_frame.to_i64(), bpm, num(raw, "beatsPerBar", "")? ?? 4.0, num(raw, "offsetSec", "")? ?? 0.0, swing)
+    let grid = Grid.new(fps.to_f64(), samples_per_frame.to_i64(), bpm, whole_positive(raw, "beatsPerBar", 4)?.to_f64(), num(raw, "offsetSec", "")? ?? 0.0, swing)
     let written_frames = num(raw, "durationFrames", "")? ?? 0.0
     let written_sec = num(raw, "durationSec", "")? ?? 24.0
     let total_frames = if written_frames != 0.0 { js_round(written_frames) } else { js_round(written_sec * grid.fps) }
@@ -259,7 +259,9 @@ priv fn read_arrange(g: Grid, raw: std.json.Value, score: std.json.Value, treatm
         let events = list(raw, "events", "")?
         for i in 0..events.len() {
             if (text(events[i], "id", "events[$i]")? ?? "") == id {
-                payoff = .Some(g.point(g.spec(events[i], "at", "events[$i]")?).beat)
+                // Snapped like the event, but not swung or nudged: the music stays on the beat, and
+                // swings when it's placed
+                payoff = .Some(g.point(g.spec(events[i], "at", "events[$i]")?, read_snap(events[i], "events[$i]")?).beat)
                 break
             }
         }
@@ -279,6 +281,11 @@ priv fn read_arrange(g: Grid, raw: std.json.Value, score: std.json.Value, treatm
     }
 }
 
+/// How many divisions of a beat an event snaps to.
+priv fn read_snap(event: std.json.Value, at: str) -> Option<f64> fails { Error } {
+    match choice(event, "snap", at, ["beat", "half", "quarter", "none"])? ?? "none" { "beat" => .Some(1.0), "half" => .Some(2.0), "quarter" => .Some(4.0), _ => .None }
+}
+
 priv fn read_events(g: Grid, raw: std.json.Value, total_frames: i64) -> Vec<Sheet.Event> fails { Error } {
     let out: Vec<Sheet.Event> = []
     let seen: Map<str, u64> = []
@@ -291,9 +298,7 @@ priv fn read_events(g: Grid, raw: std.json.Value, total_frames: i64) -> Vec<Shee
         if seen.lookup(id) is .Some(first) { fail Error { at: "$at.id", message: "\"$id\" is already the id of events[$first]; ids must be unique" } }
         seen.insert(id.clone(), i)
 
-        let snap = choice(x, "snap", at, ["beat", "half", "quarter", "none"])? ?? "none"
-        let per_beat: Option<f64> = match snap { "beat" => .Some(1.0), "half" => .Some(2.0), "quarter" => .Some(4.0), _ => .None }
-        let start = g.swung(g.spec(x, "at", at)?, per_beat)
+        let start = g.swung(g.spec(x, "at", at)?, read_snap(x, at)?)
         let nudge = num(x, "nudgeFrames", at)? ?? 0.0
         if nudge != std.f64.floor(nudge) {
             fail Error { at: "$at.nudgeFrames", message: "write a whole number of frames, like -4, not ${js_number(nudge)}" }

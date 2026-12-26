@@ -1,4 +1,1 @@
 namespace cues
-
-/// Placeholder until the package lands.
-pub fn ready() -> bool { true }

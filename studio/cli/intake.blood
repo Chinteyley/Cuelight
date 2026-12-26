@@ -64,25 +64,26 @@ priv fn cues.Out.facts(mut o: cues.Out, facts: [Fact]) {
 }
 
 priv fn read_repo(src: str, out: str) -> (u64, u64) needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
-    let manifest = repo_text("$src/package.json")?
+    let root = std.sys.Fs.resolve(src)?
+    let manifest = repo_text(root, "$src/package.json")?
     let pkg = std.json.Value.parse(manifest) catch { std.json.Bad { .. } => std.json.Value.Null }
-    let readme_text = repo_text("$src/README.md")?
-    if readme_text == "" { readme_text = repo_text("$src/readme.md")? }
+    let readme_text = repo_text(root, "$src/README.md")?
+    if readme_text == "" { readme_text = repo_text(root, "$src/readme.md")? }
     let readme = Readme.read(readme_text)?
     let history = history_of(src)?
 
     // Brand colours, from the styles or an existing storyboard
     let styles = readme_text.clone()
     for rel in ["src/app/globals.css", "app/globals.css", "src/index.css", "video-studio/STORYBOARD.md"] {
-        styles.push("\n${js_start(repo_text("$src/$rel")?, 12000)}")
+        styles.push("\n${js_start(repo_text(root, "$src/$rel")?, 12000)}")
     }
     let colors = hex_colors(styles)?
 
     let media: Vec<Media> = []
-    find_media(src, src, 0, mut media)?
+    find_media(root, src, src, 0, mut media)?
     media.sort_by { a, b => a.path.cmp(b.path) }
     let data: Vec<str> = []
-    find_data(src, "", 0, mut data)?
+    find_data(root, src, "", 0, mut data)?
 
     let stack: Vec<str> = []
     for group in ["dependencies", "devDependencies"] {
@@ -154,12 +155,16 @@ priv fn read_repo(src: str, out: str) -> (u64, u64) needs { std.sys.Fs, std.sys.
     (facts.len(), media.len())
 }
 
-/// A text file of the repository, or `""`. A link must lead to the same kind of file, so a
+/// Whether a resolved path is in the repository at `root` (resolved too), and not in a hidden part of
+/// it. A repository's links can lead anywhere on this machine.
+fn is_inside(root: str, real: str) -> bool { real.starts_with("$root/") && !real[root.len()..real.len()].contains("/.") }
+
+/// A text file of the repository, or `""`. A link must lead to the same kind of file inside it, so a
 /// `README.md` that is really somebody's `.env` or key isn't copied into the facts.
-priv fn repo_text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn repo_text(root: str, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     if !std.sys.Fs.exists(path)? { return "" }
     let real = std.sys.Fs.resolve(path)?
-    if extension(leaf(real)) != extension(leaf(path)) || is_secret(leaf(real)) { return "" }
+    if !is_inside(root, real) || extension(leaf(real)) != extension(leaf(path)) || is_secret(leaf(real)) { return "" }
     if std.sys.Fs.stat(real)?.kind != .File { return "" }
     std.sys.decode_utf8_lossy(std.sys.Fs.read(real)?)
 }
@@ -172,16 +177,17 @@ fn is_secret(name: str) -> bool {
 }
 
 /// Pictures and clips of any size worth showing, four folders deep.
-priv fn find_media(src: str, dir: str, depth: u64, mut out: Vec<Media>) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn find_media(root: str, src: str, dir: str, depth: u64, mut out: Vec<Media>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => { return } }
     for f in entries {
         if f.name.starts_with(".") || one_of(["node_modules", "dist", "build", "target", "__pycache__"], f.name) { continue }
         let path = "$dir/${f.name}"
         // A link that leads nowhere is skipped
         let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => { continue } }
+        if !is_inside(root, real) { continue }
         let st = std.sys.Fs.stat(real) catch { std.sys.IoError { .. } => { continue } }
         if st.kind == .Dir {
-            if depth < 4 { find_media(src, path, depth + 1, mut out)? }
+            if depth < 4 { find_media(root, src, path, depth + 1, mut out)? }
             continue
         }
         let ext = extension(f.name)
@@ -194,14 +200,16 @@ priv fn find_media(src: str, dir: str, depth: u64, mut out: Vec<Media>) needs { 
 }
 
 /// Raw data a README sums up: the results files are often where the hook is.
-priv fn find_data(src: str, rel: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn find_data(root: str, src: str, rel: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let entries = std.sys.Fs.list(if rel == "" { src.clone() } else { "$src/$rel" })?
     entries.sort_by { a, b => a.name.cmp(b.name) }
     for f in entries {
         if f.name.starts_with(".") || f.name == "node_modules" { continue }
         let path = if rel == "" { f.name.clone() } else { "$rel/${f.name}" }
-        if f.kind == .Dir { if depth < 3 { find_data(src, path, depth + 1, mut out)? }; continue }
-        if is_data(f.name) { out.push(path) }
+        if f.kind == .Dir { if depth < 3 { find_data(root, src, path, depth + 1, mut out)? }; continue }
+        if !is_data(f.name) { continue }
+        let real = std.sys.Fs.resolve("$src/$path") catch { std.sys.IoError { .. } => { continue } }
+        if is_inside(root, real) { out.push(path) }
     }
 }
 

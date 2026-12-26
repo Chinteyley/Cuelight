@@ -72,27 +72,28 @@ pub fn track(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proce
     let _ = place_track(film_dir(film)?, song, wish)?
 }
 
+/// How `song` goes onto a film at `target` BPM, and what `track_map.py` heard in it, if it has a beat.
+fn fit_song(song: str, target: f64, wish: Wish) -> (Fit, Option<std.json.Value>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let map = script_quiet("track_map.py", [song.clone(), "--json"])?
+    if map.ok {
+        let heard = json(last_line(map.out), "track_map.py's answer")?
+        return (fit_track(Heard.read(heard)?, target, wish.trim)?, .Some(heard))
+    }
+    // Beatless audio (ambient, a drone) has no grid to fit: it's placed from its first sound, as is
+    if !wish.free { fail Stop { why: "${map.err.trim()}\nThis track has no beat grid to fit. For an ambient bed, run again with --free (placed from its first sound, unstretched)." } }
+    std.sys.Stdio.eprintln("TRACK WARN: no beat grid found (ambient or free-time) — placing it unstretched from its first sound; time cues to the picture")
+    (Fit { measured: target, stretch: 1.0, from_sec: std.num.min(0.15, onset(samples_of(song)?, 0.03)) }, .None)
+}
+
 /// Fits `song` and saves it as the film's track. Returns how far it was stretched.
 fn place_track(dir: str, song: str, wish: Wish) -> f64 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
     let sheet = "$dir/cues.json"
     let raw = json(read_text(sheet)?, sheet)?
     let .Some(target) = number_at(raw, "bpm") else { fail Stop { why: "$sheet has no \"bpm\" to fit the track to" } }
 
-    let map = script_quiet("track_map.py", [song.clone(), "--json"])?
-    let heard: Option<std.json.Value> = .None
-    if map.ok { heard = .Some(json(last_line(map.out), "track_map.py's answer")?) }
-    let fit = Fit { measured: target, stretch: 1.0, from_sec: 0.0 }
+    let (fit, heard) = fit_song(song, target, wish)?
     let agree: Option<f64> = .None
-    if heard is .Some(m) {
-        let h = Heard.read(m)?
-        fit = fit_track(h, target, wish.trim)?
-        agree = h.agree
-    } else {
-        // Beatless audio (ambient, a drone) has no grid to fit: it's placed from its first sound, as is
-        if !wish.free { fail Stop { why: "${map.err.trim()}\nThis track has no beat grid to fit. For an ambient bed, run again with --free (placed from its first sound, unstretched)." } }
-        std.sys.Stdio.eprintln("TRACK WARN: no beat grid found (ambient or free-time) — placing it unstretched from its first sound; time cues to the picture")
-        fit.from_sec = std.num.min(0.15, onset(samples_of(song)?, 0.03))
-    }
+    if heard is .Some(m) { agree = Heard.read(m)?.agree }
     if wish.trim == .Bar && (agree ?? 1.0) < 0.8 {
         std.sys.Stdio.eprintln("TRACK WARN: only ${fixed((agree ?? 1.0) * 100.0, 0)}% of downbeats agree on bar 1 (${plain(fit.from_sec)}s) — check the first bar by ear; a wrong guess shifts every section by a beat or more")
     }

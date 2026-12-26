@@ -204,13 +204,11 @@ pub fn audition(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Pr
     defer delete(mastered)
     for i in 0..takes.len() {
         let song = "$dir/assets/music/${takes[i]}"
-        let read = script_quiet("track_map.py", [song.clone(), "--json"])?
-        let tempo = if read.ok { number_at(json(last_line(read.out), "track_map.py's answer")?, "bpm") ?? sheet.bpm } else { sheet.bpm }
-        let stretch = sheet.bpm / nearest_octave(tempo, sheet.bpm)
-        if std.f64.abs(stretch - 1.0) > 0.08 { stretch = 1.0 }
-        let fit = "silenceremove=start_periods=1:start_threshold=-50dB"
-        if std.f64.abs(stretch - 1.0) > 0.0001 { fit.push(",atempo=${fixed(stretch, 6)}") }
-        ffmpeg("fit ${takes[i]}", ["-i", song, "-af", fit, "-ar", "48000", "-ac", "2", fitted.clone()])?
+        let (fit, _) = fit_song(song, sheet.bpm, Wish { gain: .None, trim: .Onset, free: true }) catch {
+            Stop { why, .. } => { std.sys.Stdio.eprintln("${takes[i]}: $why"); continue }
+            e => fail e
+        }
+        ffmpeg("fit ${takes[i]}", ["-i", song, "-af", fit.filters(), "-ar", "48000", "-ac", "2", fitted.clone()])?
         std.sys.Fs.write(mastered, scored_with(dir, sheet, fitted)?)?
         let name = "${i + 1}-${takes[i][0..takes[i].len() - 4]}.mp4"
         ffmpeg("put ${takes[i]} under the picture", ["-i", video.clone(), "-i", mastered.clone(), "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-shortest", "$out/$name"])?
@@ -223,9 +221,11 @@ pub fn audition(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Pr
 priv fn scored_with(dir: str, sheet: cues.Sheet, file: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
     try {
         let film = studio.audio.Film.from_sheet(sheet)?
+        let has_track = film.track.is_some()
         let was = film.track ?? studio.audio.Track { file: "", gain: 0.8, start_sec: 0.0, fade_out_sec: 0.6 }
         film.track = .Some(studio.audio.Track { file: file.clone(), gain: was.gain, start_sec: was.start_sec, fade_out_sec: was.fade_out_sec })
-        film.mute = [part.clone() for part in SCORE_PARTS]
+        // A film that has a track already says what sounds under it
+        if !has_track { film.mute = [part.clone() for part in SCORE_PARTS] }
         let take = studio.audio.render(film, read_sounds(dir, film)?)?
         studio.audio.master(std.mem.take(mut take.mix), film.target_lufs).wav
     } catch {

@@ -1,8 +1,6 @@
 /// QA for a finished film: every check reads one decode and returns typed findings.
 namespace studio.qa
 
-pub fn ready() -> bool { true }
-
 @derive(std.Json, Copy, Eq)
 pub enum Severity { Warn, Fail }
 
