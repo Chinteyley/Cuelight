@@ -103,8 +103,8 @@ pub fn Actor.alive(a: Actor, from: f64, to: f64, each: f64 -> Pose) -> Alive {
 /// Says a pose's turns in the words nearest to the pose's before it: between two dances the same stand can be a full
 /// turn further on, and the springs would go round for it.
 priv fn wind(mut p: Pose, last: Pose) {
-    for h in mut p.held { h.1.turn = near_to(h.1.turn, last.holds(h.0).turn) }
-    for (bone, h) in last.held { if found(p.held, bone).is_none() { p.hold(bone, Held { turn: near_to(math.Vec3.ZERO, h.turn) }) } }
+    for h in mut p.held { h.1.turn = near_the_last(h.1.turn, last.holds(h.0).turn) }
+    for (bone, h) in last.held { if found(p.held, bone).is_none() { p.hold(bone, Held { turn: near_the_last(math.Vec3.ZERO, h.turn) }) } }
 }
 
 /// How it stands at a second.

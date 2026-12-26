@@ -29,7 +29,7 @@ pub struct Guising {
 /// A thing that changes at every landing. See [[guises]].
 pub struct Guises { lands: Vec<f64>, air: Vec<f64>, g: f64, turns: f64, soft: f64 }
 
-const DUCK: f64 = 0.16
+priv const DUCK: f64 = 0.16
 
 /// `lands` are the seconds of the film it touches down as guise 1, 2, ..., in order.
 pub fn guises(move lands: Vec<f64>, how: Guising = Guising {}) -> Guises {
@@ -107,7 +107,7 @@ pub fn Guises.grown(r: Guises, i: u64, part: u64, t: f64) -> f64 {
     std.f64.max(k, NEARLY_GONE)
 }
 /// Never 0: a thing without a size has no direction, and a frame that holds one isn't blurred.
-const NEARLY_GONE: f64 = 0.001
+priv const NEARLY_GONE: f64 = 0.001
 
 /// One number for each guise, and from one to the next like the parts: how long the body is, how high it rides.
 pub fn Guises.now(r: Guises, t: f64, values: [f64]) -> f64 {
