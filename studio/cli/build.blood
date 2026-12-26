@@ -110,6 +110,7 @@ priv fn picture(job: str, move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, 
     let preview = "$dir/.build/$job.png"
     let words: Vec<str> = [job.clone(), w.take("--out")? ?? preview.clone()]
     for x in w.list { words.push(x.clone()) }
+    if !words[1].ends_with(".png") { fail Stop { why: "cue $job writes a .png, not ${words[1]}", code: 2 } }
     // Nothing old to mistake for this one if the scene doesn't compile. A file the user named stays.
     if words[1] == preview { delete(preview) }
     fresh_sims(dir, false)?

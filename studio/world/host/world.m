@@ -77,7 +77,7 @@ static uint32_t mesh_count, renders;
 static NSMutableDictionary<NSNumber *, NSNumber *> *mesh_by_key;
 static NSMutableArray<Baked *> *recipes;
 static NSMutableDictionary<NSNumber *, NSNumber *> *recipe_by_key;
-static NSMutableDictionary<NSString *, Shot3 *> *shots;
+static NSMutableDictionary<NSString *, NSMutableArray<Shot3 *> *> *shots; // one for each size a name is drawn at in a frame
 static NSMutableDictionary<NSString *, Shot3 *> *screens;
 static NSMutableDictionary<NSNumber *, NSNumber *> *files;
 static NSMutableDictionary<NSString *, id<MTLTexture>> *scratch;
@@ -466,12 +466,24 @@ uint32_t studio_world_paint(const uint8_t *name, size_t nn, uint32_t w, uint32_t
     }
 }
 
+// The shot of this name and size. One whose size changes from frame to frame keeps using the same picture.
+static Shot3 *shot_of(NSString *name, int64_t frame, uint32_t w, uint32_t h) {
+    NSMutableArray<Shot3 *> *all = shots[name];
+    if (!all) shots[name] = all = [NSMutableArray new];
+    for (Shot3 *s in all) if (s->w == w && s->h == h) return s;
+    for (Shot3 *s in all) if (s->frame != frame) return s;
+    Shot3 *s = [Shot3 new];
+    s->frame = -1;
+    [all addObject:s];
+    return s;
+}
+
 // 1 when this shot already has its picture for `frame`.
 uint32_t studio_world_held(const uint8_t *name, size_t n, int64_t frame, uint32_t w, uint32_t h, uint32_t *picture, uint32_t *stamp) {
     @autoreleasepool {
         if (!wake()) return 0;
-        Shot3 *s = shots[text(name, n)];
-        if (!s || !s->ready || s->frame != frame || s->w != w || s->h != h) return 0;
+        Shot3 *s = shot_of(text(name, n), frame, w, h);
+        if (!s->ready || s->frame != frame || s->w != w || s->h != h) return 0;
         *picture = s->picture;
         *stamp = s->stamp;
         return 1;
@@ -479,7 +491,9 @@ uint32_t studio_world_held(const uint8_t *name, size_t n, int64_t frame, uint32_
 }
 
 static id<MTLBuffer> shared_bytes(const void *p, size_t n) {
-    return [device newBufferWithBytes:n ? p : "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0" length:MAX(n, 16) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> b = [device newBufferWithLength:MAX(n, 16) options:MTLResourceStorageModeShared];
+    if (n) memcpy(b.contents, p, n);
+    return b;
 }
 
 static void run(id<MTLCommandBuffer> cb, NSString *name, NSArray<id<MTLTexture>> *tex, const void *a, size_t na, const void *b, size_t nb, NSUInteger w, NSUInteger h) {
@@ -650,8 +664,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         uint32_t w = (uint32_t)f->size.x, h = (uint32_t)f->size.y, keys = f->count.y;
         size_t nl = all / keys;
         NSString *key = text(name, nn);
-        Shot3 *s = shots[key];
-        if (!s) shots[key] = s = [Shot3 new];
+        Shot3 *s = shot_of(key, frame, w, h);
 
         // The same world as last time is the same picture.
         NSMutableData *drawn = [NSMutableData dataWithBytes:items length:ni * sizeof *items];

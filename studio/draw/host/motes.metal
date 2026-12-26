@@ -26,6 +26,9 @@ static float2 ink_place(texture2d<float> map, float2 u) {
     return (float2(at) + saturate(u)) / float(map.get_width());
 }
 
+// A picture with nothing in it has nowhere to put anything.
+static bool bare(texture2d<float> map) { return map.read(uint2(0), map.get_num_mip_levels() - 1).r <= 0; }
+
 // The colour there. Just past an edge there is none, and it comes from the ink beside it.
 static float4 ink_tone(texture2d<float> face, float2 uv) {
     float4 c = face.sample(spot_clamp, uv, level(0));
@@ -84,6 +87,7 @@ static Mote emit(thread const Swarm &w, uint n, float t0, float t1) {
     float2 u = until > longest ? fract(spread(n, seed) + turn * float2(0.618034, 0.414214)) : spread(n, seed), p;
     float4 box = float4(d[0], d[1], d[2], d[3]), tone = 1;
     int kind = int(d[4]);
+    if (kind == 3 && bare(w.ink_a)) return none;
     float outward = d[11];
     if (kind == 0) p = mix(box.xy, box.zw, u.x);
     else if (kind == 1) {
@@ -126,6 +130,7 @@ static float2 drifted(constant float *d, float2 a, float2 b, float q, float luck
 static Mote dust(thread const Swarm &w, uint n, float t0, float t1) {
     constant float *d = w.d;
     int ends = int(d[8]);
+    if (((ends & 1) && bare(w.ink_a)) || ((ends & 2) && bare(w.ink_b))) return {0, 0, 0};
     float seed = w.q.geo.y;
     float4 ra = float4(d[0], d[1], d[2], d[3]), rb = float4(d[4], d[5], d[6], d[7]);
     float2 u = spread(n, seed), luck = fx::hash2(float2(n, seed)), stray = fx::hash2(float2(n, seed + 31)) * 2 - 1;

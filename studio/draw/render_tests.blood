@@ -44,6 +44,16 @@ priv fn wiped(w: f64) -> Canvas {
 
 test "a moving clip counts as motion" {
     assert near(motion_between(wiped(50.0), wiped(60.0)) ?? 0.0, 20.0)
+    provide { std.sys.Host, Live } {
+        let _ = Host.open(100, 100, 1.0)
+        defer Host.close()
+        let (a, b) = (Canvas.new(100.0, 100.0), Canvas.new(100.0, 100.0))
+        a.clip_path(Path.svg("M0 0 L100 0 L100 100 Z"))
+        b.clip_path(Path.svg("M0 0 L0 100 L100 100 Z"))
+        a.fill(ink(WHITE))
+        b.fill(ink(WHITE))
+        assert (motion_between(a, b) ?? 0.0) > 0.0
+    }
 }
 
 test "lists of different things can't be matched" {
@@ -185,4 +195,9 @@ test "what moves inside a shader or a bent picture counts as motion" {
     assert near(motion_between(inside(0.0, 0.0), inside(0.0, 0.0)) ?? -1.0, 0.0)
     assert near(motion_between(inside(0.0, 0.0), inside(12.0, 0.0)) ?? 0.0, 24.0)
     assert near(motion_between(inside(0.0, 0.0), inside(0.0, 9.0)) ?? 0.0, 18.0)
+}
+
+test "a place on a path is right even where the curve starts from rest" {
+    let road = Path.svg("M0 0 C0 0 0 0 3000 0").route()
+    for d in [0.05f64, 1.0, 40.0, 2900.0] { assert std.f64.abs(road.at(d).x - d) < 0.01 }
 }
