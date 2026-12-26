@@ -26,15 +26,17 @@ pub fn Camera.slid(c: Camera, by: f64) -> Place { at(c.at.0 * (1.0 - by), c.at.1
 /// The same camera, so many degrees to the right round what it looks at, and up. From straight above, going round
 /// turns the picture.
 pub fn Camera.round(c: Camera, turn: f64, above: f64 = 0.0) -> Camera {
-    let back = p3(c.at).sub(p3(c.to))
-    let far = back.length().to_f64()
+    if turn == 0.0 && above == 0.0 { return c }
+    let back = p_sub(c.at, c.to)
+    let far = p_len(back)
     if far <= 0.0 { return c }
-    let was = std.f64.asin(std.f64.clamp(back.y.to_f64() / far, -1.0, 1.0))
+    // Not by its sine, which says next to nothing near the pole
+    let was = std.f64.atan2(back.1, std.f64.hypot(back.0, back.2))
     // Past the pole the picture would turn over, so it stops short of it, unless it stands there already
     let e = std.f64.clamp(was + above * std.f64.PI / 180.0, std.f64.min(was, -1.553), std.f64.max(was, 1.553))
-    let upright = std.f64.hypot(back.x.to_f64(), back.z.to_f64()) < 0.0001 * far
+    let upright = plumb(p3(c.at).sub(p3(c.to)).normalize_or_zero())
     if upright && std.f64.cos(e) < 0.0001 { return Camera { roll: c.roll + (if e > 0.0 { turn } else { -turn }), ..c } }
-    let a = (if upright { 0.0 } else { std.f64.atan2(back.x.to_f64(), back.z.to_f64()) }) + turn * std.f64.PI / 180.0
+    let a = (if upright { 0.0 } else { std.f64.atan2(back.0, back.2) }) + turn * std.f64.PI / 180.0
     Camera { at: (c.to.0 + far * std.f64.sin(a) * std.f64.cos(e), c.to.1 + far * std.f64.sin(e), c.to.2 + far * std.f64.cos(a) * std.f64.cos(e)), ..c }
 }
 

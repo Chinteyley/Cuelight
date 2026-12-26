@@ -6,7 +6,7 @@
 /// let table = flat(c.w, c.h, 0.30, place: HERE.pitch(-90.0))                  // the canvas, 30 cm wide, lying on its back
 /// let card = draw.rect(190.0, 300.0, 700.0, 750.0)                            // the card, in canvas units
 /// let face = table.piece("card", card) { mut c => my_card(mut c) }            // the same function draws it flat
-/// let s = Scene.new(table.toward(hero, kit.dolly(t, 2.0)))
+/// let s = Scene.new(table.toward(hero, hero.round(9.0 * t), kit.dolly(t, 2.0)))
 /// s.add(table.slab(card, 48.0, 0.012), Material { picture: .Some(face), tile: table.tile(card), ..paper() }, table.on(card, 0.012))
 /// ```
 ///
@@ -49,12 +49,7 @@ pub fn Flat.piece(f: Flat, name: str, r: draw.Rect, paint: (mut draw.Canvas) -> 
     screen(name, r.w * 2.0, r.h * 2.0) { mut c =>
         c.scale(2.0)
         c.shift(-r.x, -r.y)
-        let sheet = (c.w, c.h)
-        c.w = f.w
-        c.h = f.h
-        paint(mut c)?
-        c.w = sheet.0
-        c.h = sheet.1
+        c.part_of(f.w, f.h, r) { mut c => paint(mut c)? }?
     }?
 }
 
@@ -68,19 +63,26 @@ pub fn Flat.camera(f: Flat, lens: f64 = 1700.0) -> Camera {
 
 /// The way from [[Flat.camera]] (0) to `b` (1), as [[Camera.toward]] goes. Straight above a plane that lies down
 /// there is no up, and a plain move would snap round as it leaves; this one turns evenly all the way.
-pub fn Flat.toward(f: Flat, b: Camera, k: f64, lens: f64 = 1700.0) -> Camera {
+///
+/// Left or right is settled by `rest`, a camera that is the same on every frame: where `b` stands at one moment, or
+/// `b` itself if it never moves. From there `b` may go half a turn either way; farther, and the picture jumps.
+pub fn Flat.toward(f: Flat, rest: Camera, b: Camera, k: f64, lens: f64 = 1700.0) -> Camera {
     let a = f.camera(lens)
     let c = a.toward(b, k)
-    let (p, q) = (a.eye(1.0, 1.0), b.eye(1.0, 1.0))
+    let p = a.eye(1.0, 1.0)
     if std.f32.abs(p.z.y) < 0.7 { return c }
-    // What there is to turn by, beyond following where the camera goes
-    let there = carried(p.x, p.z, q.z)
-    let turn = std.f64.atan2(q.z.dot(there.cross(q.x)).to_f64(), there.dot(q.x).to_f64())
-    // To the far side it is half a turn, either way round: always take the same
-    if turn < -3.1 { turn += std.f64.TAU }
+    let first = p.twist(rest.eye(1.0, 1.0))
+    let more = p.twist(b.eye(1.0, 1.0)) - first
+    let turn = first + more - std.f64.TAU * std.f64.round(more / std.f64.TAU)
     let e = Camera { roll: 0.0, ..c }.eye(1.0, 1.0)
     let x = carried(p.x, p.z, e.z)
     Camera { roll: (std.f64.atan2(x.dot(e.y).to_f64(), x.dot(e.x).to_f64()) + turn * k) * 180.0 / std.f64.PI, ..c }
+}
+
+/// What the picture turns by from one camera to another, beyond following where it goes: half a turn at most.
+priv fn Eye.twist(p: Eye, q: Eye) -> f64 {
+    let there = carried(p.x, p.z, q.z)
+    std.f64.atan2(q.z.dot(there.cross(q.x)).to_f64(), there.dot(q.x).to_f64())
 }
 
 /// `side`, square to `from`, turned the shortest way that brings `from` to `to`.
