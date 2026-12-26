@@ -10,6 +10,8 @@ test "a change of guise leaves the ground, turns once and is down again exactly 
     assert std.f64.abs(r.height(1.0 - r.air[0] * 0.5) - 0.16) < 1e-9
     // No room for a whole hop: a lower one, and it has touched the ground before
     assert r.air[2] < r.air[1] && r.height(2.4 - r.air[2] - 0.001) == 0.0 && r.lands[1] < 2.4 - r.air[2]
+    let quick = guises([1.0, 1.1])
+    assert quick.height(1.0) == 0.0 && std.f64.abs(quick.body(1.0).point(0.0, 0.0, 1.0).0) < 1e-5 && quick.height(1.07) > 0.0
 }
 
 test "the change happens at the top, and only one guise is there at a time" {

@@ -60,3 +60,11 @@ test "a camera taken round what it looks at keeps its distance and its aim" {
     let back = c.round(-40.0, -20.0)
     assert std.f64.abs(back.at.0 - 0.3) < 1e-5 && std.f64.abs(back.at.1 - 1.1) < 1e-5
 }
+
+test "from straight above, going round by nothing changes nothing, and by some turns the picture" {
+    let c = Camera { at: (0.0, 4.0, 0.0), to: (0.0, 0.0, 0.0), lens: 70.0 }
+    assert gap(c.round(0.0, 0.0), c) == 0.0
+    // As it does just beside the pole
+    let (p, q) = (c.round(40.0, 0.0).project((0.3, 0.0, 0.0), 1080.0, 1350.0), c.round(40.0, -0.01).project((0.3, 0.0, 0.0), 1080.0, 1350.0))
+    assert std.f64.hypot(p.0 - q.0, p.1 - q.1) < 1.0 && std.f64.abs(p.1 - 675.0) > 50.0
+}

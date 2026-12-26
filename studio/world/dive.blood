@@ -7,8 +7,8 @@
 /// let trip = dive([                                                       // once, in the setup
 ///     Door { at: (0.4, 1.1, -5.0), size: 0.15, opening: arch(1.6, 2.4) }  // in the hall: the way to the sea
 ///     Door { at: (-0.3, 0.2, -6.0), size: 0.18, opening: arch(1.6, 2.4) } // on the sea: the way to the hall
-/// ], round: true)
-/// trip.paint(mut c, at, { at => s.cue.since(at, s.go) / trip.time(1.1) }) { i, camera, at =>
+/// ], round: true)?
+/// trip.paint("trip", mut c, at, { at => s.cue.since(at, s.go) / trip.time(1.1) }) { i, camera, at =>
 ///     if i == 0 { hall(camera) } else { sea(camera) }
 /// }
 /// ```
@@ -27,7 +27,7 @@ pub struct Door {
     pub size: f64 = 0.1
     /// Which way it faces, as in [[Place.yaw]]. 0 faces +z, where the camera comes from.
     pub yaw: f64 = 0.0
-    /// The hole, in the next world's metres, standing on y = 0.
+    /// The hole, in the next world's metres, standing on y = 0. What is cut out of it stays shut, like a bar across.
     pub opening: Outline = doorway()
 }
 priv fn doorway() -> Outline { plate(1.2, 2.2).shift(0.0, 1.1) }
@@ -55,7 +55,8 @@ pub struct Diving {
     pub to: (f64, f64, f64) = eye_height()
 }
 priv fn a_step_back() -> (f64, f64, f64) { (0.0, 0.15, 6.0) }
-priv fn eye_height() -> (f64, f64, f64) { (0.0, 1.2, -4.0) }
+/// Far enough in that it is through the last door when it has come `a_step_back` from there.
+priv fn eye_height() -> (f64, f64, f64) { (0.0, 1.2, -8.0) }
 
 /// A camera that falls from world to world. See [[dive]].
 pub struct Dive {
@@ -81,15 +82,26 @@ priv fn Door.inward(d: Door, v: (f64, f64, f64)) -> (f64, f64, f64) {
 }
 
 /// A dive through these doors, in order. With `round` their yaws should add up to 0, or the first world comes back
-/// seen from another side.
-pub fn dive(move doors: Vec<Door>, how: Diving = Diving {}) -> Dive {
+/// seen from another side. Fails when there is a door the camera can't have gone through by the end.
+pub fn dive(move doors: Vec<Door>, how: Diving = Diving {}) -> Dive fails { cues.Error } {
     let n = doors.len()
+    if n == 0 { fail cues.Error { at: "dive", message: "it has no doors: give it one for every world there is to go into" } }
+    let all = 1.0
+    for i in 0..n {
+        if !(doors[i].size > 0.0 && doors[i].size < 1.0) { fail cues.Error { at: "dive.doors[$i].size", message: "${doors[i].size} has to be between 0 and 1: each world is smaller than the one before" } }
+        all *= doors[i].size
+    }
     let aim = how.to
     if how.round {
         // Going round for ever ends in one point, which is where it falls from the start
-        for _i in 0..60u64 { let k = n; while k > 0 { k -= 1; aim = doors[k].out(aim) } }
-        // At the end the first world shows its own doors again
-        for i in 0..n { let d = doors[i]; doors.push(Door { at: d.at, size: d.size, yaw: d.yaw, opening: d.opening.clone() }) }
+        let left_ = 1.0f64
+        while left_ > 1e-18 { let k = n; while k > 0 { k -= 1; aim = doors[k].out(aim) }; left_ *= all }
+        // At the end the first world shows its own doors again, and worlds in worlds till they are too small to see
+        let seen = 1.0f64
+        while seen > 1e-4 {
+            for i in 0..n { let d = doors[i]; doors.push(Door { at: d.at, size: d.size, yaw: d.yaw, opening: d.opening.clone() }) }
+            seen *= all
+        }
     }
     let aims: Vec<(f64, f64, f64)> = [aim]
     let k = doors.len()
@@ -97,7 +109,14 @@ pub fn dive(move doors: Vec<Door>, how: Diving = Diving {}) -> Dive {
     aims.reverse()
     let offs: Vec<(f64, f64, f64)> = [how.from]
     for i in 0..doors.len() { offs.push(doors[i].inward(offs[i])) }
-    Dive { doors: move doors, n, aims: move aims, offs: move offs, how }
+    let d = Dive { doors: move doors, n, aims: move aims, offs: move offs, how }
+    // Only from the far side of the last door is the last picture the first one again, or the last world all there is
+    let short = d.camera(n, 1.0).at.2
+    if short > 0.0 {
+        let help = if how.round { "put the doors farther back (`at.2`), or start nearer (`from.2`)" } else { "look farther into the last world (`to.2`), or start nearer (`from.2`)" }
+        fail cues.Error { at: "dive.doors[${n - 1}]", message: "the camera never gets there: at the end it is still ${std.f64.round(short * 100.0) / 100.0} m in front of it, in the next world's metres; $help" }
+    }
+    d
 }
 
 /// How far it is from the first picture to the same one in the last world, in e-folds: each is 2.7 times closer.
@@ -123,57 +142,66 @@ pub fn Dive.crossing(d: Dive, i: u64) -> Option<(f64, f64, f64)> {
     .Some((-std.f64.ln(left_) / d.deep(), o.0 + v.0 * left_, o.1 + v.1 * left_))
 }
 
-/// The first door it would hit beside the opening, or fly past: look for it once, in a test or the setup.
+/// The first door it would hit beside the opening, or fly past, or not reach by the end: look for it once, in a test
+/// or the setup.
 pub fn Dive.misses(d: Dive) -> Option<u64> {
-    let last = -1e9
+    let last = 0.0
     for i in 0..d.n {
         let .Some((k, x, y)) = d.crossing(i) else { return .Some(i) }
-        if k <= last || !d.doors[i].opening.holds((x, y), 0.02) { return .Some(i) }
+        if k <= last || k > 1.0 || !d.doors[i].opening.holds((x, y), 0.02) { return .Some(i) }
         last = k
     }
     .None
 }
 
-/// The opening of door `i` in the picture, from world `i`; what is behind the camera is cut off. Empty when none
-/// of it shows.
-fn Dive.hole(d: Dive, i: u64, k: f64, w: f64, h: f64) -> Vec<(f64, f64)> {
+/// The opening of door `i` in the picture, from world `i`, loop by loop; what is behind the camera is cut off. Empty
+/// when none of it shows.
+fn Dive.hole(d: Dive, i: u64, k: f64, w: f64, h: f64) -> Vec<Vec<(f64, f64)>> {
     // From inside, where the numbers are the door's own size
     let c = d.camera(i + 1, k)
     if c.at.2 <= 0.0 { return [] }
     let e = c.eye(w, h)
     let near_ = 0.02 * c.at.2
-    let out: Vec<(f64, f64)> = []
-    let l = d.doors[i].opening.loops[0]
-    let ahead: Vec<f64> = [-p3((p.0, p.1, 0.0)).sub(e.p).dot(e.z).to_f64() for p in l]
-    for j in 0..l.len() {
-        let m = (j + 1) % l.len()
-        if ahead[j] > near_ { let p = c.project((l[j].0, l[j].1, 0.0), w, h); out.push((p.0, p.1)) }
-        if (ahead[j] > near_) != (ahead[m] > near_) {
-            let u = (near_ - ahead[j]) / (ahead[m] - ahead[j])
-            let p = c.project((mix(l[j].0, l[m].0, u), mix(l[j].1, l[m].1, u), 0.0), w, h)
-            out.push((p.0, p.1))
+    let all: Vec<Vec<(f64, f64)>> = []
+    for l in d.doors[i].opening.loops {
+        let out: Vec<(f64, f64)> = []
+        let ahead: Vec<f64> = [-p3((p.0, p.1, 0.0)).sub(e.p).dot(e.z).to_f64() for p in l]
+        for j in 0..l.len() {
+            let m = (j + 1) % l.len()
+            if ahead[j] > near_ { let p = c.project((l[j].0, l[j].1, 0.0), w, h); out.push((p.0, p.1)) }
+            if (ahead[j] > near_) != (ahead[m] > near_) {
+                let u = (near_ - ahead[j]) / (ahead[m] - ahead[j])
+                let p = c.project((mix(l[j].0, l[m].0, u), mix(l[j].1, l[m].1, u), 0.0), w, h)
+                out.push((p.0, p.1))
+            }
         }
+        if out.len() >= 3 { all.push(move out) }
     }
-    out
+    all
 }
 
-/// Whether the hole takes up the whole frame.
-fn fills(hole: Vec<(f64, f64)>, w: f64, h: f64) -> bool {
-    if hole.len() < 3 { return false }
-    let o = Outline { loops: [hole.clone()] }
-    for q in [(-2.0f64, -2.0f64), (w + 2.0, -2.0), (w + 2.0, h + 2.0), (-2.0, h + 2.0)] { if !o.holds(q, 0.0) { return false } }
-    true
+/// Whether the hole takes up the whole frame, with nothing cut out of it there.
+fn fills(hole: Vec<Vec<(f64, f64)>>, w: f64, h: f64) -> bool {
+    let round_: u64 = 0
+    for l in hole {
+        let o = Outline { loops: [l.clone()] }
+        let out: u64 = 0
+        for q in [(-2.0f64, -2.0f64), (w + 2.0, -2.0), (w + 2.0, h + 2.0), (-2.0, h + 2.0)] { if !o.holds(q, 0.0) { out += 1 } }
+        if out == 0 { round_ += 1 } else if spread([l.clone()], w, h) > 0.0 { return false }
+    }
+    round_ % 2 == 1
 }
 /// How much of it shows, across or up and down, whichever is less.
-fn spread(hole: Vec<(f64, f64)>, w: f64, h: f64) -> f64 {
-    let b = Outline { loops: [hole.clone()] }.bounds()
+fn spread(hole: Vec<Vec<(f64, f64)>>, w: f64, h: f64) -> f64 {
+    let b = Outline { loops: hole.clone() }.bounds()
     std.f64.min(std.f64.min(b.2, w) - std.f64.max(b.0, 0.0), std.f64.min(b.3, h) - std.f64.max(b.1, 0.0))
 }
 
 /// Paints the moment: the world the camera is in, and through its door the next, and through that one's the
 /// next again while it can be seen. `far` says how far through the dive a time is, 0 to 1, and `build` makes world
-/// `i` for the camera it is given. A frame is one shot for each world in sight, so two or three.
-pub fn Dive.paint(d: Dive, mut c: draw.Canvas, at_: cues.Time, far: cues.Time -> f64, build: (u64, Camera, cues.Time) -> Scene) needs { World, draw.Stage } {
+/// `i` for the camera it is given. A frame is one shot for each world in sight, so two or three. `name` tells dives
+/// apart, as for a [[shot]].
+pub fn Dive.paint(d: Dive, name: str, mut c: draw.Canvas, at_: cues.Time, far: cues.Time -> f64, build: (u64, Camera, cues.Time) -> Scene) needs { World, draw.Stage } {
     let here = far(at_)
     let last = d.doors.len()
     let first: u64 = 0
@@ -182,18 +210,17 @@ pub fn Dive.paint(d: Dive, mut c: draw.Canvas, at_: cues.Time, far: cues.Time ->
         for i in first..=last {
             if i > first {
                 let hole = d.hole(i - 1, here, c.w, c.h)
-                if hole.len() < 3 { return }
+                if hole.is_empty() { return }
                 if spread(hole, c.w, c.h) < 1.5 { return }
                 if !fills(hole, c.w, c.h) {
-                    let p = draw.Path.new()
-                    for q in hole { p.to(q.0, q.1) }
-                    p.close()
+                    let p = draw.Path { even_odd: true, ..draw.Path.new() }
+                    for l in hole { for j in 0..l.len() { if j == 0 { p.jump(l[j].0, l[j].1) } else { p.to(l[j].0, l[j].1) } }; p.close() }
                     c.clip_path(p)
                 }
             }
             // Nothing of it is left when the next one fills the frame
             if i < last { if fills(d.hole(i, here, c.w, c.h), c.w, c.h) { continue } }
-            let pic = shot("dive.$i", at_, c.w, c.h) { q => build(if d.how.round { i % d.n } else { i }, d.camera(i, far(q)), q) }
+            let pic = shot("$name.$i", at_, c.w, c.h) { q => build(if d.how.round { i % d.n } else { i }, d.camera(i, far(q)), q) }
             c.image(pic, draw.rect(0.0, 0.0, c.w, c.h))
         }
     }

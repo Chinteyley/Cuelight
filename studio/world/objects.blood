@@ -280,22 +280,12 @@ pub fn Camera.toward(a: Camera, b: Camera, k: f64) -> Camera {
     let way = p_mix((va.0 / da, va.1 / da, va.2 / da), (vb.0 / db, vb.1 / db, vb.2 / db), k)
     let r = d / p_len(way)
     let open = mix(if a.fstop > 0.0 { 1.0 / a.fstop } else { 0.0 }, if b.fstop > 0.0 { 1.0 / b.fstop } else { 0.0 }, k)
-    let from = (to.0 + way.0 * r, to.1 + way.1 * r, to.2 + way.2 * r)
-    // Straight down there is no up: a hair off it, the picture would already be turned the way it goes
-    let steep = std.f64.max(std.f64.abs(va.1 / da), std.f64.abs(vb.1 / db)) > 0.99
     Camera {
-        at: from, to, lens
+        at: (to.0 + way.0 * r, to.1 + way.1 * r, to.2 + way.2 * r), to, lens
         fstop: if open > 0.0 { 1.0 / open } else { 0.0 }
         focus: zoom_mix(if a.focus > 0.0 { a.focus } else { da }, if b.focus > 0.0 { b.focus } else { db }, k)
-        roll: if steep { turned_like(Camera { at: from, to }, a.eye(1.0, 1.0).x.lerp(b.eye(1.0, 1.0).x, k.to_f32())) } else { mix(a.roll, b.roll, k) }
-        exposure: mix(a.exposure, b.exposure, k)
+        roll: mix(a.roll, b.roll, k), exposure: mix(a.exposure, b.exposure, k)
     }
-}
-
-/// The roll at which this camera's picture has `right` going to the right.
-priv fn turned_like(c: Camera, right: math.Vec3) -> f64 {
-    let e = c.eye(1.0, 1.0)
-    std.f64.atan2(right.dot(e.y).to_f64(), right.dot(e.x).to_f64()) * 180.0 / std.f64.PI
 }
 
 /// Looks straight at a flat rectangle, given the middle of it, of its right edge and of its top edge,
