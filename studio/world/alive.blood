@@ -77,6 +77,7 @@ pub fn Actor.alive(a: Actor, from: f64, to: f64, each: f64 -> Pose) -> Alive {
     for i in 0..n { said.push(each(start + i.to_f64() / FINE)) }
     // Three turns and none are the same way to stand: going from one to the other mustn't unwind them
     for i in 1..n { said[i].yaw += 360.0 * std.f64.floor((said[i - 1].yaw - said[i].yaw) / 360.0 + 0.5) }
+    if said.any({ p => p.kept > 0.0 }) { for i in 1..n { wind(mut said[i], said[i - 1].clone()) } }
     let feels: [(str, Feel); 8] = [
         (a.chest.clone(), Feel { hz: 5.0, damp: 0.8, late: 2.0 }), (a.head.clone(), Feel { hz: 3.5, damp: 0.6, late: 4.0 }),
         (a.arms.1.clone(), Feel { hz: 4.0, damp: 0.6, late: 1.0 }), (a.arms.0.clone(), Feel { hz: 3.6, damp: 0.55, late: 4.0 }),
@@ -97,6 +98,13 @@ pub fn Actor.alive(a: Actor, from: f64, to: f64, each: f64 -> Pose) -> Alive {
     let poses = Vec.with_capacity<Pose>(n / 2 + 1)
     for i in 0..n { if i % 2 == 0 { poses.push(out[i].clone()) } }
     Alive { from: start, first: from, last: end, poses: move poses, arms: a.arms.clone(), chest: a.chest.clone(), head: a.head.clone(), hips: a.hips.clone() }
+}
+
+/// Says a pose's turns in the words nearest to the pose's before it: between two dances the same stand can be a full
+/// turn further on, and the springs would go round for it.
+priv fn wind(mut p: Pose, last: Pose) {
+    for h in mut p.held { h.1.turn = near_to(h.1.turn, last.holds(h.0).turn) }
+    for (bone, h) in last.held { if found(p.held, bone).is_none() { p.hold(bone, Held { turn: near_to(math.Vec3.ZERO, h.turn) }) } }
 }
 
 /// How it stands at a second.

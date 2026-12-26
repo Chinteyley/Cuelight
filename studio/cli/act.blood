@@ -38,18 +38,28 @@ pub fn act(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process
     let source = absolute(file)?
     let out = absolute(out_name)?
     if !std.sys.Fs.exists(source)? { fail misused("there is no $source", ACT_USAGE) }
+    let overlay = "${out[0..(out.len() - extension(leaf(out)).len())]}.check.mp4"
+    // Each run writes over what the last one made, but a recording may be the only one there is
+    for made in [out.clone(), overlay.clone()] { if same_file(source, made) { fail misused("$made is the recording itself; give the act another name", ACT_USAGE) } }
     if from < 0.0 || (to ?? from + 1.0) <= from { fail misused("--to must come after --from", ACT_USAGE) }
     let what = std.text.lower(extension(leaf(source)))
-    let all = match what {
-        ".bvh" => recorded_bvh(read_text(source)?)?
-        ".mov" | ".mp4" | ".m4v" => filmed(source, out, from, to)?
-        _ => fail misused("$source is neither a .bvh nor a video", ACT_USAGE)
-    }
-    let seconds = (all.frames.len() - 1).to_f64() / all.fps
+    if what == ".bvh" { return write_act(source, out, recorded_bvh(read_text(source)?)?, from, to, from)? }
+    if what != ".mov" && what != ".mp4" && what != ".m4v" { fail misused("$source is neither a .bvh nor a video", ACT_USAGE) }
+    // Beside where it goes, under a name nothing has, until all went well
+    let drawn = "$overlay.${std.sys.Process.pid()}.mp4"
+    defer delete(drawn)
+    let (all, told) = filmed(source, drawn, from, to)?
     // A video is tracked only from `from` on
-    let start = if what == ".bvh" { from } else { 0.0 }
+    write_act(source, out, all, from, to, 0.0)?
+    std.sys.Fs.rename(drawn, overlay)?
+    say("look at $overlay before you use it: $told")?
+}
+
+/// Writes what was recorded from `from` to `to`, `start` being where `from` is in it.
+priv fn write_act(source: str, out: str, all: Recorded, from: f64, to: Option<f64>, start: f64) needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let seconds = (all.frames.len() - 1).to_f64() / all.fps
     let end = std.f64.min(seconds, if to is .Some(t) { t - from + start } else { seconds })
-    if end - start < 0.5 { fail Stop { why: "$source has ${fixed(seconds, 1)}s; half a second between --from and --to is the least" } }
+    if end - start < 0.5 - 1e-6 { fail Stop { why: "$source has ${fixed(seconds, 1)}s; half a second between --from and --to is the least" } }
     let a = kept(all, start, end)
     let made = noted(a, "${leaf(source)} ${fixed(from, 2)}..${fixed(from + end - start, 2)}")
     std.sys.Fs.write_atomic(out, std.bytes.of_str(made.text))?
@@ -58,7 +68,7 @@ pub fn act(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process
 
 // --- a motion library's file ----------------------------------------------------------------
 
-struct Bone { name: str, up: Option<u64>, off: math.Vec3, first: u64, ways: Vec<str> }
+struct Bone { name: str, up: Option<u64>, off: math.Vec3, first: u64, ways: Vec<str>, adds: bool }
 
 /// What files call the two halves of an arm and of a leg, plain letters only and without the side.
 priv const ARMS: [(str, str); 5] = [("arm", "forearm"), ("shoulder", "elbow"), ("upperarm", "lowerarm"), ("upperarm", "forearm"), ("shldr", "forearm")]
@@ -124,7 +134,7 @@ priv fn read_bvh(text: str) -> (Vec<Bone>, Vec<Vec<f64>>, f64) fails { Stop } {
             "MOTION" => break
             "ROOT" | "JOINT" | "End" => {
                 let up: Option<u64> = if open.is_empty() { .None } else { .Some(open[open.len() - 1]) }
-                all.push(Bone { name: if w[0] == "End" || w.len() < 2 { "" } else { w[1].clone() }, up, off: math.Vec3.ZERO, first: columns, ways: [] })
+                all.push(Bone { name: if w[0] == "End" || w.len() < 2 { "" } else { w[1].clone() }, up, off: math.Vec3.ZERO, first: columns, ways: [], adds: false })
             }
             "{" => { if all.is_empty() { fail Stop { why: damaged.clone() } }; open.push(all.len() - 1) }
             "}" => { let _ = open.pop() catch { _ => fail Stop { why: damaged.clone() } } }
@@ -142,11 +152,13 @@ priv fn read_bvh(text: str) -> (Vec<Bone>, Vec<Vec<f64>>, f64) fails { Stop } {
         }
     }
     let step = 0.0
+    let said: Option<f64> = .None
     let frames: Vec<Vec<f64>> = []
     while n < lines.len() {
         let line = lines[n].trim()
         n += 1
-        if line == "" || line.starts_with("Frames") { continue }
+        if line == "" { continue }
+        if line.starts_with("Frames:") { said = .Some(read_number(line[7..line.len()].trim())?); continue }
         if line.starts_with("Frame Time:") { step = read_number(line[11..line.len()].trim())?; continue }
         let row = Vec.with_capacity<f64>(columns)
         for x in line.replace("\t", " ").split(" ") { if x != "" { row.push(read_number(x)?) } }
@@ -154,6 +166,7 @@ priv fn read_bvh(text: str) -> (Vec<Bone>, Vec<Vec<f64>>, f64) fails { Stop } {
         frames.push(move row)
     }
     if all.is_empty() || frames.len() < 3 || !(step > 0.0) { fail Stop { why: "the .bvh has no motion in it" } }
+    if said is .Some(x) { if x != frames.len().to_f64() { fail Stop { why: "$damaged: it says it has ${plain(x)} frames, and has ${frames.len()}" } } }
     (move all, move frames, 1.0 / step)
 }
 priv fn read_number(s: str) -> f64 fails { Stop } {
@@ -162,6 +175,20 @@ priv fn read_number(s: str) -> f64 fails { Stop } {
     x
 }
 priv fn v3(x: f64, y: f64, z: f64) -> math.Vec3 { math.Vec3.new(x.to_f32(), y.to_f32(), z.to_f32()) }
+
+/// The format doesn't say what a joint's own position channels mean, and programs differ: to some they are the
+/// whole way from its parent, to others what comes on top of its OFFSET. Whichever they are nearer to over the
+/// file, OFFSET or nothing, they are. The hips have no parent, and theirs is always the whole way.
+priv fn on_top(all: Vec<Bone>, rows: [Vec<f64>]) -> Vec<Bone> {
+    [{
+        let (whole, extra) = (0.0f64, 0.0f64)
+        for k in 0..b.ways.len() {
+            let off = match b.ways[k] { "xposition" => b.off.x, "yposition" => b.off.y, "zposition" => b.off.z, _ => continue }
+            for r in rows { whole += std.f64.abs(r[b.first + k] - off.to_f64()); extra += std.f64.abs(r[b.first + k]) }
+        }
+        Bone { adds: b.up.is_some() && extra < whole, ..b.clone() }
+    } for b in all]
+}
 
 /// Where every joint is with a row of the file applied, or at rest with none.
 priv fn stood(all: [Bone], who: [u64], row: [f64], nose: math.Vec3) -> Vec<math.Vec3> {
@@ -172,7 +199,7 @@ priv fn stood(all: [Bone], who: [u64], row: [f64], nose: math.Vec3) -> Vec<math.
             let x = row[b.first + k].to_f32()
             let r = x * (std.f64.PI / 180.0).to_f32()
             match b.ways[k] {
-                "xposition" => at_.x = x, "yposition" => at_.y = x, "zposition" => at_.z = x
+                "xposition" => at_.x = if b.adds { b.off.x + x } else { x }, "yposition" => at_.y = if b.adds { b.off.y + x } else { x }, "zposition" => at_.z = if b.adds { b.off.z + x } else { x }
                 "xrotation" => turn = turn.mul(math.Quat.from_rotation_x(r))
                 "yrotation" => turn = turn.mul(math.Quat.from_rotation_y(r))
                 "zrotation" => turn = turn.mul(math.Quat.from_rotation_z(r))
@@ -185,7 +212,8 @@ priv fn stood(all: [Bone], who: [u64], row: [f64], nose: math.Vec3) -> Vec<math.
 }
 
 fn recorded_bvh(text: str) -> Recorded fails { Stop } {
-    let (all, rows, fps) = read_bvh(text)?
+    let (bones, rows, fps) = read_bvh(text)?
+    let all = on_top(bones, rows)
     let who = who_is(all)?
     let none: Vec<f64> = []
     let rest = stood(all, who, none, math.Vec3.ZERO)
@@ -237,7 +265,8 @@ priv fn middle_of(move l: Vec<f64>, q: f64) -> f64 {
 
 /// From `start` to `end` seconds, thirty times a second, on the ground and facing the viewer.
 fn kept(all: Recorded, start: f64, end: f64) -> Recorded {
-    let n = ((end - start) * KEPT).to_u64() + 1
+    // A file's 0.0333333 is a thirtieth, and its last frame is there
+    let n = ((end - start) * KEPT + 0.05).to_u64() + 1
     let frames: Vec<Vec<math.Vec3>> = []
     // Between two kept frames lie several of the file's, and each has a say: one alone would flicker
     let wide = std.f64.max(1.0 / KEPT, 1.0 / all.fps)
@@ -278,7 +307,8 @@ fn stands(a: Recorded, s: u64) -> Vec<(f64, f64)> {
     let on = Vec.filled(n, false)
     for j in [ANKLE + s, TOE + s] {
         let v = speeds(a, j)
-        let low = middle_of([f[j].y.to_f64() for f in a.frames], 0.1) + 0.06
+        // The ground is where the lower foot comes to: one held up all along doesn't stand there
+        let low = middle_of([std.f32.min(f[j].y, f[if s == 0 { j + 1 } else { j - 1 }].y).to_f64() for f in a.frames], 0.1) + 0.06
         for i in 0..n { if v[i] < 0.35 && a.frames[i][j].y.to_f64() < low { on[i] = true } }
     }
     let out: Vec<(f64, f64)> = []
@@ -295,7 +325,7 @@ fn stands(a: Recorded, s: u64) -> Vec<(f64, f64)> {
 }
 
 /// When the body stops for a moment: where hands, elbows, knees, feet and hips together are slowest. It has to
-/// slow down by a fifth to be seen.
+/// slow down by a fifth to be seen, and have moved at all: somebody who only stands and breathes hits nothing.
 fn hits(a: Recorded) -> Vec<f64> {
     let n = a.frames.len()
     let sum = Vec.filled<f64>(n, 0.0)
@@ -312,7 +342,7 @@ fn hits(a: Recorded) -> Vec<f64> {
     for i in 1..n {
         if v[i] < v[low] { low = i; since = v[i]; continue }
         since = std.f64.max(since, v[i])
-        if v[low] < 0.8 * std.f64.min(before, since) {
+        if std.f64.min(before, since) > 0.3 && v[low] < 0.8 * std.f64.min(before, since) {
             // Between two frames, where the curve through three of them is lowest
             let bow = v[low - 1] - 2.0 * v[low] + v[low + 1]
             out.push((low.to_f64() + if bow > 1e-9 { std.f64.clamp(0.5 * (v[low - 1] - v[low + 1]) / bow, -0.5, 0.5) } else { 0.0 }) / a.fps)
@@ -359,10 +389,9 @@ struct Seen { t: f64, joints: Vec<math.Vec3>, places: Vec<(f64, f64)> }
 /// Which of the tracker's joints each of ours is, up to the ankles. It has no nose and no toes.
 priv const TRACKED: [u64; 17] = [0, 1, 2, 3, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
 
-/// Tracks the dancer in a video, writes the video with the skeleton on it beside `out`, and says how well it went.
-fn filmed(source: str, out: str, from: f64, to: Option<f64>) -> Recorded needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+/// Tracks the dancer in a video, writes the video with the skeleton on it to `overlay`, and says how well it went.
+priv fn filmed(source: str, overlay: str, from: f64, to: Option<f64>) -> (Recorded, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
     let program = tracker()?
-    let overlay = "${out[0..(out.len() - extension(leaf(out)).len())]}.check.mp4"
     std.sys.Stdio.eprintln("tracking ${leaf(source)}: each second of it takes about six")
     let done = quiet(program, [source.clone(), overlay.clone(), "$from", "${to ?? 0.0}"])
     if !done.ok { fail Stop { why: "can't track $source: ${done.err.trim()}" } }
@@ -381,9 +410,7 @@ fn filmed(source: str, out: str, from: f64, to: Option<f64>) -> Recorded needs {
         } } }
         all.push(move one)
     }
-    let (a, told) = danced(all)?
-    say("look at $overlay before you use it: $told")?
-    a
+    danced(all)?
 }
 priv fn nth_of(l: std.json.Value, i: u64) -> f64 { if l.at_view(i) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 } }
 
@@ -406,16 +433,17 @@ priv fn tracker() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fail
 fn danced(all: [Seen]) -> (Recorded, str) fails { Stop } {
     let there = [i for i in 0..all.len() if !all[i].joints.is_empty()]
     if there.len() * 2 < all.len() || there.len() < 8 { fail Stop { why: "a whole body was found in only ${there.len()} of ${all.len()} frames. Film one person, head to feet, facing the lens, in good light" } }
-    let (first, last) = (there[0], there[there.len() - 1])
-    let fps = (last - first).to_f64() / std.f64.max(all[last].t - all[first].t, 1e-6)
-    // Straight across a gap
-    let longest: u64 = 0
+    let end = all.len() - 1
+    let fps = end.to_f64() / std.f64.max(all[end].t - all[0].t, 1e-6)
+    // Straight across a gap, and before he is first seen and after the last he stands as he did then: leaving those
+    // out would start the dance early
+    let longest = std.num.max(there[0], end - there[there.len() - 1]) + 1
     let raw: Vec<Vec<math.Vec3>> = []
     let places: Vec<Vec<math.Vec3>> = []
     let next: u64 = 0
-    for i in first..(last + 1) {
-        while there[next] < i { next += 1 }
-        let (b, a) = (there[next], there[if next == 0 || there[next] == i { next } else { next - 1 }])
+    for i in 0..all.len() {
+        while there[next] < i && next + 1 < there.len() { next += 1 }
+        let (b, a) = (there[next], there[if next == 0 || there[next] <= i { next } else { next - 1 }])
         longest = std.num.max(longest, b - a)
         let k = if a == b { 0.0 } else { ((i - a).to_f64() / (b - a).to_f64()).to_f32() }
         raw.push([all[a].joints[j].lerp(all[b].joints[j], k) for j in 0..16u64])

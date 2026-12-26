@@ -98,8 +98,9 @@ func main() async throws {
     let size = upright.renderSize
     let small = min(1, 960 / max(size.width, size.height))
     let (w, h) = (Int(size.width * small / 2) * 2, Int(size.height * small / 2) * 2)
+    // It never writes over a file: `cue act` gives it a new name, and puts it in place once all went well
     let out = URL(fileURLWithPath: args[2])
-    try? FileManager.default.removeItem(at: out)
+    if FileManager.default.fileExists(atPath: out.path) { stop("\(args[2]) is there already") }
     let writer = try AVAssetWriter(outputURL: out, fileType: .mp4)
     let sheet = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: w, AVVideoHeightKey: h])
     let frames = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: sheet, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: w, kCVPixelBufferHeightKey as String: h])

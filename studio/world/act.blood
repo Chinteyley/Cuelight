@@ -49,23 +49,47 @@ fn act_of(text: str) -> Result<Act, str> {
     let g = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => { return .Err("isn't an act; make one with `cue act`") } }
     let fps = num(g, "fps", 0.0)
     if num(g, "act", 0.0) != 1.0 || !(fps >= 1.0) { return .Err("isn't an act this version reads; make it again with `cue act`") }
-    let rest = if g.get_view("rest") is .Some(r) { body_of(r) } else { [] }
+    let damaged: Result<Act, str> = .Err("is a damaged act; make it again with `cue act`")
+    let .Some(rest) = body_of(g.get_view("rest")) else { return damaged }
+    let .Some(names) = g.get_view("joints") else { return damaged }
+    for j in 0..std.num.max(names.len(), JOINTS.len()) { if j >= JOINTS.len() || (if names.at_view(j) is .Some(x) { x.as_str() ?? "" } else { "" }) != JOINTS[j] { return damaged } }
     let frames: Vec<Vec<math.Vec3>> = []
-    if g.get_view("frames") is .Some(l) { for i in 0..l.len() { if l.at_view(i) is .Some(f) { frames.push(body_of(f)) } } }
-    if rest.is_empty() || frames.len() < 2 || frames.any({ f => f.is_empty() }) { return .Err("is a damaged act; make it again with `cue act`") }
+    if g.get_view("frames") is .Some(l) { for i in 0..l.len() { let .Some(f) = body_of(l.at_view(i)) else { return damaged }; frames.push(f) } }
+    if frames.len() < 2 { return damaged }
+    let seconds = (frames.len() - 1).to_f64() / fps
+    // In order, and within it: a hit can be a little past the last frame, by how it is rounded
+    let .Some(beats) = numbers_in(g.get_view("beats")) else { return damaged }
+    if !in_order(beats, seconds) { return damaged }
     let down: [Vec<(f64, f64)>; 2] = [[], []]
-    if g.get_view("down") is .Some(l) { for s in 0..2u64 { if l.at_view(s) is .Some(runs) { for i in 0..runs.len() { if runs.at_view(i) is .Some(r) { down[s].push((nth(r, 0, 0.0), nth(r, 1, 0.0))) } } } } }
-    let beats: Vec<f64> = []
-    if g.get_view("beats") is .Some(l) { for i in 0..l.len() { beats.push(nth(l, i, 0.0)) } }
-    .Ok(Act { seconds: (frames.len() - 1).to_f64() / fps, beats: move beats, fps, rest: move rest, frames: move frames, down: move down })
+    let .Some(feet) = g.get_view("down") else { return damaged }
+    for s in 0..2u64 {
+        let .Some(runs) = feet.at_view(s) else { return damaged }
+        for i in 0..runs.len() {
+            let .Some(r) = numbers_in(runs.at_view(i)) else { return damaged }
+            if r.len() != 2 || !in_order(r, seconds) { return damaged }
+            down[s].push((r[0], r[1]))
+        }
+    }
+    .Ok(Act { seconds, beats: move beats, fps, rest: move rest, frames: move frames, down: move down })
 }
 
-/// Millimetres, three to a joint. Empty if they aren't all there.
-priv fn body_of(l: std.json.Value) -> Vec<math.Vec3> {
-    let out: Vec<math.Vec3> = []
-    if l.len() != JOINTS.len() * 3 { return out }
-    for i in 0..JOINTS.len() { out.push(v3(nth(l, i * 3, 0.0) * 0.001, nth(l, i * 3 + 1, 0.0) * 0.001, nth(l, i * 3 + 2, 0.0) * 0.001)) }
-    out
+/// A list of numbers and nothing else.
+priv fn numbers_in(v: Option<view std.json.Value>) -> Option<Vec<f64>> {
+    let .Some(l) = v else { return .None }
+    let out: Vec<f64> = []
+    for i in 0..l.len() { out.push(l.at_view(i)?.as_f64()?) }
+    .Some(out)
+}
+priv fn in_order(l: [f64], seconds: f64) -> bool {
+    for i in 0..l.len() { if l[i] < (if i == 0 { 0.0 } else { l[i - 1] }) || l[i] > seconds + 0.002 { return false } }
+    true
+}
+
+/// Millimetres, three to a joint, and none missing.
+priv fn body_of(l: Option<view std.json.Value>) -> Option<Vec<math.Vec3>> {
+    let x = numbers_in(l)?
+    if x.len() != JOINTS.len() * 3 { return .None }
+    .Some([v3(x[i * 3] * 0.001, x[i * 3 + 1] * 0.001, x[i * 3 + 2] * 0.001) for i in 0..JOINTS.len()])
 }
 
 /// Where the body is at a second, on a smooth line through the frames.
@@ -244,13 +268,17 @@ pub struct Played {
     /// The same for each raised foot in the belly.
     kicked: Vec<f64>
     slide: Vec<f64>
+    /// The farthest a foot gets from where it came down, while it is down.
+    creep: f64
+    /// Whether each foot is on the ground while the dancer's is well up.
+    sunk: Vec<bool>
 }
 
 /// Puts an act on a character, `model` being its file: call it once, in the film's setup. It begins at `starts`,
 /// a second of the film, best on a bar. The rest is [[Playing]]: `bear().play(steps, BEAR, 8.0, bpm: 120.0, big: 1.3)`.
 /// The performer faces the lens. Faces and eyes are yours to add, on top of [[Played.pose]].
 pub fn Actor.play(a: Actor, act: Act, model: str, starts: f64, how: Playing = Playing {}) -> Played needs { World } {
-    let .Some(b) = World.build(model, a) else { return Played { starts, seconds: 0.0, hits: [], poses: [Pose.new(), Pose.new()], deep: [], kicked: [], slide: [] } }
+    let .Some(b) = World.build(model, a) else { return Played { starts, seconds: 0.0, hits: [], poses: [Pose.new(), Pose.new()], deep: [], kicked: [], slide: [], creep: 0.0, sunk: [] } }
     a.fit(act, b, starts, how)
 }
 
@@ -262,17 +290,20 @@ pub fn Played.pose(p: Played, t: f64) -> Pose {
 }
 
 /// What a viewer would see go wrong, for a test: `assert steps.faults() == ""`. Hands in the head or the belly,
-/// feet in the belly, feet that slide where they stand.
+/// feet in the belly, feet that slide where they stand, a foot on the ground that the dancer holds up.
 pub fn Played.faults(p: Played) -> str {
-    let out = ""
+    let out: Vec<str> = []
     let inside = p.deep.filter({ d => d > 0.01 }).len()
-    if inside * 100 > p.deep.len() { out = "hands are inside the body for ${(inside * 100 / p.deep.len()).to_i64()}% of it" }
+    if inside * 100 > p.deep.len() { out.push("hands are inside the body for ${inside * 100 / p.deep.len()}% of it") }
     let through = p.kicked.filter({ d => d > 0.03 }).len()
-    if through * 50 > p.kicked.len() { out = "$out${if out == "" { "" } else { "; " }}feet are inside the belly for ${(through * 100 / p.kicked.len()).to_i64()}% of it" }
-    let sum = p.slide.fold(0.0, { s, x => s + x })
-    let mean = if p.slide.is_empty() { 0.0 } else { sum / p.slide.len().to_f64() }
-    if mean > 0.02 { out = "$out${if out == "" { "" } else { "; " }}feet slide on the ground ${cut2(mean * 100.0)} hundredths of the file's metre a second" }
-    out
+    if through * 50 > p.kicked.len() { out.push("feet are inside the belly for ${through * 100 / p.kicked.len()}% of it") }
+    let mean = p.slide.fold(0.0, { s, x => s + x }) / std.num.max(p.slide.len(), 1).to_f64()
+    if mean > 0.02 { out.push("feet slide on the ground ${cut2(mean * 100.0)} hundredths of the file's metre a second") }
+    // One slide in a long dance is lost in the mean, and seen all the same
+    if p.creep > 0.05 { out.push("a foot slides ${cut2(p.creep * 100.0)} hundredths of the file's metre while it stands") }
+    let sunk = p.sunk.filter({ x => x }).len()
+    if sunk * 50 > p.sunk.len() { out.push("a foot stands that the dancer holds up, for ${sunk * 100 / p.sunk.len()}% of it: make the act again") }
+    std.text.join(out, "; ")
 }
 
 /// Poses worked out for each second.
@@ -350,7 +381,7 @@ priv fn said_as(q: math.Quat) -> math.Vec3 {
 priv fn wound(x: f32, last: f32) -> f32 { x + 360.0 * std.f32.floor((last - x) / 360.0 + 0.5) }
 
 /// The same turn said in the words nearest to how the last one was, so that nothing unwinds in between.
-priv fn near_to(v: math.Vec3, last: math.Vec3) -> math.Vec3 {
+fn near_to(v: math.Vec3, last: math.Vec3) -> math.Vec3 {
     let a = math.Vec3.new(wound(v.x, last.x), wound(v.y, last.y), wound(v.z, last.z))
     let b = math.Vec3.new(wound(180.0 - v.x, last.x), wound(v.y + 180.0, last.y), wound(v.z + 180.0, last.z))
     if b.distance(last) < a.distance(last) { b } else { a }
@@ -390,14 +421,19 @@ fn matched(beats: [f64], half: f64, seconds: f64) -> Vec<(f64, f64)> {
     score[0] = 0.0
     let best = 0u64
     for i in 1..ms.len() { for j in 1..wide {
-        for a in (if i > 4 { i - 4 } else { 0 })..i { for b in (if j > 4 { j - 4 } else { 0 })..j {
-            if score[a * wide + b] < -1e8 { continue }
-            let r = (j - b).to_f64() * half / (ms[i] - ms[a])
-            if r < 0.8 || r > 1.25 { continue }
-            // The beat itself is worth a little more than the half
-            let s = score[a * wide + b] + (if j % 2 == 0 { 1.1 } else { 0.9 }) - 2.0 * std.f64.abs(std.f64.ln(r))
-            if s > score[i * wide + j] { score[i * wide + j] = s; from[i * wide + j] = a * wide + b }
-        } }
+        for a in 0..i {
+            let long = (ms[i] - ms[a]) / half
+            // Some half-beat is always near enough once they are this far apart
+            if i - a > 4 && long > 4.0 { continue }
+            for back in std.num.max(std.f64.ceil(long * 0.8).to_u64(), 1)..(long * 1.25).to_u64() + 1 {
+                if back > j { break }
+                let b = j - back
+                if score[a * wide + b] < -1e8 { continue }
+                // The beat itself is worth a little more than the half
+                let s = score[a * wide + b] + (if j % 2 == 0 { 1.1 } else { 0.9 }) - 2.0 * std.f64.abs(std.f64.ln(back.to_f64() / long))
+                if s > score[i * wide + j] { score[i * wide + j] = s; from[i * wide + j] = a * wide + b }
+            }
+        }
         if score[i * wide + j] > score[best] { best = i * wide + j }
     } }
     let path: Vec<u64> = []
@@ -430,15 +466,17 @@ struct ActClock { pairs: Vec<(f64, f64)> }
 /// The act's second at `t` seconds into its place in the film.
 fn ActClock.at(c: ActClock, t: f64) -> f64 { along_pairs(c.pairs, t) }
 
-/// The act on the film's tempo. A hit keeps `1 - snap` of what it was early or late by, against the hits next to it.
+/// The act on the film's tempo. A hit keeps `1 - snap` of what it was early or late by, against the hits next to it,
+/// and the last one against the pace it came at. Near no snap at all it goes back to where it was danced.
 fn Act.clock(act: Act, how: Playing) -> ActClock {
     if how.bpm <= 0.0 || how.snap <= 0.0 { return ActClock { pairs: [(0.0, 0.0)] } }
     let on = matched(act.beats, 30.0 / how.bpm, act.seconds)
     let left = 1.0 - std.f64.min(how.snap, 1.0)
-    ActClock { pairs: [if i == 0 || i + 1 == on.len() { on[i] } else {
-        let (a, b) = (on[i - 1], on[i + 1])
-        let due = a.1 + (b.1 - a.1) * (on[i].0 - a.0) / (b.0 - a.0)
-        (on[i].0 + left * (on[i].1 - due), on[i].1)
+    ActClock { pairs: [if i == 0 { on[i] } else {
+        let a = on[i - 1]
+        let pace = if i + 1 < on.len() { (on[i + 1].1 - a.1) / (on[i + 1].0 - a.0) } else if i > 1 { slope_at(on, i - 2) } else { 1.0 }
+        let late = on[i].1 - a.1 - pace * (on[i].0 - a.0)
+        (on[i].0 + left * late + left * left * left * (on[i].1 - on[i].0 - late), on[i].1)
     } for i in 0..on.len()] }
 }
 
@@ -567,6 +605,8 @@ fn Danced.ground(d: Danced, act: Act, clock: ActClock, b: Build, v: Loud) -> Foo
     for i in 0..n {
         let (down, rise) = (std.f64.max(-moves[i].y.to_f64(), 0.0), air[i] * whole * more)
         tall.push(1.0 + std.f64.clamp((0.2 * rise - 0.4 * down) / b.skull.c.y.to_f64(), -0.14, 0.08))
+        // A squash makes all of him wider, about the middle of the floor: a foot stands where it is drawn
+        for s in 0..2u64 { feet[s][i] = undrawn(feet[s][i], tall[i]) }
         hip.push(level_of(path[i].sub(home).scale(small.to_f32()).add(moves[i])).add(v3(0.0, b.hips.y.to_f64() - crouch * std.f64.tanh(down / crouch) + rise, 0.0)))
     }
     let pull = Vec.filled(n, math.Vec3.ZERO)
@@ -585,6 +625,10 @@ fn Danced.ground(d: Danced, act: Act, clock: ActClock, b: Build, v: Loud) -> Foo
     for i in 0..n { hip[i] = hip[i].add(pull[i]) }
     Footing { hip: move hip, feet: move feet, toes: move toes, planted: move planted, tall: move tall }
 }
+
+/// Where on the floor a place is once [[strike]] made a body `tall`, and wider for it, and back. Heights stay.
+priv fn as_drawn(p: math.Vec3, tall: f64) -> math.Vec3 { let k = (1.0 / std.f64.sqrt(tall)).to_f32(); math.Vec3.new(p.x * k, p.y, p.z * k) }
+priv fn undrawn(p: math.Vec3, tall: f64) -> math.Vec3 { as_drawn(p, 1.0 / tall) }
 
 /// How far a foot is from the belly, and the way out.
 fn ActTrunk.lap(t: ActTrunk, i: u64, p: math.Vec3) -> (f64, math.Vec3) {
@@ -628,7 +672,9 @@ fn Footing.around(mut g: Footing, d: Danced, t: ActTrunk) {
             }
         }
         // Going round reaches into the landing
-        settle(mut g.feet[s], g.planted[s])
+        let shown = [as_drawn(g.feet[s][i], g.tall[i]) for i in 0..d.n]
+        settle(mut shown, g.planted[s])
+        g.feet[s] = [undrawn(shown[i], g.tall[i]) for i in 0..d.n]
     }
 }
 
@@ -689,7 +735,7 @@ fn Danced.arm(d: Danced, t: ActTrunk, s: u64) -> ActArm {
 fn ActArm.around(m: ActArm, t: ActTrunk) -> ActArm {
     let b = t.b
     let n = m.from.len()
-    let (l1, l2) = (b.shoulder[0].distance(b.elbow[0]).to_f64(), b.elbow[0].distance(b.wrist[0]).to_f64())
+    let (l1, l2) = (m.from[0].distance(m.mid[0]).to_f64(), m.mid[0].distance(m.tip[0]).to_f64())
     let mid_by = Vec.filled(n, math.Vec3.ZERO)
     let tip_by = Vec.filled(n, math.Vec3.ZERO)
     let now = ActArm { from: m.from.clone(), mid: m.mid.clone(), tip: m.tip.clone() }
@@ -722,7 +768,8 @@ fn Actor.fit(a: Actor, act: Act, b: Build, starts: f64, how: Playing) -> Played 
     let hits: Vec<f64> = []
     for x in act.beats { for i in 1..n {
         let t = i.to_f64() / PLAYED
-        if clock.at(t) >= x { if clock.at(t - 1.0 / PLAYED) < x { hits.push(t) }; break }
+        let (before, now) = (clock.at(t - 1.0 / PLAYED), clock.at(t))
+        if now >= x { if before < x { hits.push(t - (now - x) / (now - before) / PLAYED) }; break }
     } }
     let gap = if hits.len() < 2 { 0.4 } else { std.f64.clamp(ranked([hits[i] - hits[i - 1] for i in 1..hits.len()], 0.5), 0.25, 0.6) }
     // A move that goes one way for `gap` seconds is half a swing
@@ -734,10 +781,13 @@ fn Actor.fit(a: Actor, act: Act, b: Build, starts: f64, how: Playing) -> Played 
     let tips = [g.tips(d, b, 0), g.tips(d, b, 1)]
     let arms = [d.arm(t, 0).around(t), d.arm(t, 1).around(t)]
 
-    let p = Played { starts, seconds, hits: [starts + h for h in hits], poses: [], deep: [], kicked: [], slide: [] }
+    let p = Played { starts, seconds, hits: [starts + h for h in hits], poses: [], deep: [], kicked: [], slide: [], creep: 0.0, sunk: [] }
     // Turns as the last sample said them
     let last = Vec.filled(5, math.Vec3.ZERO)
+    // Where each foot is drawn, where it came down, and whether it is on the ground
     let stood = [math.Vec3.ZERO, math.Vec3.ZERO]
+    let came = [math.Vec3.ZERO, math.Vec3.ZERO]
+    let was_low = [false, false]
     for i in 0..n {
         for (k, q) in [(0u64, d.hips[i]), (1u64, d.chest[i]), (2u64, d.head[i])] { last[k] = near_to(said_as(q), last[k]) }
         let pose = Pose { kept: 1.0, tall: g.tall[i] }
@@ -756,8 +806,13 @@ fn Actor.fit(a: Actor, act: Act, b: Build, starts: f64, how: Playing) -> Played 
             pose.hold(foot, Held { turn: last[3 + s] })
             p.deep.push(std.f64.max(-t.clear(i, arms[s].palm(b, i), b.grip).0, 0.0))
             p.kicked.push(if (g.feet[s][i].y - b.foot[s].y).to_f64() < b.thick * 1.5 { 0.0 } else { std.f64.max(-t.lap(i, g.instep(b, s, i)).0, 0.0) })
-            if i > 0 && std.f64.max(sole.y.to_f64(), stood[s].y.to_f64()) < b.foot[s].y.to_f64() + b.thick * 0.15 { p.slide.push(level_of(sole.sub(stood[s])).length().to_f64() * PLAYED) }
-            stood[s] = sole
+            let drawn = as_drawn(level_of(sole), g.tall[i])
+            let low = sole.y.to_f64() < b.foot[s].y.to_f64() + b.thick * 0.15
+            if low && i > 0 && was_low[s] { p.slide.push(drawn.sub(stood[s]).length().to_f64() * PLAYED); p.creep = std.f64.max(p.creep, drawn.distance(came[s]).to_f64()) }
+            if !(low && was_low[s]) { came[s] = drawn }
+            // The other one stands, and the dancer holds this one well up
+            p.sunk.push(low && act.lift(d.shown[i], s) - act.lift(d.shown[i], 1 - s) > 0.2)
+            stood[s] = drawn; was_low[s] = low
         }
         p.poses.push(move pose)
     }
