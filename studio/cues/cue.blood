@@ -285,6 +285,9 @@ pub fn Cue.word_at(c: Cue, at: Time, e: Event) -> Option<u64> {
     hit
 }
 
+/// Beats since the first one, a count that runs on, for anything that moves in time.
+pub fn Cue.beat(c: Cue, at: Time) -> f64 { (at.sec(c.fps) - c.offset_sec) * c.bpm / 60.0 }
+
 /// 0 on a beat, rising to 1 at the next.
 pub fn Cue.beat_phase(c: Cue, at: Time) -> f64 {
     // The nudge makes a frame that sits on a beat read 0, not 0.9999
