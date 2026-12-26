@@ -25,11 +25,14 @@ pub struct Palette {
     pub rt60: f64
     /// `0` is clean; more adds wow and flutter, a softer top, hiss and crackle.
     pub tape: f64
-    /// Master bus saturation.
+    /// Master bus saturation. `0` leaves the mix as it is.
     pub drive: f64
+    /// Played by recorded instruments in a real room (`live.blood`). `rt60` is then that room's, and
+    /// what the notes name decides nothing: the players do.
+    pub live: Option<Ensemble> = .None
 }
 
-pub const STYLES: [str; 8] = ["tech-kinetic", "lofi-warm", "glass-minimal", "cinematic", "pop-bright", "organic", "synthwave", "soul-paper"]
+pub const STYLES: [str; 10] = ["live-band", "live-playful", "tech-kinetic", "lofi-warm", "glass-minimal", "cinematic", "pop-bright", "organic", "synthwave", "soul-paper"]
 
 /// The palette `score.style` names. `soul` and an empty style are the original studio sound.
 pub fn Palette.named(style: str) -> Palette fails { Error } {
@@ -73,6 +76,16 @@ pub fn Palette.named(style: str) -> Palette fails { Error } {
             kick: Kick { hi: 85.0, lo: 44.0, sweep: 0.04, decay: 0.16, click: 0.04, sat: 1.1 }
             backbeat: .Brush, hat: Hat { shaker: true, gain_mul: 0.5 }, swing: 0.16
             pad: "strings", lead: "felt-piano", bass: "sub", reverb_mix: 0.28, rt60: 1.8, tape: 0.35, drive: 1.0
+        }
+        "live-band" => Palette {
+            kick: Kick { hi: 105.0, lo: 46.0, sweep: 0.028, decay: 0.12, click: 0.0, sat: 1.1 }
+            backbeat: .Snare, hat: Hat {}, swing: 0.0
+            pad: "piano", lead: "piano", bass: "bass", reverb_mix: 1.0, rt60: 0.95, tape: 0.0, drive: 0.0, live: .Some(.Band)
+        }
+        "live-playful" => Palette {
+            kick: Kick { hi: 105.0, lo: 46.0, sweep: 0.028, decay: 0.12, click: 0.0, sat: 1.1 }
+            backbeat: .Brush, hat: Hat {}, swing: 0.2
+            pad: "piano", lead: "marimba", bass: "upright", reverb_mix: 1.0, rt60: 1.1, tape: 0.0, drive: 0.0, live: .Some(.Playful)
         }
         _ => fail Error { at: "score.style", message: "unknown style \"$style\". Use one of: ${names(STYLES)}" }
     }
