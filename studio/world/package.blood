@@ -3,8 +3,8 @@
 /// turns them into a picture the 2D canvas can draw.
 Package {
     name: "world"
-    caps: []
-    test_caps: [.Fs, .Env, .Process, .Stdio, .Clock]
+    // No `caps`: soft bodies are worked out on all cores, and a cap would have to be granted by every film
+    test_caps: [.Fs, .Env, .Process, .Stdio, .Clock, .Scheduler]
     deps: [
         Dep { name: "cues" },
         Dep { name: "draw", allow_ffi: true },

@@ -79,3 +79,47 @@ priv fn spaced(text: str, face: draw.Type, gap: f64) -> (Vec<(Outline, f64, f64)
     for o in out { end = std.f64.max(end, o.1 + o.2 * 0.5) }
     (move out, end)
 }
+
+/// A word cut into letters that stand on the floor, each on its own lowest point, for [[jelly]] and
+/// [[inflate]].
+pub struct Standing { letters: Vec<Stood>, how: Word, place: Place }
+/// One letter where it stands.
+struct Stood { cut: Outline }
+
+/// Cuts a word like [[Scene.word]] does: `stand("BOOP", face, tall: 0.3, deep: 0.15, edge: 0.05)`.
+pub fn stand(text: str, face: draw.Type, how: Word = Word {}) -> Standing needs { World, draw.Stage } {
+    let k = how.tall / capital(face)
+    let (set, wide) = spaced(text, face, how.gap * how.tall / k)
+    let letters: Vec<Stood> = []
+    for (cut, x, _) in set {
+        let foot = cut.bounds().1
+        // What hangs in the air, like a quote mark, stays there
+        let up = if foot < how.tall * 0.05 / k { -foot } else { 0.0 }
+        letters.push(Stood { cut: cut.shift(x - wide * 0.5, up).scale(k) })
+    }
+    Standing { letters: move letters, how, place: how.place }
+}
+/// A logo, or any outline in metres, standing the same way. `tall` is for words; use [[Outline.tall]].
+pub fn stand_logo(o: Outline, how: Word = Word {}) -> Standing {
+    Standing { letters: [Stood { cut: o.shift(0.0, -o.bounds().1) }], how, place: how.place }
+}
+
+pub fn Standing.len(s: Standing) -> u64 { s.letters.len() }
+/// Where a ball lands on letter `i`: the highest place straight above its middle, or beside it if there is
+/// none there, as on a V.
+pub fn Standing.top(s: Standing, i: u64) -> (f64, f64, f64) {
+    let o = s.letters[i].cut
+    let b = o.bounds()
+    let mid = (b.0 + b.2) * 0.5
+    let (x, y): (f64, f64) = (mid, 0.0)
+    for k in 0..41u64 {
+        let side = (k + 1).to_f64() * 0.5
+        let at_ = mid + (if k % 2 == 0 { -std.f64.floor(side) } else { std.f64.floor(side) }) * (b.2 - b.0) * 0.022
+        let up = o.height(at_)
+        if up > b.3 - (b.3 - b.1) * 0.08 { x = at_; y = up; break }
+        if up > y { x = at_; y = up }
+    }
+    s.place.point(x, y, 0.0)
+}
+/// Letter `i` with its edges rounded, where it stands in the word.
+fn Standing.shape(s: Standing, i: u64) -> Shape { slab(s.letters[i].cut.clone(), s.how.deep, s.how.edge) }

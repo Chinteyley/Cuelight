@@ -1,0 +1,297 @@
+namespace world
+
+priv fn swept(m: Mesh) -> f64 {
+    let sum = 0.0
+    for t in 0..(m.tris.len() / 3) { sum += SoftD3.of(m.verts[m.tris[t * 3].to_u64()].p).dot(SoftD3.of(m.verts[m.tris[t * 3 + 1].to_u64()].p).cross(SoftD3.of(m.verts[m.tris[t * 3 + 2].to_u64()].p))) / 6.0 }
+    sum
+}
+/// A block of jelly 30 cm high, solved here and now, never from a record.
+priv fn cake(seconds: f64, how: Jelly, up: f64, movers: f64 -> Vec<Mover>) -> Soft needs { std.tasks.Tasks } {
+    let (s, job) = soft_gel([block(0.24, 0.3, 0.2, 0.04).mesh()], at(0.0, 0.15 + up, 0.0), seconds, how, movers)
+    s.moving(job.solve())
+}
+
+test "the cubes in a shape hold what it holds, and bend its skin only when they are bent" {
+    let skin = ball(0.1).mesh()
+    let l = SoftLattice.around(skin, 0.02)
+    let sum = 0.0
+    for f in l.full { sum += f * 0.02 * 0.02 * 0.02 }
+    assert std.f64.abs(sum / swept(skin) - 1.0) < 0.06
+    let same_ = l.carry(skin, l.points)
+    for i in 0..skin.verts.len() { assert same_.verts[i].p.distance(skin.verts[i].p) < 1e-6 && same_.verts[i].n.dot(skin.verts[i].n) > 0.9999 }
+}
+
+test "a block of jelly struck by a ball keeps its volume, gives way, and comes to rest where it was" {
+    provide { std.tasks.PoolTasks } {
+        let run = hops([landing(0.2, (0.02, 0.3, 0.0)), landing(0.7, (0.6, 0.0, 0.0))], give: 0.1)
+        let s = cake(1.6, Jelly { cubes: 6, rings: 0.3 }, 0.0) { t => [mover(.Ball { r: 0.05 }, run.place(t, 0.05, 0.0))] }
+        let calm_ = s.parts[0].posed(0.0)
+        let full = swept(calm_)
+        for k in 0..48u64 { assert std.f64.abs(swept(s.parts[0].posed(k.to_f64() / 30.0)) / full - 1.0) < 0.01 }
+        let least = 1e9
+        for v in s.parts[0].posed(0.24).verts { if std.f64.abs(v.p.x.to_f64() - 0.02) < 0.02 && std.f64.abs(v.p.z.to_f64()) < 0.02 && v.p.y > 0.15 { least = std.f64.min(least, v.p.y.to_f64()) } }
+        assert least < 0.3 - 0.6 * run.depth(0)
+        let after = s.parts[0].posed(1.6)
+        for i in 0..after.verts.len() { assert after.verts[i].p.distance(calm_.verts[i].p) < 0.002 }
+    }
+}
+
+test "a jelly sways as often as was asked, and the sway dies in its time" {
+    provide { std.tasks.PoolTasks } {
+        // Leaned on slowly from the left, and let go at 0.4 s
+        let s = cake(1.8, Jelly { cubes: 6, wobble: 4.0, rings: 0.5 }, 0.0) { t => [mover(.Box { w: 0.1, h: 0.1, d: 0.4 }, at(-0.17 + (if t < 0.4 { 0.05 * std.f64.smoothstep(0.0, 0.4, t) } else { -1.0 }), 0.28, 0.0))] }
+        let top: Vec<f64> = []
+        let upright = leaning(s, 0.0)
+        for k in 0..350u64 { top.push(leaning(s, 0.4 + k.to_f64() * 0.004) - upright) }
+        let crossed: Vec<u64> = []
+        for k in 1..top.len() { if (top[k - 1] > 0.0) != (top[k] > 0.0) { crossed.push(k) } }
+        assert crossed.len() >= 7
+        let hz = 3.0 / ((crossed[6] - crossed[0]).to_f64() * 0.004)
+        assert std.f64.abs(hz / 4.0 - 1.0) < 0.1
+        let (first, later): (f64, f64) = (0.0, 0.0)
+        for k in 0..63u64 { first = std.f64.max(first, std.f64.abs(top[k + 25])); later = std.f64.max(later, std.f64.abs(top[k + 150])) }
+        assert later / first > 0.25 && later / first < 0.5
+    }
+}
+/// How far right the middle of its top is.
+priv fn leaning(s: Soft, t: f64) -> f64 {
+    let (sum, n): (f64, f64) = (0.0, 0.0)
+    let x = s.parts[0].bake.at(t)
+    let start = s.parts[0].bake.at(0.0)
+    for i in 0..x.len() { if start[i].y > 0.25 { sum += x[i].x; n += 1.0 } }
+    sum / n
+}
+
+test "a moment of a jelly is the same alone, in any order, solved again, and back from the record" {
+    provide { std.tasks.PoolTasks } {
+        let run = hops([landing(0.1, (0.0, 0.3, 0.0))], give: 0.1)
+        let one = cake(0.4, Jelly { cubes: 6 }, 0.0) { t => [mover(.Ball { r: 0.05 }, run.place(t, 0.05))] }
+        let (two, job) = soft_gel([block(0.24, 0.3, 0.2, 0.04).mesh()], at(0.0, 0.15, 0.0), 0.4, Jelly { cubes: 6 }) { t => [mover(.Ball { r: 0.05 }, run.place(t, 0.05))] }
+        let again = two.moving(unpack_bakes(pack_bakes(job.solve())) ?? [])
+        for k in 0..13u64 {
+            let t = (k * 5 % 13).to_f64() / 32.0
+            let (a, b) = (one.parts[0].posed(t), again.parts[0].posed(t))
+            for i in 0..a.verts.len() { assert a.verts[i].p == b.verts[i].p && a.verts[i].n == b.verts[i].n }
+        }
+        let (_, other) = soft_gel([block(0.24, 0.3, 0.2, 0.04).mesh()], at(0.0, 0.15, 0.0), 0.4, Jelly { cubes: 6, grip: 0.5 }) { t => [mover(.Ball { r: 0.05 }, run.place(t, 0.05))] }
+        assert job.key() != other.key()
+    }
+}
+
+test "a jelly nobody holds falls, lands and stays on the floor" {
+    provide { std.tasks.PoolTasks } {
+        let s = cake(1.4, Jelly { cubes: 5, held: false, rings: 0.05 }, 0.25) { _ => [] }
+        // Half a gravity times the time squared, whatever the damping of its wobble
+        let (low, _) = soft_ends(s.parts[0].posed(0.2))
+        assert std.f64.abs(low.y - (0.25 - 0.5 * 9.81 * 0.04)) < 0.003
+        for k in 0..14u64 { let (foot, _) = soft_ends(s.parts[0].posed(k.to_f64() * 0.1)); assert foot.y > -0.008 }
+        let (foot, top) = soft_ends(s.parts[0].posed(1.4))
+        assert std.f64.abs(foot.y) < 0.004 && top.y > 0.27 && top.y < 0.302
+    }
+}
+
+test "a foil balloon is full on time, keeps its threads their length and its letter's shape" {
+    provide { std.tasks.PoolTasks } {
+        let cut = plate(0.2, 0.3, 0.09).cut(plate(0.06, 0.14, 0.03))
+        let (flat, job) = soft_foil(stand_logo(cut.clone()), 1.2, 24) { _, t => std.f64.smoothstep(0.1, 0.5, t) }
+        let s = flat.moving(job.solve())
+        let part: view SoftPart = s.parts[0]
+        let full = swept(part.posed(1.2))
+        assert swept(part.posed(0.05)) < 0.05 * full
+        assert std.f64.abs(swept(part.posed(0.55)) / full - 1.0) < 0.05
+        assert part.posed(0.8).verts[7].p.distance(part.posed(1.2).verts[7].p) < 0.002
+        // As big as it was drawn, near enough, and hollow where it was hollow
+        let (low, high) = soft_ends(part.posed(1.2))
+        assert std.f64.abs((high.x - low.x) / 0.2 - 1.0) < 0.12 && std.f64.abs((high.y - low.y) / 0.3 - 1.0) < 0.12
+        assert high.z - low.z > 0.05
+        for v in part.posed(1.2).verts { assert std.f64.hypot(v.p.x.to_f64(), v.p.y.to_f64() - 0.15) > 0.015 }
+    }
+}
+
+test "a W of foil stays open once it is full" {
+    provide { std.tasks.PoolTasks } {
+        let w: Vec<(f64, f64)> = [(0.0, 0.34), (0.1, 0.34), (0.145, 0.12), (0.185, 0.34), (0.255, 0.34), (0.295, 0.12), (0.34, 0.34), (0.44, 0.34), (0.35, 0.0), (0.25, 0.0), (0.22, 0.17), (0.19, 0.0), (0.09, 0.0)]
+        let (flat, job) = soft_foil(stand_logo(Outline { loops: [move w] }), 1.2, 30) { _, t => std.f64.smoothstep(0.0, 0.3, t) }
+        let (lo, hi) = soft_ends(flat.moving(job.solve()).parts[0].posed(1.2))
+        // Gas alone folds it to 0.35 across
+        assert hi.x - lo.x > 0.42 && hi.x - lo.x < 0.48
+    }
+}
+
+test "a letter as round as it is deep has nothing across its holes" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let word = stand("ABDPQR8@bp", draw.font("system", 100.0, weight: 900.0), tall: 0.34, deep: 0.14, edge: 0.07)
+        for i in 0..word.len() {
+            let m = word.shape(i).mesh()
+            for t in 0..m.tris.len() / 3 {
+                let (a, b, c) = (m.verts[m.tris[t * 3].to_u64()].p, m.verts[m.tris[t * 3 + 1].to_u64()].p, m.verts[m.tris[t * 3 + 2].to_u64()].p)
+                for k in [a.add(b).scale(0.5), b.add(c).scale(0.5), c.add(a).scale(0.5), a.add(b).add(c).scale(1.0 / 3.0)] { assert word.letters[i].cut.side(k.x.to_f64(), k.y.to_f64()).far < 0.001 }
+            }
+        }
+    }
+}
+
+test "a cloth lies still until it is pulled, clears what was under it, and is never inside it or stretched" {
+    let under = mover(.Box { w: 0.08, h: 0.16, d: 0.03 }, at(0.0, 0.08, 0.0))
+    let (s, job) = soft_drape([under], 1.1, Cloth { wide: 0.4, deep: 0.4, fine: 40 }) { t =>
+        let k = (t - 0.3) * (t - 0.3)
+        if t < 0.3 { .None } else { .Some((0.6 * k, 2.4 * k, -0.9 * k)) }
+    }
+    let bakes = provide { std.tasks.PoolTasks } { job.solve() }
+    let bake = bakes[0]
+    let twice = provide { std.tasks.PoolTasks } { job.solve() }
+    assert pack_bakes(bakes) == pack_bakes(twice)
+    let calm_ = bake.at(0.0)
+    let again = bake.at(0.25)
+    for i in 0..calm_.len() { assert calm_[i].minus(again[i]).len() < 1e-9 }
+    // It hangs to the floor on all sides, over the top of the box
+    let (low, high) = (1e9f64, 0.0f64)
+    for p in calm_ { low = std.f64.min(low, p.y); high = std.f64.max(high, p.y) }
+    assert low < 0.01 && high > 0.16 && high < 0.19
+    for k in 0..12u64 {
+        let now = bake.at(k.to_f64() * 0.1)
+        for p in now { assert p.y > 0.0 && !(std.f64.abs(p.x) < 0.039 && p.y < 0.159 && std.f64.abs(p.z) < 0.014) }
+        let (sum, n) = (0.0f64, 0.0f64)
+        for i in 0..now.len() { if i % 41 != 40 { sum += now[i].minus(now[i + 1]).len() / 0.01; n += 1.0 } }
+        assert std.f64.abs(sum / n - 1.0) < 0.03
+    }
+    for p in bake.at(1.1) { assert p.y > 0.16 || std.f64.hypot(p.x, p.z) > 0.05 }
+}
+
+test "something that comes or goes strikes a jelly only while it is there, and when it does is part of the record's name" {
+    provide { std.tasks.PoolTasks } {
+        let ball_ = mover(.Ball { r: 0.05 }, at(0.0, 0.33, 0.0))
+        let gone = cake(0.4, Jelly { cubes: 5, rings: 0.05 }, 0.0) { t => if t <= 0.1 { [ball_] } else { [] } }
+        let comes = cake(0.2, Jelly { cubes: 5, rings: 0.05 }, 0.0) { t => if t < 0.1 { [] } else { [ball_] } }
+        assert middle_of(gone, 0.1) < middle_of(gone, 0.4) - 0.01
+        assert middle_of(comes, 0.2) < middle_of(comes, 0.09) - 0.01
+        let (_, early) = soft_gel([ball(0.1).mesh()], HERE, 0.4, Jelly { cubes: 4 }) { t => if t > 0.1 && t < 0.2 { [ball_] } else { [] } }
+        let (_, late) = soft_gel([ball(0.1).mesh()], HERE, 0.4, Jelly { cubes: 4 }) { t => if t > 0.2 && t < 0.3 { [ball_] } else { [] } }
+        assert early.key() != late.key()
+    }
+}
+/// How high the middle of its top is.
+priv fn middle_of(s: Soft, t: f64) -> f64 {
+    let y = 1e9
+    for v in s.parts[0].posed(t).verts { if std.f64.hypot(v.p.x.to_f64(), v.p.z.to_f64()) < 0.03 && v.p.y > 0.15 { y = std.f64.min(y, v.p.y.to_f64()) } }
+    y
+}
+
+test "what no Mac has the memory for is refused before it is tried, and still has its parts" {
+    let (plate_, flat) = soft_gel([block(0.3, 0.01, 0.3).mesh()], HERE, 3.0, Jelly {}) { _ => [] }
+    assert flat is .Refused { .. }
+    assert plate_.len() == 1 && plate_.parts[0].posed(1.0).tris.is_empty()
+    let (_, sheet) = soft_gel([floor(0.3, 0.3).mesh()], HERE, 1.0, Jelly {}) { _ => [] }
+    assert sheet is .Refused { .. }
+    let (_, foil_) = soft_foil(stand_logo(plate(1.2, 0.34)), 15.0, 240) { _, _ => 1.0 }
+    assert foil_ is .Refused { .. }
+    let (_, cloth_) = soft_drape([], 60.0, Cloth { fine: 240 }) { _ => .None }
+    assert cloth_ is .Refused { .. }
+}
+
+test "foil is refused by what it is really cut into, which is more than its outline has room for" {
+    let (_, job) = soft_foil(stand_logo(plate(0.3, 0.3)), 11.0, 240) { _, _ => 1.0 }
+    assert job is .Refused { .. }
+}
+
+test "a cloth narrower than one of its threads is refused" {
+    for (wide, deep) in [(0.01f64, 0.6f64), (0.6, 0.01), (0.0, 0.0), (-0.6, -0.6)] {
+        let (_, job) = soft_drape([], 0.1, Cloth { wide, deep, fine: 20 }) { _ => .None }
+        assert job is .Refused { .. }
+    }
+}
+
+test "after its seconds something soft stays as it was at the last of them" {
+    provide { std.tasks.PoolTasks } {
+        let (sheet, job) = soft_drape([], 0.11, Cloth { wide: 0.2, deep: 0.2, fine: 20 }) { t => .Some((0.0, 40.0 * t * t, 0.0)) }
+        let cloth_ = sheet.moving(job.solve())
+        let frame = 1.0 / 60.0
+        let jelly_ = cake(frame, Jelly { cubes: 4, held: false }, 0.25) { _ => [] }
+        for (s, last) in [(cloth_, 0.11f64), (jelly_, frame)] {
+            let (a, b) = (s.at(0, last).mesh(), s.at(0, 5.0).mesh())
+            for i in 0..a.verts.len() { assert a.verts[i].p == b.verts[i].p }
+        }
+    }
+}
+
+test "a full stop and a hairline are balloons too, however coarse the word is" {
+    let word = Standing { letters: [Stood { cut: plate(0.03, 0.1) }, Stood { cut: disc(0.002).shift(0.05, 0.002) }, Stood { cut: plate(0.002, 0.05).shift(0.1, 0.025) }], how: Word {}, place: HERE }
+    let (flat, job) = soft_foil(word, 0.4, 20) { _, t => std.f64.smoothstep(0.0, 0.2, t) }
+    let s = flat.moving(provide { std.tasks.PoolTasks } { job.solve() })
+    for i in 1..3u64 {
+        let (lo, hi) = soft_ends(s.parts[i].posed(0.4))
+        let tall = if i == 1 { 0.004 } else { 0.05 }
+        assert hi.z - lo.z > 0.001 && std.f64.abs((hi.y - lo.y) / tall - 1.0) < 0.35
+    }
+}
+
+test "a record that isn't this one's is not taken for it" {
+    let (_, job) = soft_drape([], 0.1, Cloth { fine: 20 }) { _ => .None }
+    let mine = provide { std.tasks.PoolTasks } { job.solve() }
+    let words = pack_bakes(mine)
+    assert job.fits(unpack_bakes(words) ?? [])
+    assert unpack_bakes(words[0..words.len() - 1]) is .None
+    for i in [2u64, 6, 300, words.len() - 1] { let off = words.clone(); off[i] = off[i] ^ 0x10000000000; assert unpack_bakes(off) is .None }
+    let none: Vec<u64> = [words[0], 0]
+    assert !job.fits(unpack_bakes(none) ?? [])
+    let (_, longer) = soft_drape([], 0.2, Cloth { fine: 20 }) { _ => .None }
+    let (_, finer) = soft_drape([], 0.1, Cloth { fine: 21 }) { _ => .None }
+    assert !longer.fits(mine) && !finer.fits(mine)
+}
+
+test "cloth that slides on the floor is slowed by it" {
+    let (_, job) = soft_drape([], 0.1, Cloth { fine: 20 }) { _ => .None }
+    let .Drape { it } = job else { assert false; return }
+    let cell = it.wide / (it.nx - 1).to_f64()
+    let x: Vec<SoftD3> = []
+    for j in 0..it.nz { for i in 0..it.nx { x.push(soft_d3(i.to_f64() * cell, 0.4 * cell, j.to_f64() * cell)) } }
+    let n = x.len()
+    let b = ClothWeave { old: x.clone(), v: Vec.filled(n, soft_d3(0.1, 0.0, 0.0)), light: Vec.filled(n, 1.0), near_: [], cell, h: 1.0 / (WEAVE_RATE * WEAVE_STEPS.to_f64()), x: move x }
+    let ties = it.threads(cell)
+    b.step(it, ties, [], 0, 1.0, 0.35)
+    for v in b.v { assert v.x > 0.0 && v.x < 0.099 }
+}
+
+test "cloth lies as close to a small box made five times as big as to a big one" {
+    let tops: Vec<f64> = []
+    for (k, by) in [(1.0f64, 1.0f64), (0.2, 5.0)] {
+        let (_, job) = soft_drape([mover(.Box { w: 0.1 * k, h: 0.16 * k, d: 0.1 * k }, at(0.0, 0.08, 0.0).size(by))], 0.1, Cloth { wide: 0.4, deep: 0.4, fine: 24 }) { _ => .None }
+        let bakes = provide { std.tasks.PoolTasks } { job.solve() }
+        let high = 0.0
+        for p in bakes[0].at(0.0) { high = std.f64.max(high, p.y) }
+        tops.push(high)
+    }
+    assert std.f64.abs(tops[0] - tops[1]) < 0.002
+}
+
+test "a pull arrives by the last second, also between two steps of the record" {
+    provide { std.tasks.PoolTasks } {
+        let last = 5.0 / 24.0
+        let (sheet, job) = soft_drape([], last, Cloth { fine: 20 }) { t => .Some((0.0, 3.0 * t, 0.0)) }
+        let s = sheet.moving(job.solve())
+        let top = [soft_ends(s.at(0, t).mesh()).1.y for t in [0.0f64, 0.2, last - 1e-6, last]]
+        assert std.f64.abs(top[3] - top[0] - 0.625) < 0.003 && std.f64.abs(top[3] - top[2]) < 0.001
+        // And no jump where the last step begins
+        assert std.f64.abs(top[1] - top[0] - 0.6) < 0.003
+    }
+}
+
+test "nobody is asked about a moment after the last" {
+    let last = 5.0 / 24.0
+    let _ = soft_gel([ball(0.1).mesh()], HERE, last, Jelly { cubes: 4 }) { t => assert t <= last; [] }
+    let _ = soft_foil(stand_logo(plate(0.2, 0.3)), last, 20) { _, t => assert t <= last; 1.0 }
+    let _ = soft_drape([], last, Cloth { fine: 20 }) { t => assert t <= last; .None }
+}
+
+test "a jelly stretched one way still faces where its skin does" {
+    let (s, _) = soft_gel([ball(0.1).mesh()], HERE.stretch(2.0, 1.0, 1.0), 0.1, Jelly { cubes: 6 }) { _ => [] }
+    for v in s.parts[0].skin.verts { assert math.Vec3.new(v.p.x / 4.0, v.p.y, v.p.z).normalize_or_zero().dot(v.n) > 0.995 }
+}
+
+test "cloth comes to rest close over a ball stretched out of round" {
+    let (_, job) = soft_drape([mover(.Ball { r: 0.1 }, at(0.0, 0.1, 0.0).stretch(2.0, 0.5, 1.0))], 0.1, Cloth { fine: 40 }) { _ => .None }
+    let bakes = provide { std.tasks.PoolTasks } { job.solve() }
+    let high = 0.0
+    for p in bakes[0].at(0.0) { high = std.f64.max(high, p.y); assert (p.x / 0.2) * (p.x / 0.2) + ((p.y - 0.1) / 0.05) * ((p.y - 0.1) / 0.05) + (p.z / 0.1) * (p.z / 0.1) > 1.0 }
+    assert high > 0.15 && high < 0.17
+}

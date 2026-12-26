@@ -12,7 +12,7 @@
 /// Nothing 3D is loaded until the first shot, so a film without one pays nothing.
 namespace world
 
-pub bundle Live = { Native, World.Metal }
+pub bundle Live = { Native, std.tasks.PoolTasks, World.Metal }
 
 @derive(Copy, Eq)
 pub enum Quality { Draft, Final }
@@ -78,6 +78,8 @@ pub service World {
     fn trace(verbs: [u8], points: [f32], even_odd: bool, tolerance: f64) -> Outline;
     /// At rest, or `t` seconds into a clip.
     fn model(path: str, t: f64, play: Option<Play>) -> Model;
+    /// The motion of something soft: from its record if it was worked out before, else worked out now.
+    fn settle(job: SoftJob) -> Vec<SoftBake>;
     /// What `cue act` wrote, for [[act]].
     fn performance(path: str) -> Act;
     /// The proportions of a character, none if its file lacks one of the actor's bones.
