@@ -45,7 +45,7 @@ For a character people like, start here. `role` is a performance keyed the way a
 ```blood
 fn bear() -> Actor { Actor { tall: 2.0, stands: 0.44, room: 1.1, dart: 3.0, spine: "spine", neck: "neck", sleeves: ("reach.L", "reach.R"), loose: [flap("ear.L", .Left), flap("ear.R", .Right)] } }
 
-fn acting() -> Alive {                                    // once, in the setup; seconds, metres, degrees
+fn acting() -> Alive needs { World } {                                    // once, in the setup; seconds, metres, degrees
     let a = bear()
     let r = a.role(x: -0.25)
     r.look(0.35, 48.0)                                    // he sees it: eyes, blink, head, chest
@@ -56,7 +56,7 @@ fn acting() -> Alive {                                    // once, in the setup;
     r.jump(4.5, 5.0, x: 0.23, y: 0.098, high: 0.24)       // up on a thing 98 mm high
     r.move_(4.40, 4.62, a.arms_up())
     r.wave(8.7, times: 3.0)
-    r.play(0.0, 11.0)
+    r.play("assets/bear.glb", 0.0, 11.0)
 }
 // On every frame: q.model(puppet("assets/bear.glb", s.show.at(t)), HERE, 0.44)
 ```

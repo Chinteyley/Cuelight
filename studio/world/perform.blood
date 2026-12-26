@@ -10,7 +10,7 @@
 /// r.walk(1.2, 2.7, x: 0.30, steps: 4)        // and goes there
 /// r.jump(3.4, 3.8, x: 0.45, y: 0.10)         // up on it
 /// r.wave(4.6, times: 3.0)
-/// let show = r.play(0.0, 7.0)
+/// let show = r.play("assets/bear.glb", 0.0, 7.0)
 /// // On every frame
 /// q.model(puppet("assets/bear.glb", show.at(t)), HERE, 0.44)
 /// ```
@@ -106,8 +106,11 @@ pub fn Actor.role(a: Actor, how: Starting = Starting {}) -> Role {
 
 // --- poses to go to -------------------------------------------------------------------------
 
+/// How an arm hangs on its own: clear of a round belly, with air between them.
+const HANGS: [(f64, f64, f64); 2] = [(0.70, -1.0, 0.05), (0.50, -1.0, 0.18)]
+
 /// Arms hanging as a round belly lets them.
-pub fn Actor.arms_down(a: Actor) -> Pose { a.both(Pose.new().stretch(a.arms.0, 1.0).stretch(a.arms.1, 1.0).stretch(a.elbows.0, 1.0).stretch(a.elbows.1, 1.0), (0.42, -1.0, 0.06), (0.29, -1.0, 0.20)) }
+pub fn Actor.arms_down(a: Actor) -> Pose { a.both(Pose.new().stretch(a.arms.0, 1.0).stretch(a.arms.1, 1.0).stretch(a.elbows.0, 1.0).stretch(a.elbows.1, 1.0), HANGS[0], HANGS[1]) }
 
 @derive(Copy)
 pub struct Raised {
@@ -124,7 +127,7 @@ pub fn Actor.arm_to(a: Actor, side: Side, up: (f64, f64, f64), low: (f64, f64, f
 }
 
 /// A hand up beside the head.
-pub fn Actor.hand_up(a: Actor, side: Side) -> Pose { a.arm_to(side, (1.0, 0.10, 0.20), (0.86, 1.0, 0.30), reach: 0.8) }
+pub fn Actor.hand_up(a: Actor, side: Side) -> Pose { a.arm_to(side, (1.0, 0.42, 0.20), (0.62, 1.0, 0.30), reach: 1.0) }
 
 /// Both arms thrown up, one a little higher.
 pub fn Actor.arms_up(a: Actor) -> Pose { a.arm_to(.Left, (1.0, 0.62, 0.10), (0.50, 1.0, 0.10), reach: 0.8).with(a.arm_to(.Right, (1.0, 0.50, 0.16), (0.62, 1.0, 0.16), reach: 0.8)) }
@@ -132,8 +135,8 @@ pub fn Actor.arms_up(a: Actor) -> Pose { a.arm_to(.Left, (1.0, 0.62, 0.10), (0.5
 /// Arms wound up behind for a jump.
 pub fn Actor.arms_back(a: Actor) -> Pose { a.arm_to(.Left, (0.55, -0.90, -0.62), (0.42, -0.90, -0.42)).with(a.arm_to(.Right, (0.55, -0.90, -0.56), (0.42, -0.90, -0.36))) }
 
-/// Arms out for balance.
-pub fn Actor.arms_out(a: Actor) -> Pose { a.arm_to(.Left, (1.0, -0.12, 0.14), (0.95, 0.22, 0.24), reach: 0.3).with(a.arm_to(.Right, (1.0, -0.30, 0.20), (0.95, 0.02, 0.32), reach: 0.3)) }
+/// Arms out for balance, one up and one down: the same on both sides is a scarecrow.
+pub fn Actor.arms_out(a: Actor) -> Pose { a.arm_to(.Left, (1.0, 0.16, 0.10), (0.80, 0.72, 0.30), reach: 0.4).with(a.arm_to(.Right, (0.95, -0.62, 0.22), (1.0, -0.22, 0.40), reach: 0.2)) }
 
 /// The eyes, -1 to 1 each way: the viewer's right, and up.
 pub fn Actor.eyes_to(a: Actor, right: f64, up: f64) -> Pose {
@@ -328,12 +331,12 @@ pub fn Role.wave(mut r: Role, at: f64, how: Waving = Waving {}) {
     r.also(at + 0.02, at + 0.45, Pose.new().turn(a.chest, z: 6.5 * s, y: 4.0 * s).turn(a.head, z: -9.0 * s).turn(a.hips, z: -3.0 * s).shift(a.hips, x: -0.015 * s * a.tall), ease: .Past)
     // The other arm goes out to balance it, a little after
     let other: Side = match how.side { .Left => .Right, .Right => .Left }
-    r.move_(at + 0.08, at + 0.62, a.arm_to(other, (0.66, -1.0, -0.05), (0.62, -1.0, 0.30)), ease: .Past)
-    r.waves.push(Waved { side: how.side, from: at + 0.30, to: end, wide: 17.0, every: how.every })
+    r.move_(at + 0.08, at + 0.62, a.arm_to(other, (0.92, -1.0, -0.05), (0.84, -1.0, 0.30)), ease: .Past)
+    r.waves.push(Waved { side: how.side, from: at + 0.30, to: end, wide: 22.0, every: how.every })
     if how.down {
-        r.move_(end - 0.04, end + 0.5, (match how.side { .Left => a.arm_to(.Left, (0.42, -1.0, 0.06), (0.29, -1.0, 0.20)), .Right => a.arm_to(.Right, (0.42, -1.0, 0.06), (0.29, -1.0, 0.20)) }), ease: .Soft)
+        r.move_(end - 0.04, end + 0.5, a.arm_to(how.side, HANGS[0], HANGS[1]), ease: .Soft)
         r.also(end, end + 0.5, Pose.new().turn(a.chest).turn(a.head).turn(a.hips).shift(a.hips), ease: .Soft)
-        r.move_(end + 0.06, end + 0.62, a.arm_to(other, (0.42, -1.0, 0.06), (0.29, -1.0, 0.20)), ease: .Soft)
+        r.move_(end + 0.06, end + 0.62, a.arm_to(other, HANGS[0], HANGS[1]), ease: .Soft)
     }
 }
 
@@ -441,8 +444,11 @@ fn Role.stands_at(r: Role, t: f64) -> (f64, f64) {
     ((a.0 + b.0) * 0.5 + up.0, (a.2 + b.2) * 0.5 + up.2)
 }
 
-/// Works the part out from one second to another, once, for [[Alive.at]] to look up.
-pub fn Role.play(r: Role, from: f64, to: f64) -> Alive {
+/// Works the part out from one second to another, once, for [[Alive.at]] to look up. `model` is the file he is drawn
+/// from: his hands and elbows go round the body it has, whatever he is told.
+pub fn Role.play(r: Role, model: str, from: f64, to: f64) -> Alive needs { World } { r.played(from, to, World.build(model, r.who)) }
+
+fn Role.played(r: Role, from: f64, to: f64, build: Option<ActBuild>) -> Alive {
     let a = r.who
     let start = from - 0.5
     let n = std.f64.ceil((to - start + 0.1) * FINE).to_u64() + 2
@@ -531,6 +537,7 @@ pub fn Role.play(r: Role, from: f64, to: f64) -> Alive {
     }
     for l in a.loose { swing_loose(mut out, a, l) }
     a.swing_arms(mut out)
+    if build is .Some(b) { a.arms_clear(mut out, b) }
     // A back is more than one joint
     for p in mut out { a.along_the_back(mut p) }
     Alive { from: start, first: from, last: to, poses: [out[i * 2].clone() for i in 0..(n / 2)], arms: a.arms.clone(), chest: a.chest.clone(), head: a.head.clone(), hips: a.hips.clone() }
@@ -580,6 +587,55 @@ priv fn Actor.swing_arms(a: Actor, mut out: Vec<Pose>) {
             out[i].aimed[k].1.to = by_degrees(v3(26.0 * std.f64.tanh(ux.0 * hangs / 26.0), 0.0, aside(uz.0 * hangs, side))).mul_vec3(out[i].aimed[k].1.to)
             if found(out[i].aimed, elbow) is .Some(e) { out[i].aimed[e].1.to = by_degrees(v3(34.0 * std.f64.tanh((2.0 * lx.0 - ux.0) * hangs / 34.0), 0.0, aside((2.0 * lz.0 - uz.0) * hangs, side))).mul_vec3(out[i].aimed[e].1.to) }
             out[i].hold(hand, Held { turn: v3(20.0 * std.f64.tanh((lx.0 - ux.0) * 1.4 * hangs / 20.0), 0.0, 20.0 * std.f64.tanh((lz.0 - uz.0) * 1.4 * hangs / 20.0)) })
+        }
+    }
+}
+
+/// The body and the two arms of a pose, as [[strike]] will put them.
+fn Actor.carried(a: Actor, poses: [Pose], b: ActBuild) -> (ActTrunk, [ActArm; 2]) {
+    let t = ActTrunk { b, neck: [], chest: [], skull: [], belly: [] }
+    let arms = [ActArm { from: [], mid: [], tip: [] }, ActArm { from: [], mid: [], tip: [] }]
+    for p in poses {
+        let (h, c) = (p.holds(a.hips), p.holds(a.chest))
+        let hips = by_degrees(h.turn)
+        let chest = hips.mul(by_degrees(c.turn))
+        t.put(b.hips.add(h.shift), hips, chest, chest.mul(by_degrees(p.holds(a.head).turn)))
+        let neck = t.neck[t.neck.len() - 1]
+        for s in 0..2u64 {
+            let (arm, elbow) = if s == 0 { (a.arms.0.clone(), a.elbows.0.clone()) } else { (a.arms.1.clone(), a.elbows.1.clone()) }
+            let from = neck.add(chest.mul_vec3(b.shoulder[s].sub(b.chest)))
+            let mid = from.add(chest.mul_vec3(p.way(arm, b.elbow[s].sub(b.shoulder[s]))))
+            arms[s].tip.push(mid.add(chest.mul_vec3(p.way(elbow, b.wrist[s].sub(b.elbow[s])))))
+            arms[s].from.push(from); arms[s].mid.push(mid)
+        }
+    }
+    (move t, move arms)
+}
+/// A limb's bone as the pose has it, for the body that carries it; `rest` is how it lies in the file.
+priv fn Pose.way(p: Pose, bone: str, rest: math.Vec3) -> math.Vec3 {
+    let long = rest.length().to_f64() * (if found(p.longer, bone) is .Some(i) { p.longer[i].1 } else { 1.0 })
+    (if found(p.aimed, bone) is .Some(i) { p.aimed[i].1.to } else { rest }).normalize_or_zero().scale(long.to_f32())
+}
+
+/// Takes hands and elbows round the head and the belly where they would go through.
+priv fn Actor.arms_clear(a: Actor, mut out: Vec<Pose>, b: ActBuild) {
+    let every = (FINE / PLAYED_FPS).to_u64()
+    let some = [out[i * every].clone() for i in 0..((out.len() - 1) / every + 1)]
+    let (t, arms) = a.carried(some, b)
+    for s in 0..2u64 {
+        let clear = arms[s].around(t)
+        let (arm, elbow) = if s == 0 { (a.arms.0.clone(), a.elbows.0.clone()) } else { (a.arms.1.clone(), a.elbows.1.clone()) }
+        let by: [Vec<math.Vec3>; 2] = [[], []]
+        for i in 0..some.len() {
+            let back = t.chest[i].conjugate()
+            by[0].push(back.mul_vec3(clear.mid[i].sub(clear.from[i]).normalize_or_zero().sub(arms[s].mid[i].sub(arms[s].from[i]).normalize_or_zero())))
+            by[1].push(back.mul_vec3(clear.tip[i].sub(clear.mid[i]).normalize_or_zero().sub(arms[s].tip[i].sub(arms[s].mid[i]).normalize_or_zero())))
+        }
+        for i in 0..out.len() {
+            let u = i.to_f64() / every.to_f64()
+            for (k, bone) in [(0u64, arm.clone()), (1u64, elbow.clone())] {
+                if found(out[i].aimed, bone) is .Some(j) { out[i].aimed[j].1.to = out[i].aimed[j].1.to.normalize_or_zero().add(sampled(by[k], 0, u)).normalize_or_zero() }
+            }
         }
     }
 }
