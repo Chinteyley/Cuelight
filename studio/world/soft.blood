@@ -36,7 +36,7 @@ pub struct Jelly {
 }
 
 /// Soft parts and their motion, from [[jelly]], [[inflate]] or [[cover]].
-pub struct Soft { parts: Vec<SoftPart> }
+pub struct Soft { parts: Vec<SoftPart>, seconds: f64 }
 /// `skin` is what shows, as it was made; `hold` ties it to the points of the record.
 struct SoftPart { skin: Mesh, hold: Hold, bake: Bake }
 enum Hold {
@@ -51,8 +51,8 @@ enum Hold {
 pub fn Soft.len(s: Soft) -> u64 { s.parts.len() }
 
 /// Part `i` as it is at `t` seconds, for [[Scene.add]]. It is already where it stands in the world, so leave
-/// the place out.
-pub fn Soft.at(s: Soft, i: u64, t: f64) -> Shape { built(s.parts[i].posed(t)) }
+/// the place out. After the seconds that were asked for it stays as it was at the last.
+pub fn Soft.at(s: Soft, i: u64, t: f64) -> Shape { built(s.parts[i].posed(std.f64.min(t, s.seconds))) }
 
 fn SoftPart.posed(p: SoftPart, t: f64) -> Mesh {
     let now = p.bake.at(t)
@@ -102,30 +102,32 @@ pub fn inflate(word: Standing, seconds: f64, fine: u64 = 90, fill: (u64, f64) ->
 fn foiled(word: Standing, seconds: f64, fine: u64, fill: (u64, f64) -> f64) -> (Soft, Job) {
     let tall = 0.0
     for l in word.letters { let b = l.cut.bounds(); tall = std.f64.max(tall, b.3 - b.1) }
-    // A full stop or a hairline needs finer triangles, or it falls between them
-    let step: Vec<f64> = []
-    let points = 0.0
-    for l in word.letters {
-        let (b, thin) = (l.cut.bounds(), l.cut.stroke())
-        let s = std.f64.min(tall / std.num.clamp(fine, 20, 240).to_f64(), if thin > 1e-6 { 0.5 * thin } else { 1e30 })
-        step.push(s)
-        points += 2.3 * ((b.2 - b.0) / s + 2.0) * ((b.3 - b.1) / s + 2.0)
-    }
     let long = std.f64.max(seconds, 0.1)
-    if too_many(points, long * AIR_RATE) { return refused(word.len(), "inflate: some ${thousands(points)} thousand points for $seconds seconds don't fit in memory. Ask for a smaller `fine`, fewer seconds or thicker strokes") }
+    let points = 0.0
     let parts: Vec<SoftPart> = []
     let foils: Vec<Foil> = []
     let when: Vec<Vec<f64>> = []
     for i in 0..word.len() {
-        let (foil, skin, of) = Foil.cut(word.letters[i].cut, step[i], word.place)
+        let cut: view Outline = word.letters[i].cut
+        let thin = cut.stroke()
+        // A full stop or a hairline needs finer triangles, or it falls between them
+        let step = std.f64.min(tall / std.num.clamp(fine, 20, 240).to_f64(), if thin > 1e-6 { 0.5 * thin } else { 1e30 })
+        // The net it is cut from has to fit too, and then all that has been cut so far, for as long as it is asked for
+        let (across, rows) = cut.net(step, SPARE * thin)
+        let net = across.to_f64() * rows.to_f64()
+        if too_many(net, 0.0) { return unfilled(word.len(), net, seconds) }
+        let (foil, skin, of) = Foil.cut(cut, step, word.place)
+        points += foil.points.len().to_f64()
+        if too_many(points, long * AIR_RATE) { return unfilled(word.len(), points, seconds) }
         foils.push(move foil)
         parts.push(SoftPart { skin: move skin, hold: .Points { of: move of }, bake: nothing() })
         let mine: Vec<f64> = []
         for k in 0..=std.f64.ceil(long * AIR_RATE).to_u64() { mine.push(std.f64.clamp(fill(i, std.f64.min(k.to_f64() / AIR_RATE, seconds)), 0.0, 1.0)) }
         when.push(move mine)
     }
-    (Soft { parts: move parts }, .Balloon { it: Filling { foils: move foils, tall, fill: move when } })
+    (Soft { parts: move parts, seconds }, .Balloon { it: Filling { foils: move foils, tall, fill: move when } })
 }
+priv fn unfilled(n: u64, points: f64, seconds: f64) -> (Soft, Job) { refused(n, "inflate: ${thousands(points)} thousand points or more for $seconds seconds don't fit in memory. Ask for a smaller `fine`, fewer seconds or thicker strokes") }
 
 @derive(Copy)
 pub struct Cloth {
@@ -165,13 +167,15 @@ pub fn cover(over: [Mover], seconds: f64, how: Cloth = Cloth {}, pull: f64 -> Op
 
 fn draped(over: [Mover], seconds: f64, how: Cloth, pull: f64 -> Option<(f64, f64, f64)>) -> (Soft, Job) {
     let cell = std.f64.max(how.wide, how.deep) / std.num.clamp(how.fine, 20, 240).to_f64()
-    let (nx, nz) = (std.f64.round(how.wide / cell).to_u64() + 1, std.f64.round(how.deep / cell).to_u64() + 1)
+    let (across, down) = (how.wide / cell, how.deep / cell)
+    if !(cell > 0.0 && across >= 0.5 && down >= 0.5) { return refused(1, "cover: a cloth of ${how.wide} by ${how.deep} metres is narrower than one of its threads. Ask for a wider one or a bigger `fine`") }
+    let (nx, nz) = (std.f64.round(across).to_u64() + 1, std.f64.round(down).to_u64() + 1)
     let long = std.f64.max(seconds, 0.1)
     if too_many((nx * nz).to_f64(), long * WEAVE_RATE) { return refused(1, "cover: ${nx * nz} points for $seconds seconds don't fit in memory. Ask for a smaller `fine` or fewer seconds") }
     let tugs: Vec<Option<D3>> = []
     for k in 0..=std.f64.ceil(long * WEAVE_RATE).to_u64() { tugs.push(if pull(std.f64.min(k.to_f64() / WEAVE_RATE, seconds)) is .Some(p) { .Some(d3(p.0, p.1, p.2)) } else { .None }) }
     let part = SoftPart { skin: Mesh.new(), hold: .Sheet { nx, nz, thick: 0.2 * cell }, bake: nothing() }
-    (Soft { parts: [move part] }, .Drape { it: Draped { wide: how.wide, deep: how.deep, nx, nz, over: over.to_vec(), how, tugs: move tugs } })
+    (Soft { parts: [move part], seconds }, .Drape { it: Draped { wide: how.wide, deep: how.deep, nx, nz, over: over.to_vec(), how, tugs: move tugs } })
 }
 
 priv fn soften(move skins: Vec<Mesh>, place: Place, seconds: f64, how: Jelly, movers: f64 -> Vec<Mover>) -> Soft needs { World } {
@@ -210,14 +214,14 @@ fn gelled(move skins: Vec<Mesh>, place: Place, seconds: f64, how: Jelly, movers:
     for k in 0..=(std.f64.ceil(long * GEL_RATE).to_u64() * GEL_LOOKS) { when.push(movers(std.f64.min(k.to_f64() * step, seconds))) }
     // Something that is held stands on whatever it was put on
     let floor = if how.held { foot } else { 0.0 }
-    (Soft { parts: move parts }, .Jelly { it: Wobbling { gels: move gels, how, tall, floor, when: move when } })
+    (Soft { parts: move parts, seconds }, .Jelly { it: Wobbling { gels: move gels, how, tall, floor, when: move when } })
 }
 priv fn nothing() -> Bake { Bake { n: 1, rate: 1.0, data: [0, 0, 0, 0, 0] } }
 /// For people to read; a flat shape would take endlessly many.
 priv fn thousands(n: f64) -> u64 { std.f64.clamp(if n > 0.0 { n / 1000.0 } else { 0.0 }, 1.0, 1e12).to_u64() }
 /// As many parts as were asked for, with nothing to see, so that the film gets to say why.
 priv fn refused(n: u64, move why: str) -> (Soft, Job) {
-    (Soft { parts: [SoftPart { skin: Mesh.new(), hold: .Points { of: [] }, bake: nothing() } for _ in 0..n] }, .TooBig { why })
+    (Soft { parts: [SoftPart { skin: Mesh.new(), hold: .Points { of: [] }, bake: nothing() } for _ in 0..n], seconds: 0.0 }, .Refused { why })
 }
 fn Soft.moving(move s: Soft, move all: Vec<Bake>) -> Soft {
     let i: u64 = 0

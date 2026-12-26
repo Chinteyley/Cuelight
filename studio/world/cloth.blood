@@ -26,10 +26,10 @@ fn Draped.solve(c: Draped) -> Vec<Bake> {
     let cell = c.wide / (c.nx - 1).to_f64()
     let h = 1.0 / (WEAVE_RATE * WEAVE_STEPS.to_f64())
     let ties = c.threads(cell)
-    let backs: Vec<(Solid, math.Transform, math.Transform)> = []
+    let backs: Vec<(Solid, math.Transform)> = []
     let (top, mx, mz): (f64, f64, f64) = (0.0, 0.0, 0.0)
     for m in c.over {
-        if m.m.try_inverse() is .Some(back) { backs.push((m.solid, m.m, back)) }
+        if m.m.try_inverse() is .Some(back) { backs.push((m.solid, back)) }
         top = std.f64.max(top, m.m.translation.y.to_f64() + m.reach())
         mx += m.m.translation.x.to_f64() / c.over.len().to_f64()
         mz += m.m.translation.z.to_f64() / c.over.len().to_f64()
@@ -116,7 +116,7 @@ fn Draped.threads(c: Draped, cell: f64) -> [Vec<Tie>; 3] {
     [move straight, move slant, move over]
 }
 
-fn Weave.step(mut b: Weave, c: Draped, ties: [Vec<Tie>; 3], backs: [(Solid, math.Transform, math.Transform)], k: u64, thick: f64, rub: f64) {
+fn Weave.step(mut b: Weave, c: Draped, ties: [Vec<Tie>; 3], backs: [(Solid, math.Transform)], k: u64, thick: f64, rub: f64) {
     let (h, n) = (b.h, b.x.len())
     b.blow(c, thick)
     for i in 0..n {
@@ -135,14 +135,15 @@ fn Weave.step(mut b: Weave, c: Draped, ties: [Vec<Tie>; 3], backs: [(Solid, math
     for i in 0..n {
         if b.light[i] == 0.0 { continue }
         let p = b.x[i]
-        for (solid, to, back) in backs {
+        for (solid, back) in backs {
             let here = back.transform_point3(p.vec())
             let (deep, out) = outside(solid, here)
-            // How far off it is in the world, where the solid may be bigger than it was made
+            // `deep / long` is how far off it is in the world, where the solid may be stretched. It goes straight
+            // out from where it is: towards the nearest point of the unstretched solid it would be flung sideways
             let n = D3.of(outward(back, out))
             let long = n.len()
             if deep.to_f64() >= skin * long { continue }
-            let q = D3.of(to.transform_point3(here.sub(out.scale(deep)))).with(n, skin / long)
+            let q = p.with(n, (skin - deep.to_f64() / long) / long)
             p = q.plus(dragged(q.minus(b.old[i]), q.minus(p), rub))
         }
         if p.y < 0.4 * b.cell {

@@ -5,7 +5,7 @@
 namespace world
 
 /// Change this when a solver changes what it answers, so that no film shows an old record.
-priv const SOLVER: u64 = 9
+priv const SOLVER: u64 = 10
 
 /// A point in metres, as fine as adding up thousands of tiny steps asks for.
 @derive(Copy)
@@ -79,44 +79,48 @@ fn Bake.at(b: Bake, seconds: f64) -> Vec<D3> {
     out
 }
 
-/// The records as plain numbers, for the disk, and back. None when they aren't whole.
+/// The records as plain numbers, for the disk, and back. The last one is made from all the others: None when
+/// any of them isn't what it was.
 fn pack(all: [Bake]) -> Vec<u64> {
     let out: Vec<u64> = [SOLVER, all.len()]
     for b in all {
         for w in [b.n, b.data.len(), b.rate.to_bits()] { out.push(w) }
         for w in b.data { out.push(w) }
     }
+    out.push(sum_of(out))
     out
 }
+priv fn sum_of(w: [u64]) -> u64 { let d = Digest {}; for x in w { d.word(x) }; d.h }
 fn unpack(w: [u64]) -> Option<Vec<Bake>> {
-    if w.len() < 2 { return .None }
-    if w[0] != SOLVER { return .None }
+    if w.len() < 3 { return .None }
+    let end = w.len() - 1
+    if w[0] != SOLVER || w[end] != sum_of(w[0..end]) { return .None }
     let out: Vec<Bake> = []
     let i: u64 = 2
     for _ in 0..w[1] {
-        if i + 3 > w.len() { return .None }
+        if i + 3 > end { return .None }
         let (n, len) = (w[i], w[i + 1])
-        if len > w.len() - i - 3 { return .None }
+        if len > end - i - 3 { return .None }
         out.push(Bake { n, rate: std.f64.from_bits(w[i + 2]), data: w[i + 3..i + 3 + len].to_vec() })
         i += 3 + len
     }
-    if i == w.len() { .Some(out) } else { .None }
+    if i == end { .Some(out) } else { .None }
 }
 
-/// Something to work out: a jelly, a balloon, a cloth. [[World.settle]] looks for its record first. `TooBig`
-/// is one that no Mac has the memory for: the film stops and says so.
-enum Job { Jelly { it: Wobbling }, Balloon { it: Filling }, Drape { it: Draped }, TooBig { why: str } }
+/// Something to work out: a jelly, a balloon, a cloth. [[World.settle]] looks for its record first. `Refused`
+/// is one that can't be, or that no Mac has the memory for: the film stops and says why.
+enum Job { Jelly { it: Wobbling }, Balloon { it: Filling }, Drape { it: Draped }, Refused { why: str } }
 
 fn Job.key(j: Job) -> u64 {
     let d = Digest {}
     d.word(SOLVER)
-    match j { .Jelly { it } => { d.word(1); it.sign(mut d) }, .Balloon { it } => { d.word(2); it.sign(mut d) }, .Drape { it } => { d.word(3); it.sign(mut d) }, .TooBig { why } => { d.word(4); d.word(why.len()) } }
+    match j { .Jelly { it } => { d.word(1); it.sign(mut d) }, .Balloon { it } => { d.word(2); it.sign(mut d) }, .Drape { it } => { d.word(3); it.sign(mut d) }, .Refused { why } => { d.word(4); d.word(why.len()) } }
     d.h
 }
 
 /// Works it out, one part to a core. Parts don't touch, so the answer never depends on which is first.
 fn Job.solve(j: Job) -> Vec<Bake> needs { std.tasks.Tasks } {
-    match j { .Jelly { it } => it.solve(), .Balloon { it } => it.solve(), .Drape { it } => it.solve(), .TooBig { .. } => [] }
+    match j { .Jelly { it } => it.solve(), .Balloon { it } => it.solve(), .Drape { it } => it.solve(), .Refused { .. } => [] }
 }
 
 /// Whether a record from the disk can be this one's: as many parts, points and steps as it asks for. A balloon
@@ -126,7 +130,7 @@ fn Job.fits(j: Job, all: [Bake]) -> bool {
         .Jelly { it } => ([g.points.len() for g in it.gels], GEL_RATE, (it.when.len() - 1) / GEL_LOOKS + 1)
         .Balloon { it } => ([f.points.len() for f in it.foils], AIR_RATE, if it.fill.is_empty() { 0 } else { it.fill[0].len() })
         .Drape { it } => ([it.nx * it.nz], WEAVE_RATE, it.tugs.len())
-        .TooBig { .. } => ([], 0.0, 0)
+        .Refused { .. } => ([], 0.0, 0)
     }
     if all.len() != sizes.len() { return false }
     for i in 0..all.len() {
