@@ -420,7 +420,20 @@ static Aim glow_aim(constant World &w, const device Glow &g, float3 p, float2 u)
         Spot at_ = {b0 * float3(va.px, va.py, va.pz) + b1 * float3(vb.px, vb.py, vb.pz) + b2 * float3(vc.px, vc.py, vc.pz),
                     normalize(b0 * float3(va.nx, va.ny, va.nz) + b1 * float3(vb.nx, vb.ny, vb.nz) + b2 * float3(vc.nx, vc.ny, vc.nz)),
                     pa + b1 * e1 + b2 * e2, b0 * float2(va.u, va.v) + b1 * float2(vb.u, vb.v) + b2 * float2(vc.u, vc.v), a.far * 0.02, dials[0], dials + 1, (g.refs.w >> 8) - q.live.z};
+        if (w.items[g.refs.x].refs.w & ITEM_PRINTED) at_.uv = at_.p.xy;
         Look k = {q.base.rgb * tinted(w.bodies[g.refs.w >> 8].tint), q.spec.x, q.base.w, q.coat.x, a.light};
+        // What the shader finds there when the thing is looked at, from pictures soft enough for a light
+        float2 uv = at_.uv * q.uv.xy + q.uv.zw;
+        if (q.maps.y) {
+            const device Recipe &r = w.recipes[q.maps.y];
+            float4 c4 = r.color.sample(tile_smp, uv, level(4)), x4 = r.extra.sample(tile_smp, uv, level(4));
+            k.color *= c4.rgb * mix(1.0, x4.y, 0.6); k.rough = saturate(k.rough * c4.a * 2); k.metal *= x4.x;
+        }
+        if (q.maps.x) {
+            float4 c4 = w.pics[q.maps.x].t.sample(tile_smp, uv, level(4));
+            k.color = mix(k.color, srgb_decode(c4.a > 0 ? c4.rgb / c4.a : c4.rgb), c4.a);
+        }
+        if (q.maps.z) { float4 c4 = w.pics[q.maps.z].t.sample(tile_smp, uv, level(4)); k.rough *= c4.g; k.metal *= c4.b; }
         film_surface(q.live.x, k, at_);
         a.light = max(k.glow, 0.0);
     }
@@ -774,7 +787,9 @@ struct Sums { float4 diff, spec, clean, albedo, gloss, normal, lit_albedo, lit_g
 static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
     constant Frame &f = w.f;
     uint morton = spread(px.x) | spread(px.y) << 1;
-    bool gather = n % f.pace.x == 0;
+    // One of every few, alternately early and late among them, so what moves is lit over the whole shutter
+    uint mine = n / f.pace.x;
+    bool gather = n == min(mine * f.pace.x + (f.pace.x > 1 ? 1 + mine % 2 : 0), f.count.z - 1);
     Rand q = {morton * f.count.z + n, f.seed.x, 0};
     float2 u0 = q.two(), u1 = q.two(), u2 = q.two();
     // A Gaussian pixel: crisp, with no ringing on hard edges.
@@ -790,10 +805,9 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
     float4 e2 = mix(w.eyes[k0].up, w.eyes[k1].up, kt), e3 = mix(w.eyes[k0].back, w.eyes[k1].back, kt);
     float2 ndc = float2(at.x / f.size.x * 2 - 1, 1 - at.y / f.size.y * 2) * float2(f.size.z, 1) * e0.w;
     float3 dir = ndc.x * e1.xyz + ndc.y * e2.xyz - e3.xyz; // unit distance along the axis
-    q = {morton * f.pace.y + n / f.pace.x, f.seed.x, 8};
+    q = {morton * f.pace.y + mine, f.seed.x, 8};
     // Lamps are asked directly, so light by way of other things needs only half as many samples. The
     // whole neighbourhood takes the same ones, which keeps the GPU's lanes full.
-    uint mine = n / f.pace.x;
     bool halve = f.pace.y > 1, follow = !halve || mine % 2 == 0;
     Rand bend = {morton * max(f.pace.y / 2, 1u) + (halve ? mine / 2 : mine), f.seed.x, follow ? 60u : 61u};
     float2 lens = disk(u1) * e1.w;
@@ -802,7 +816,8 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
 
     float cone = 2 * e0.w / f.size.y; // footprint per metre travelled
     float width = 0;
-    float air = 1;                         // how much of what is seen gets through the fog
+    float air = 1, gone = 0;               // how much of what is seen gets through the fog; metres travelled
+    bool clear = true;                     // only glass so far
     float3 thr = 1, thr_d = 0, thr_s = 0; // after the first hit, split by how it left the surface
     float last = -1;                       // chance of the last bounce; below 0 lights count in full
     float hue = -1;                        // where in the rainbow, once glass has split the light
@@ -846,12 +861,13 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
             if (t > 0 && t < far) { far = t; hit_lamp = int(k); lamp_uv = uv; lamp_pdf = pdf; }
         }
         if (FOG && !soft) { // on the way to the camera; light that has bounced is close to home
-            float end = hit_lamp >= 0 ? far : h.type == intersection_type::none ? 1e9 : h.distance;
+            float end = hit_lamp >= 0 ? far : h.type == intersection_type::none ? 1e9 : h.distance, foggy = min(end, max(f.around.z - gone, 0.0));
+            gone += end;
             Rand mist = {q.index, f.seed.x, 120 + 4 * through};
-            if (first && through == 0) {
-                if (gather) { float3 c_ = fog_light(w, mist, o, d, end); float l_ = luma(c_); z.fog += float4(c_, l_ * l_); }
+            if (clear && foggy > 0) { // behind glass every sample gathers
+                if (gather || !first) { float3 c_ = thr * fog_light(w, mist, o, d, foggy); float l_ = luma(c_); z.fog += float4(c_, l_ * l_); }
             }
-            float left = exp(-fog_along(f, o, d, end, mist.two().x));
+            float left = exp(-fog_along(f, o, d, foggy, mist.two().x));
             thr *= left;
             if (first) air *= left;
             if (first && end > 1e8 && !(f.seed.w & FRAME_SKY)) z.clean.a += 1 - left;
@@ -906,6 +922,17 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
                     Aim a = lamp_aim(w, w.lamps[k], p, fract(ul + float2(k * 0.7548777, k * 0.5698403)));
                     if (a.pdf <= 0) continue;
                     float c = luma(a.light) * saturate(dot(a.d, s.n)) / a.pdf / PI;
+                    if (c <= 0) continue;
+                    full += c;
+                    got += c * luma(reach(w, p, a.d, a.far * 0.9999));
+                }
+                if (GLOWS) for (uint i = 0; i < min(f.pace.z, uint(GLOW_MOST)); i++) {
+                    uint which = i;
+                    float times = 1;
+                    if (f.pace.z > GLOW_MOST) { which = min(uint(fract(uc.x + float(i) / GLOW_MOST) * f.pace.z), f.pace.z - 1); times = float(f.pace.z) / GLOW_MOST; }
+                    Aim a = glow_aim(w, w.glows[which], p, fract(ul + float2((i + f.count.x) * 0.7548777, (i + f.count.x) * 0.5698403)));
+                    if (a.pdf <= 0) continue;
+                    float c = luma(a.light) * saturate(dot(a.d, s.n)) / a.pdf / PI * times;
                     if (c <= 0) continue;
                     full += c;
                     got += c * luma(reach(w, p, a.d, a.far * 0.9999));
@@ -1030,6 +1057,7 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
             continue;
         }
 
+        clear = false;
         float3 p = lift(s.p, s.ng);
 
         // Ask every lamp what it would add, then follow one shadow ray in proportion.

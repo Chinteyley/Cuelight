@@ -79,7 +79,7 @@ Every timestamp is written once as `"bar:beat"` (1-indexed, e.g. `"1:1"` = 0.0 s
 - `score.voiceDuckDb`: music ducking under voice, in dB (default 8).
 - `score.dynamics`: `[{ from, to, gainDb, lowpassHz? }]` breaths and lifts on the whole score. Foley and voice are untouched, and edges ramp over 60 ms.
 - `audio.tune`: `"root" | "third" | "fifth"` retunes a tonal built-in cue (`confirm.chime`, `ember.ping`, `ui.pop`, `impact.boom`, `sub.drop`) onto the chord under it.
-- Swing: a palette with swing moves every musically written off-beat (`"4:2.5"`) to its swung position for drums, notes and cues alike. Frame- and seconds-timed events never move.
+- Swing: a palette with swing moves every musically written off-beat (`"4:2.5"`) to its swung position for drums, notes and cues alike. Frame- and seconds-timed events only move when they have a `snap`, which puts them on that grid.
 - Instruments: chords take `pad`, `dark-pad`, `ep`, `felt-piano`, `strings`, `supersaw`. Bass takes `saw`, `sub`, `808`, `pluck`. Melody takes `bell`, `pluck`, `ep`, `felt-piano`, `marimba`, `glass`, `strings`, `supersaw`. When omitted, the palette chooses.
 
 ### Drum patterns (`score.sections[].drums`)

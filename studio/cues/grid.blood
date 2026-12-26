@@ -14,7 +14,8 @@ pub struct Grid {
     priv swing_last: i64
 }
 
-/// A time as written. Only one written in bars and beats belongs to the groove and swings.
+/// A time as written. One written in bars and beats belongs to the groove and swings, and so does any
+/// that is snapped to it.
 @derive(Copy)
 pub enum Spec { Beat(f64), Sec(f64), Frame(f64) }
 
@@ -107,11 +108,11 @@ pub fn Grid.point(g: Grid, spec: Spec, per_beat: Option<f64> = .None) -> Point {
     Point { frame, sec: to_fixed(frame.to_f64() / g.fps, 6), sample: frame * g.samples_per_frame, beat: to_fixed(beat, 4) }
 }
 
-/// [[Grid.point]], with a musically written off-beat moved to where the palette's swung hat lands,
+/// [[Grid.point]], with a musically written or snapped off-beat moved to where the palette's swung hat lands,
 /// so cues, notes and drums keep one groove.
 pub fn Grid.swung(g: Grid, spec: Spec, per_beat: Option<f64> = .None) -> Point {
     let p = g.point(spec, per_beat)
-    if g.swing_half == 0 || !(spec is .Beat(_)) { return p }
+    if g.swing_half == 0 || !(spec is .Beat(_) || per_beat.is_some()) { return p }
     let part = p.beat - std.f64.floor(p.beat)
     let shift = if std.f64.abs(part - 0.5) < 1e-6 { g.swing_half } else if std.f64.abs(part - 0.75) < 1e-6 { g.swing_last } else { 0 }
     if shift == 0 { p } else { g.at_frame(p.frame + shift) }

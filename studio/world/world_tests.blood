@@ -447,3 +447,121 @@ test "fog lies over a shadow floor as thick as it does beside it" {
         assert above > 200 && below > 200
     }
 }
+
+/// A white card in the dark that fills the picture.
+priv fn dark_card() -> Scene {
+    let s = Scene.new(Camera { at: (0.0, 0.0, 1.0), to: (0.0, 0.0, 0.0), lens: 36.0 }, Sky { level: 0.0 })
+    s.behind = .Flat { color: draw.BLACK }
+    s.add(poster(2.0, 2.0), Material { color: draw.WHITE, shine: 0.0, wear: 0.0, chalk: 0.0 })
+    s
+}
+
+test "a crowd that loses someone halfway through the shutter is drawn without blur" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let seen = blurred(4) { k =>
+            let s = plain(draw.BLACK)
+            s.crowd(poster(0.5, 0.5), light(1.0), if k > 0.2 && k < 0.8 { 1u64 } else { 2u64 }) { i => One { place: at(i.to_f64() * 0.1, 0.0, 0.0).roll(20.0 * k) } }
+            s
+        }?
+        assert mean(seen) > 10.0
+    }
+}
+
+test "a light that moves while the shutter is open is seen all along its way" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let sweep = blurred(16) { k => let s = dark_card(); s.spot(10.0, (0.0, 0.0, 0.8), (k * 0.5 - 0.25, 0.0, 0.0), Light {}, 0.005); s }?
+        assert mean(sweep) > 1.0
+        for n in [8u32, 32] {
+            let seen = blurred(n) { k => let s = dark_card(); s.spot(10.0, (0.5 * k - 0.25, 0.0, 0.8), (0.5 * k - 0.25, 0.0, 0.0), Light {}, 0.005); s }?
+            let (sum, at_) = (0.0f64, 0.0f64)
+            for i in 0u64..64 { sum += seen[i]; at_ += seen[i] * i.to_f64() }
+            assert std.f64.abs(at_ / sum - 31.5) < 2.0
+        }
+    }
+}
+
+test "a change on top of a moving mesh keeps its blur" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let seen = blurred(16) { k =>
+            let s = plain(draw.BLACK)
+            let m = poster(0.14, 1.0).mesh().each { p => (p.0 + (k - 0.5) * 0.4, p.1, p.2) }
+            s.add(built(move m).twist(0.0), light(1.0))
+            s
+        }?
+        assert std.f64.abs(seen[14] - seen[49]) < 10.0 && seen[32] > seen[14]
+    }
+}
+
+test "fog looks the same through a pane that bends nothing" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let pane = Material { ior: 1.0, thin: true, rough: 0.0, ..glass() }
+        let lit = [columns(64) { => let s = beam(0.2); if on { s.add(poster(1.0, 1.0), pane.clone(), at(0.0, 0.0, 1.8)) }; s }?[32] for on in [false, true]]
+        assert lit[1] > lit[0] * 0.7
+        // All of this fog is before the pane
+        let far = [columns(16) { =>
+            let s = Scene.new(Camera { at: (0.0, 0.0, 1.0), to: (0.0, 0.0, 0.0) }, Sky { level: 0.0 })
+            s.add(poster(2.0, 2.0), light(1.0))
+            s.fog = .Some(Fog { color: draw.BLACK, reach: 0.1, density: 10.0 })
+            if on { s.add(poster(2.0, 2.0), pane.clone(), at(0.0, 0.0, 0.5)) }
+            s
+        }?[32] for on in [false, true]]
+        assert far[1] > far[0] * 0.9
+    }
+}
+
+test "a glowing thing throws a shadow on the shadow floor" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let seen = pixels("glow-shadow") { t, mut c =>
+            let p = shot("floor", t, 64.0, 64.0, samples: 16, denoise: 0.0) { _ =>
+                let s = Scene.new(Camera { at: (0.0, 1.0, 0.0), to: (0.0, 0.0, 0.0), lens: 36.0 }, Sky { level: 0.0 })
+                s.shadow_floor()
+                s.add(ball(0.10), plastic(), at(0.0, 0.2, 0.0))
+                s.add(ball(0.025), light(1000.0), at(0.8, 1.0, 0.0))
+                s
+            }
+            c.image(p, draw.rect(0.0, 0.0, 64.0, 64.0))
+        }?
+        let dark = 0.0
+        for y in 30u64..35 { for x in 16u64..21 { dark += seen[(y * 64 + x) * 4 + 3].to_f64() / 25.0 } }
+        assert dark > 200.0
+    }
+}
+
+test "a shader's light has the colour of the picture it is seen with" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let file = "/tmp/studio-world-test-lit.metal"
+        std.sys.write_text(file, "void surface(thread Look &s, Spot p) { s.glow = s.color * 150; }\n")?
+        let tones = [columns(16, channel) { =>
+            let white = screen("white", 64.0, 64.0) { mut c => c.fill(draw.ink(draw.WHITE)) }
+            let s = dark_card()
+            s.add(poster(0.08, 0.08), Material { color: draw.hex(0xFF0000), picture: .Some(white), shader: .Some(shader(file)), glow: 150.0, shine: 0.0 }, at(0.43, 0.0, 0.4).yaw(180.0))
+            s
+        }?[32] for channel in [0u64, 1]]
+        std.sys.Fs.remove(file)?
+        assert tones[0] > 50.0 && std.f64.abs(tones[0] - tones[1]) < 5.0
+    }
+}
+
+test "surroundings that turn while the shutter is open are blurred" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let seen = [mean(blurred(16) { k =>
+            let s = Scene.new(Camera { at: (0.0, 0.0, 1.0), to: (0.0, 0.0, 0.0), lens: 36.0 }, Sky { level: 0.18, around: .Some(WINDOW), turn: way.0 + way.1 * k })
+            s.behind = .Sky
+            s
+        }?) for way in [(0.0f64, 0.0f64), (0.0, 102.0), (102.0, 0.0)]]
+        assert seen[1] > seen[0] + 10.0 && seen[1] < seen[2] - 10.0
+    }
+}
+
+test "a shader edited between two renders is read again" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let file = "/tmp/studio-world-test-edited.metal"
+        let seen: Vec<f64> = []
+        for glow in ["0.0", "1.0"] {
+            std.sys.write_text(file, "void surface(thread Look &s, Spot p) { s.glow = $glow; }\n")?
+            seen.push(mean(columns(4) { => let s = plain(draw.BLACK); s.add(poster(1.0, 1.0), Material { shader: .Some(shader(file)), ..light(0.0) }); s }?))
+        }
+        std.sys.Fs.remove(file)?
+        assert seen[0] < 5.0 && seen[1] > 100.0
+    }
+}

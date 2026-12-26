@@ -58,11 +58,11 @@ pub fn Shape.toward(move s: Shape, move to: Shape, k: f64) -> Shape {
 
 /// Whether the corners of one can slide to those of the other while the shutter is open.
 fn Shape.pairs_with(a: Shape, b: Shape) -> bool {
-    if a.key == b.key { return true }
+    if a.make is .Changed { from, .. } { return from[0].pairs_with(b) }
+    if b.make is .Changed { from, .. } { return a.pairs_with(from[0]) }
     if a.make is .Built { mesh: p } && b.make is .Built { mesh: q } { return p.verts.len() == q.verts.len() && p.tris.len() == q.tris.len() }
-    a.start() == b.start()
+    a.key == b.key
 }
-priv fn Shape.start(s: Shape) -> u64 { if s.make is .Changed { from, .. } { from[0].start() } else { s.key } }
 
 /// Moves every corner through `f`, metres to metres, and turns the way it faces along with it.
 pub fn Mesh.each(move m: Mesh, f: ((f64, f64, f64)) -> (f64, f64, f64)) -> Mesh { Mesh { verts: pushed(move m.verts, f), tris: move m.tris } }

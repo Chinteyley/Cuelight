@@ -129,6 +129,15 @@ static id<MTLLibrary> compile(NSIndexSet *ids) {
     return library_of([NSString stringWithFormat:@"%@\n#line 1 \"trace.metal\"\n%s\n#line 1 \"change.metal\"\n%s\n#line 1 \"denoise.metal\"\n%s\n", film_source(ids), shader_trace, shader_change, shader_denoise], @"3D shader: ");
 }
 
+// A film's shaders and surroundings may have been edited since the last render.
+static void forget_files(void) {
+    films = [NSMutableArray new];
+    for (NSString *set in libraries.allKeys) if (set.length) [libraries removeObjectForKey:set];
+    for (NSString *key in pipes.allKeys) if ([key componentsSeparatedByString:@" "].count > 2) [pipes removeObjectForKey:key];
+    [arounds removeObjectsInRange:NSMakeRange(AROUND_PAINTED, arounds.count - AROUND_PAINTED)];
+    around_by_path = [NSMutableDictionary new];
+}
+
 // Pictures belong to one render; meshes, materials and pipelines outlive it.
 static bool wake(void) {
     id<MTLCommandQueue> now = (__bridge id<MTLCommandQueue>)studio_queue();
@@ -138,7 +147,7 @@ static bool wake(void) {
     screens = [NSMutableDictionary new];
     files = [NSMutableDictionary new];
     last = nil;
-    if (device) return true;
+    if (device) { forget_files(); return true; }
     device = (__bridge id<MTLDevice>)studio_device();
     if (!device.supportsRaytracing) { fail(@"this Mac's GPU has no ray tracing"); return false; }
     pipes = [NSMutableDictionary new];
@@ -590,6 +599,11 @@ static id<MTLBuffer> between(const struct Lamp *lamps, size_t nl, uint32_t keys,
     struct Lamp *q = b.contents;
     for (size_t i = 0; i < nl; i++) for (int c = 0; c < 12; c++) // at, ex, ey
         ((float *)&q[i])[c] = at_time((const float *)(lamps + i) + c, nl * sizeof *lamps / 4, keys, t);
+    // Halfway between two directions is a shorter one
+    for (size_t i = 0; i < nl; i++) {
+        v4 *way = q[i].at.w == LAMP_SPOT ? &q[i].ey : q[i].at.w == LAMP_SUN ? &q[i].at : NULL;
+        if (way && simd_length(way->xyz) > 1e-6f) way->xyz = simd_normalize(way->xyz);
+    }
     return b;
 }
 
@@ -664,7 +678,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         uint32_t w = (uint32_t)f->size.x, h = (uint32_t)f->size.y, keys = f->count.y;
         size_t nl = all / keys;
         NSString *key = text(name, nn);
-        Shot3 *s = shot_of(key, frame, w, h);
+        Shot3 *s = shot_of(key, frame, f->place.y, f->place.z);
 
         // The same world as last time is the same picture.
         NSMutableData *drawn = [NSMutableData dataWithBytes:items length:ni * sizeof *items];
@@ -684,6 +698,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
             for (uint32_t k = 1; k < keys && !moving; k++) moving = memcmp(moves + i * keys * 12, moves + (i * keys + k) * 12, 48) != 0;
         for (uint32_t k = 1; k < keys && !moving; k++) moving = memcmp(lamps, lamps + k * nl, nl * sizeof *lamps) != 0;
         for (size_t i = 0; i + DIALS < nd && !moving; i += DIALS) moving = i / DIALS % keys + 1 < keys && memcmp(dials + i, dials + i + DIALS, DIALS * 4) != 0;
+        for (uint32_t k = 1; k < keys && !moving; k++) moving = f->place.x && eyes[k].back.w != eyes[0].back.w;
         id<MTLBuffer> b_glows, b_picks;
         double given = 0;
         size_t glows = glowing(items, bodies, nb, moves, keys, 0, &b_glows, &b_picks, &given);
@@ -779,8 +794,8 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
             MTLTextureDescriptor *bd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:1 height:1 mipmapped:NO];
             s->picture = studio_texture(s->picture, (__bridge void *)[device newTextureWithDescriptor:bd]);
             s->stamp = ++stamps;
-            s->w = w;
-            s->h = h;
+            s->w = f->place.y;
+            s->h = f->place.z;
             s->frame = frame;
             s->drawn = drawn;
             s->ready = true;
@@ -838,6 +853,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
             g.pace.z = (uint32_t)glows;
             g.pace.w = aim;
             if (around) g.around.y = f->around.y / around->mean;
+            if (moving) g.around.x = at_time((const float *)&eyes[0].back + 3, sizeof *eyes / 4, keys, (turn + 0.5f) / turns);
             g.seed.y = total * turn / turns;
             g.seed.z = total * (turn + 1) / turns - g.seed.y;
             g.ground.w = moving ? (float)turn / turns : 0;
@@ -923,8 +939,8 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
 
         s->picture = studio_texture(s->picture, (__bridge void *)out);
         s->stamp = ++stamps;
-        s->w = w;
-        s->h = h;
+        s->w = f->place.y;
+        s->h = f->place.z;
         s->frame = frame;
         s->drawn = drawn;
         s->ready = true;

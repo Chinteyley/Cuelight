@@ -86,7 +86,9 @@ pub fn shot(name: str, t: cues.Time, w: f64, h: f64, how: Shot = Shot {}, scene:
             keys.push(move close)
             // Once more at the start, so a screen drawn along the way ends on the picture that shows.
             keys[0] = scene(cues.Time.at(t.frame))?
-            return World.render(name, t.frame, pw, ph, keys, how)
+            // A step along the way may still hold other things than both ends do
+            if keys.all({ k => same_things(keys[0], k) }) { return World.render(name, t.frame, pw, ph, keys, how) }
+            keys = []
         }
     }
     keys.push(scene(cues.Time.at(t.frame))?)

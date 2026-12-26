@@ -582,12 +582,16 @@ fn motion_between(a: Canvas, b: Canvas) -> Option<f64> {
         let (p, q) = (a.insts[i], b.insts[i])
         // Another outline is a path that bends, or a digit that changed.
         if std.simd.u32x4.lane(p.refs, 2) != std.simd.u32x4.lane(q.refs, 2) { worst = std.f64.max(worst, BENDS) }
-        worst = std.f64.max(worst, gap(rows(p.m0, p.m1, p.m2), p.box(), rows(q.m0, q.m1, q.m2), q.box()))
+        let m = rows(q.m0, q.m1, q.m2)
+        worst = std.f64.max(worst, gap(rows(p.m0, p.m1, p.m2), p.box(), m, q.box()))
+        worst = std.f64.max(worst, rounder(p.radii, q.radii) * std.f64.hypot(m.a, m.d))
     }
     for i in 1..a.clips.len() {
         let (p, q) = (a.clips[i], b.clips[i])
         if std.simd.u32x4.lane(p.meta, 2) != std.simd.u32x4.lane(q.meta, 2) { worst = std.f64.max(worst, BENDS) }
-        worst = std.f64.max(worst, gap(rows(p.n0, p.n1, p.n2).inverse(), box_of(p.rect), rows(q.n0, q.n1, q.n2).inverse(), box_of(q.rect)))
+        let m = rows(q.n0, q.n1, q.n2).inverse()
+        worst = std.f64.max(worst, gap(rows(p.n0, p.n1, p.n2).inverse(), box_of(p.rect), m, box_of(q.rect)))
+        worst = std.f64.max(worst, rounder(p.radii, q.radii) * std.f64.hypot(m.a, m.d))
     }
     .Some(std.f64.max(worst, motion_inside(a, b)))
 }
@@ -615,6 +619,14 @@ priv fn Inst.box(i: Inst) -> Rect {
     if r.w > 0.0 || (std.simd.u32x4.lane(i.refs, 0) & 255) != KIND_SHAPE { return r }
     let o = box_of(i.radii)
     rect(o.x, o.y - o.w, o.w, o.w)
+}
+
+/// How much further one box's corners are rounded than its twin's.
+priv fn rounder(a: simd<f32, 4>, b: simd<f32, 4>) -> f64 {
+    let (a, b) = (std.simd.f32x4.to_array(a), std.simd.f32x4.to_array(b))
+    let worst = 0.0
+    for k in 0..4u64 { worst = std.f64.max(worst, std.f64.abs(a[k].to_f64() - b[k].to_f64())) }
+    worst
 }
 
 /// The farthest any corner of a box is from its twin.
