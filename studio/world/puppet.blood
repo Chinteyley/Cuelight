@@ -33,8 +33,8 @@ pub struct Pose {
     aimed: Vec<(str, Aimed)> = []
     reached: Vec<(str, Reached)> = []
     longer: Vec<(str, f64)> = []
-    /// How much longer than it is a leg or an arm may get to reach its place, 1 for bones.
-    rubber: f64 = 1.0
+    /// Whether its legs give along their length. See [[Pose.plush]].
+    plush: bool = false
     /// How tall it is squashed to, 1 at rest.
     tall: f64 = 1.0
     /// Which way all of it faces, in degrees.
@@ -90,16 +90,16 @@ pub fn Pose.aim(move p: Pose, bone: str, to: (f64, f64, f64), k: f64 = 1.0) -> P
 /// Squashed (below 1) or stretched (above) from the ground up, as wide as keeps it the same weight.
 pub fn Pose.squash(move p: Pose, to: f64) -> Pose { p.tall *= to; p }
 
-/// Makes one bone of a limb longer and as much thinner, and carries what hangs on it along at its own size: an arm
-/// that shoots out. 1.5 is half as long again.
+/// Makes one bone of a limb longer, a little thinner, and carries what hangs on it along at its own size. For the
+/// arm of a mascot that has to get past its big head: up to 1.5. Past that it is a tube, and no longer the character.
 pub fn Pose.stretch(move p: Pose, bone: str, to: f64) -> Pose {
     if found(p.longer, bone) is .Some(i) { p.longer[i].1 *= to } else { p.longer.push((bone.clone(), to)) }
     p
 }
 
-/// Limbs of rubber: a foot that [[Pose.stand]]s or a hand that [[Pose.reach]]es gets there though the body is too
-/// far off, up to `most` times as long as it is.
-pub fn Pose.rubbery(move p: Pose, most: f64 = 2.5) -> Pose { p.rubber = std.f64.max(p.rubber, most); p }
+/// The legs of a soft toy, for a mascot whose knee is almost at its ankle: a leg that [[Pose.stand]]s gives along its
+/// length and stays the shape it is, where two such bones would fold.
+pub fn Pose.plush(move p: Pose) -> Pose { p.plush = true; p }
 
 /// Turns all of it where it stands, feet too, in degrees: to the viewer's right, and round again past 360.
 pub fn Pose.face(move p: Pose, by: f64) -> Pose { p.yaw += by; p }
@@ -142,7 +142,7 @@ pub fn Pose.with(move p: Pose, q: Pose) -> Pose {
     }
     for (bone, by) in q.reached { p = if found(p.reached, bone) is .Some(i) { let was = p.reached[i].1; p.goes(bone, was.over(by)) } else { p.goes(bone, by) } }
     for (bone, k) in q.longer { p = p.stretch(bone, k) }
-    p.rubber = std.f64.max(p.rubber, q.rubber)
+    p.plush = p.plush || q.plush
     p.kept = std.f64.max(p.kept, q.kept)
     p.squash(q.tall).face(q.yaw)
 }
@@ -170,7 +170,7 @@ fn Pose.lightly(move p: Pose, k: f64) -> Pose { for i in 0..p.reached.len() { p.
 pub fn Pose.toward(p: Pose, q: Pose, k: f64) -> Pose {
     // Past either end a face stays a face
     let shown = std.f64.clamp(k, 0.0, 1.0)
-    let out = Pose { tall: p.tall + (q.tall - p.tall) * k, yaw: p.yaw + (q.yaw - p.yaw) * k, kept: p.kept + (q.kept - p.kept) * shown, rubber: std.f64.max(p.rubber, q.rubber) }
+    let out = Pose { tall: p.tall + (q.tall - p.tall) * k, yaw: p.yaw + (q.yaw - p.yaw) * k, kept: p.kept + (q.kept - p.kept) * shown, plush: p.plush || q.plush }
     for (bone, a) in p.longer { let b = if found(q.longer, bone) is .Some(i) { q.longer[i].1 } else { 1.0 }; out = out.stretch(bone, std.f64.max(a + (b - a) * k, 0.2)) }
     for (bone, b) in q.longer { if found(p.longer, bone).is_none() { out = out.stretch(bone, std.f64.max(1.0 + (b - 1.0) * k, 0.2)) } }
     for (bone, a) in p.aimed {
@@ -207,7 +207,7 @@ fn Pose.key(p: Pose) -> u64 {
     for (n, h) in p.held { d.word(name_key(n)); all_of(mut d, h.turn); all_of(mut d, h.shift); all_of(mut d, h.grown) }
     for (n, x) in p.keys { d.word(name_key(n)); d.num(x) }
     for (n, x) in p.longer { d.word(name_key(n)); d.num(x) }
-    d.num(p.tall); d.num(p.yaw); d.num(p.rubber)
+    d.num(p.tall); d.num(p.yaw); d.word(if p.plush { 1 } else { 0 })
     for (n, a) in p.aimed { d.word(name_key(n)); all_of(mut d, a.to); d.num(a.k) }
     for (n, r) in p.reached { d.word(name_key(n)); all_of(mut d, r.by); all_of(mut d, r.knee); d.num(r.k); d.word(if r.flat { 1 } else { 0 }) }
     d.h
@@ -332,13 +332,17 @@ fn strike(mut all: Vec<Stance>, g: std.json.Value, pose: Pose) -> str {
         let (l1, l2) = (a.distance(b).to_f64(), b.distance(c).to_f64())
         if l1 < 1e-6 || l2 < 1e-6 { continue }
         let wish = rest[foot].translation.add(r.by).sub(a)
-        let short = wish.length().to_f64() / ((l1 + l2) * 0.9995)
-        if pose.rubber > 1.0 && short > 1.0 {
-            let k = 1.0 + (std.f64.min(short, pose.rubber) - 1.0) * r.k
-            lengthen(mut all, thigh, shin, k); lengthen(mut all, shin, foot, k)
-            now = pieces(g, all).1
-            b = now[shin].translation; c = now[foot].translation
-            l1 = a.distance(b).to_f64(); l2 = b.distance(c).to_f64()
+        if pose.plush && r.flat {
+            // The whole leg swings from the hip and is pressed or drawn, bent as it is at rest
+            let k = std.f64.clamp(wish.length().to_f64() / std.f64.max(a.distance(c).to_f64(), 1e-6), 0.5, 1.35)
+            let to = 1.0 + (k - 1.0) * r.k
+            point(mut all, up, now, thigh, c.sub(a), wish, r.k.to_f32())
+            lengthen(mut all, thigh, shin, to); lengthen(mut all, shin, foot, to)
+            all[foot].loosen()
+            let was = all[foot].r
+            let (_, there) = pieces(g, all)
+            all[foot].r = was.slerp(facing_of(there[shin]).conjugate().mul(by_degrees(pose.holds(bone).turn)).mul(facing_of(rest[foot])), r.k.to_f32())
+            continue
         }
         let ahead = (if wish.length() > 1e-6 { wish } else { b.sub(a) }).normalize_or_zero()
         // As far as the limb goes, and no farther
@@ -401,8 +405,8 @@ priv fn lengthen(mut all: Vec<Stance>, bone: u64, tip: u64, k: f64) {
     let along = all[tip].t.normalize_or_zero()
     if along.length() < 0.5 { return }
     all[tip].t = all[tip].t.scale(k.to_f32())
-    // As a balloon does, but an arm drawn out six times is still an arm
-    let thin = std.f64.clamp(1.0 / std.f64.sqrt(std.f64.max(k, 0.05)), 0.62, 1.6)
+    // Less than its weight asks for: a chubby limb that goes thin isn't the same character
+    let thin = std.f64.clamp(std.f64.pow(std.f64.max(k, 0.05), -0.3), 0.82, 1.25)
     let (own, more) = (thin.to_f32(), (k - thin).to_f32())
     let (x, y, z) = (math.Vec3.X.scale(own).add(along.scale(along.x * more)), math.Vec3.Y.scale(own).add(along.scale(along.y * more)), math.Vec3.Z.scale(own).add(along.scale(along.z * more)))
     let drawn = math.Transform.from_cols(x, y, z, math.Vec3.ZERO)

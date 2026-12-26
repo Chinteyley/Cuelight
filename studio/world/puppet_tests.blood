@@ -142,13 +142,11 @@ test "a stretched bone carries the next joint off at its own size, and only its 
     let all = resting(g)
     assert strike(mut all, g, Pose.new().stretch("upper_arm.L", 2.0)) == ""
     let drawn = all[4].drawn ?? math.Transform {}
-    assert std.f32.abs(drawn.x_axis.x - 2.0) < 0.001 && drawn.y_axis.y < 0.75 && all[5].drawn.is_none()
+    assert std.f32.abs(drawn.x_axis.x - 2.0) < 0.001 && drawn.y_axis.y < 0.9 && all[5].drawn.is_none()
 }
 
-test "limbs of rubber get to a place that bones don't, and stop at the most they may" {
-    let far = Pose.new().shift("hips", y: 0.6).stand("foot.L")
-    assert stood(far.clone(), 3)?.y > 0.5
-    assert close(stood(far.clone().rubbery(), 3)?, 0.0, 0.0, 0.0)
-    assert stood(far.rubbery(1.2), 3)?.y > 0.35
-    assert close(stood(Pose.new().reach("hand.L", (3.0, 0.0, 0.0)).rubbery(9.0), 6)?, 3.8, 1.5, 0.0)
+test "the leg of a soft toy is pressed and drawn from the hip to the ground, and no farther than it gives" {
+    assert close(stood(Pose.new().shift("hips", y: -0.2).stand("foot.L").plush(), 3)?, 0.0, 0.0, 0.0)
+    assert close(stood(Pose.new().shift("hips", x: 0.1, y: 0.1).stand("foot.L").plush(), 3)?, 0.0, 0.0, 0.0)
+    assert stood(Pose.new().shift("hips", y: 0.9).stand("foot.L").plush(), 3)?.y > 0.3
 }

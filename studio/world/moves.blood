@@ -15,6 +15,7 @@ const ARMS: (str, str) = ("upper_arm.L", "upper_arm.R")
 const ELBOWS: (str, str) = ("forearm.L", "forearm.R")
 const HANDS: (str, str) = ("hand.L", "hand.R")
 const EYES: (str, str) = ("eye.L", "eye.R")
+const SLEEVES: (str, str) = ("", "")
 const FEET: (str, str) = ("foot.L", "foot.R")
 
 /// The bones the moves use, left and right as the character has them. The names are Blender's usual ones;
@@ -29,10 +30,15 @@ pub struct Actor {
     pub hips: str = "hips"
     pub chest: str = "chest"
     pub head: str = "head"
+    /// The joints under those two, if it has them. A [[Role]] bends them along, so that a back is a curve.
+    pub spine: str = ""
+    pub neck: str = ""
     pub arms: (str, str) = ARMS
     pub elbows: (str, str) = ELBOWS
     pub hands: (str, str) = HANDS
     pub feet: (str, str) = FEET
+    /// Shape keys that mend the sleeves of a raised arm that is drawn longer, if it has them.
+    pub sleeves: (str, str) = SLEEVES
     /// Bones that turn the eyes. Empty names for a face without them.
     pub eyes: (str, str) = EYES
     /// How many degrees the eyes turn before one sinks into the face.
@@ -52,6 +58,7 @@ pub fn mixamo(tall: f64) -> Actor {
 
 pub enum Dance { Bop, Point, Twist, Floss, Robot, Jacks }
 
+@derive(Copy)
 pub enum Side { Left, Right }
 
 // --- time -----------------------------------------------------------------------------------
@@ -90,7 +97,7 @@ priv fn Actor.base(a: Actor, down: f64, aside: f64 = 0.0) -> Pose {
 
 /// An arm by where its upper and lower half point, as seen with the character's hand on that side:
 /// x is out from the body.
-priv fn Actor.arm(a: Actor, move p: Pose, side: Side, up: (f64, f64, f64), low: (f64, f64, f64)) -> Pose {
+fn Actor.arm(a: Actor, move p: Pose, side: Side, up: (f64, f64, f64), low: (f64, f64, f64)) -> Pose {
     match side {
         .Left => p.aim(a.arms.0, up).aim(a.elbows.0, low)
         .Right => p.aim(a.arms.1, (-up.0, up.1, up.2)).aim(a.elbows.1, (-low.0, low.1, low.2))

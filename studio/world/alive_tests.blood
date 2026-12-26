@@ -201,13 +201,3 @@ test "the top of a leap is as high as it says, however small" {
         for i in 0..4000u64 { let t = i.to_f64() / 1000.0; assert h.length(t) * 0.44 + h.height(t) <= h.top() + 1e-6 }
     }
 }
-
-priv fn popped(t: f64) -> f32 { (Actor {}).pop(t, [key_pose(1.0, Pose.new()), key_pose(2.0, Pose.new().shift("hips", y: 1.0))]).holds("hips").shift.y }
-
-test "a pose popped to is there on its second, goes past it and comes to rest" {
-    assert popped(1.5) == 0.0
-    assert popped(1.92) < -0.05
-    assert popped(2.03) > 0.9
-    assert [popped(2.0 + i.to_f64() / 60.0) for i in 0..12u64].any({ v => v > 1.2 })
-    assert std.f32.abs(popped(2.7) - 1.0) < 0.01
-}

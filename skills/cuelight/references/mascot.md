@@ -38,25 +38,37 @@ This sits in a scene file with `namespace world`; elsewhere every name starts wi
 - **Clips too:** `puppet(path, p, t, clip: "Walk")` plays a clip and puts the pose on top.
 - **Many of them:** build the `puppet` once a pose, then place it as often as you like; copies cost little, new poses cost some.
 
-## Rubber: poses a small body can't make
+## A part to play
 
-The ready-made moves are quiet, and a recorded dance stays inside a stubby body: round, with its arms at its sides, he looks nearly the same on every frame. For a film that has to be sent on, draw the poses yourself, as big as this:
+For a character people like, start here. `role` is a performance keyed the way animators key one. You say what he does and when; the body leads and the hands come last, a foot that stands stays where it is, the weight is over it, eyes go before the head, a jump is wound up and lands in his knees, and no joint goes farther than a body like his does.
 
 ```blood
-fn lunge(s: f64) -> Pose {                                  // s is 1 to the right, -1 to the left
-    Pose.new().stand("foot.L", x: 0.6).stand("foot.R", x: -0.6).shift("hips", x: 0.4 * s, y: 0.2).rubbery(3.0)
-        .turn("chest", z: -24.0 * s).turn("head", z: 20.0 * s)
-        .aim("upper_arm.L", (1.0, 0.85, 0.15)).stretch("upper_arm.L", 2.3).stretch("forearm.L", 2.3)
+fn bear() -> Actor { Actor { tall: 2.0, stands: 0.44, room: 1.1, dart: 3.0, spine: "spine", neck: "neck", sleeves: ("reach.L", "reach.R"), loose: [flap("ear.L", .Left), flap("ear.R", .Right)] } }
+
+fn acting() -> Alive {                                    // once, in the setup; seconds, metres, degrees
+    let a = bear()
+    let r = a.role(x: -0.25)
+    r.look(0.35, 48.0)                                    // he sees it: eyes, blink, head, chest
+    r.walk(1.0, 2.2, x: -0.06, yaw: 24.0, steps: 4)       // and goes there
+    r.look(2.95, -26.0, tip: 7.0)                         // a look at us
+    r.move_(3.45, 3.75, Pose.new().show("big_smile", 0.8), ease: .Soft)
+    r.move_(4.02, 4.36, a.arms_back(), ease: .Soft)
+    r.jump(4.5, 5.0, x: 0.23, y: 0.098, high: 0.24)       // up on a thing 98 mm high
+    r.move_(4.40, 4.62, a.arms_up())
+    r.wave(8.7, times: 3.0)
+    r.play(0.0, 11.0)
 }
-let act = bear().alive(0.0, 10.0, quick: 2.6) { t => bear().pop(t, [key_pose(0.0, flat), key_pose(0.5, lunge(1.0)), key_pose(1.0, lunge(-1.0))]) }
+// On every frame: q.model(puppet("assets/bear.glb", s.show.at(t)), HERE, 0.44)
 ```
 
-- **`rubbery` lets legs and arms grow to where they `stand` or `reach`**, so the hips can go a fifth of his height up or to the side with both feet down. `stretch` makes one bone longer. Hands and feet keep their size; `grow("hand.L", ...)` makes the one that matters bigger.
-- **`pop` snaps:** a draw back, four frames, past it, and a ring. `act` is for a character that thinks. `ring: 0.2` wobbles on, 0.7 stops dead. Without `quick: 2.6` in `alive` the springs make it soft again.
-- **Look at one frame a beat, small, side by side.** Two that have the same outline are one pose: change the second. Squash to 0.4 on a landing, 1.1 and long legs on the way up, a diagonal from foot to hand for the rest.
-- **Something for the lens.** `reach` a hand to just in front of the camera with a 24 mm lens and it fills the frame; `turn("hand.L", x: -80.0)` shows the palm. Keep it beside the face, unless it is there to cover the picture.
-- **The camera is a quarter to a third as far as feels safe, low, at 22 to 26 mm**, and tilts against the lunge. The room answers: balls on the floor that jump when he lands say how heavy he is.
-- **Then the in-betweens:** a sheet of every second frame round each hit. That is where a hand goes through a face, a ball covers the lens, or nothing overshoots.
+- **Write the story first, one thought at a time:** sees it, goes there, reads it, looks at us, does it, nothing happens, it happens. Each thought gets a look before the body does anything, and a hold after it. Half a second of him standing still and looking at the lens is the funniest thing he can do.
+- **Keep him the shape he is.** Poses drawn from long thin limbs, or a body squashed by half, were tried and look like another creature. Squash is 5 to 8%, an arm gets up to 1.4 times as long to clear the head, and the snap comes from timing: a quarter of a second to wind up, a tenth to go, a third to settle.
+- **`move_` takes parts there and leaves them.** `ease` is `.Quick` for most, `.Soft` for a thought, `.Past` for a gesture, `.Heavy` for weight. Poses to go to: `arms_down`, `arms_up`, `arms_back`, `arms_out`, `hand_up(side)`, `arm_to(side, upper, lower)`, and any `Pose` of yours. Faces are moves too.
+- **No part is ever parked.** Both arms hang from the shoulders and swing when the body moves, so give the body something to do: `lean(at, k, bow:)` puts his weight on one foot and belongs under every look that lasts longer than half a second, and a small shrug beats standing with both arms down. `wave` moves all of him.
+- **Something throws him:** `jump(..., load: 0.0)` hits his knees as he leaves. A thing he stands on that sinks or shakes moves his place by as much: `at(0.0, -down, 0.0)`.
+- **A half to a whole second in the air** reads better on a small body than real gravity, which is over in a third.
+- **The thing he touches answers on the same frame**, and things near it a little later. That says how heavy he is.
+- **Look at every fourth frame, big enough to see his eyes,** and ask at each: where does he look, which foot has him, what is he thinking. Then the walk and each landing at every second frame.
 
 ## A real dance
 
