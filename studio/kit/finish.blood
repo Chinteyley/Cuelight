@@ -1,0 +1,235 @@
+/// Finishes that change how a film is made, not only how it is coloured: a print in two inks, a lamp
+/// behind a cloth, a copier's slit, a camera on a rail in front of a cut-open house. Each belongs to a
+/// `direction` that needs it; one film wears one.
+///
+/// ```blood
+/// let at = s.film.direction.at(at)                                    // each held picture is a new print
+/// plates(mut c, STAGE, at, d.ink(0), d.ink(1)) { c => poster(mut c, at) }     // draw it in those two inks
+///
+/// let l = lantern(s.film.direction.at(at).sec(60), 960.0, 520.0)          // shadow play: the lamp, on the cloth
+/// l.cloth(mut c, STAGE, hex(0xF3E3C2))
+/// l.cast(mut c, STAGE, 0.02 + 0.5 * away) { c => bird(mut c) }          // drawn at the size it has on the cloth
+///
+/// feed(mut c)                                                         // what was on the glass before
+/// scan(mut c, PAGE, t, 1.2) { c, when => hand(mut c, when) }              // each strip keeps its own moment
+///
+/// let (x, y) = rail(t, 900.0, [stop_at(0.0, 0.0, 0.0), stop_at(2.0, 1200.0, 800.0)])
+/// ```
+namespace kit
+
+// --- a print ----------------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct Plates {
+    /// The distance between dots, in canvas units. Under 7 they shimmer on a phone.
+    pub cell: f64 = 9.0
+    /// How far each plate may miss its place. Printers' word for it is misregister.
+    pub slip: f64 = 3.0
+    /// How unevenly the ink lies, 0 to 1.
+    pub tooth: f64 = 0.5
+    pub paper: draw.Color = draw.Color { r: 0.957, g: 0.937, b: 0.890, a: 1.0 }
+}
+
+priv const PLATES: str = """
+// How much of each ink makes this colour: paper shows through `1 - h`, and what one ink lets through
+// falls on the other. Found by fixing one and solving for the other in turn.
+static float2 kp_inks(float3 x, float3 a, float3 b) {
+    float2 h = 0;
+    for (int k = 0; k < 8; k++) {
+        float3 q = 1 - h.y * (1 - b), d = q * (1 - a);
+        h.x = saturate(dot(q - x, d) / max(dot(d, d), 1e-5));
+        q = 1 - h.x * (1 - a); d = q * (1 - b);
+        h.y = saturate(dot(q - x, d) / max(dot(d, d), 1e-5));
+    }
+    return h;
+}
+static float kp_noise(float2 p, float seed) {
+    float2 i = floor(p), f = p - i;
+    f = f * f * (3 - 2 * f);
+    return mix(mix(fx::hash(float3(i, seed)), fx::hash(float3(i + float2(1, 0), seed)), f.x), mix(fx::hash(float3(i + float2(0, 1), seed)), fx::hash(float3(i + 1, seed)), f.x), f.y);
+}
+float4 kit_plates(Spot s) {
+    float cell = s.num(0), tooth = s.num(1), print = s.num(2);
+    float3 paper = fx::linear(s.u[1].rgb), a = fx::linear(s.u[2].rgb), b = fx::linear(s.u[3].rgb), sheet = paper, out = 1;
+    for (int k = 0; k < 2; k++) {
+        float4 off = s.u[4 + k];
+        float2 q = fx::turn(s.p - s.size * 0.5, off.z) + s.size * 0.5 + off.xy;
+        float4 c = s.at(0, q / s.size);
+        // Bare paper is where nothing was drawn, or where the paper's own colour was.
+        float3 x = saturate((fx::linear(fx::straight(c).rgb) * c.a + paper * (1 - c.a)) / paper);
+        float h = kp_inks(x, a, b)[k];
+        float2 g = fx::turn(s.p, off.w) * fx::TAU / cell;
+        // A screen of dots that become holes past the middle. Under it a line keeps its own edge.
+        float screen = 0.5 + 0.25 * (cos(g.x) + cos(g.y)), soft = s.px / cell * 1.6;
+        float on = h > 0.97 ? 1 : h < 0.03 ? 0 : smoothstep(-soft, soft, h - 1 + screen);
+        // The roller never lays it evenly, and the paper's hollows stay dry.
+        float lay = kp_noise(s.p / 90, k + 5 + print) * 0.6 + kp_noise(s.p / 31, k + 9 + print) * 0.4;
+        float dry = kp_noise(s.p / 2.6, 3) * 0.55 + kp_noise(s.p / 5.7, 4) * 0.45 + 0.22 * lay;
+        on *= 1 - tooth * (0.16 * lay + 0.75 * smoothstep(0.80, 0.98, dry));
+        out *= 1 - on * (1 - (k == 0 ? a : b));
+    }
+    float fibre = kp_noise(s.p / float2(3.1, 7.7), 1) + kp_noise(s.p / float2(9.3, 2.9), 2) - 1;
+    return float4(fx::srgb(saturate(sheet * out * (1 + 0.035 * tooth * fibre))), 1);
+}
+"""
+
+/// Prints what is drawn in two inks: every colour becomes dots of `a`, dots of `b` and bare paper,
+/// each ink from its own plate and each plate a little off. Draw in `a`, `b`, the paper's colour, and
+/// tints of them; where both lie they multiply into a third. Every other colour gets the nearest mix.
+///
+/// Each picture is a print of its own, so give it a held `at`: on every frame it would only shake.
+/// Type under 40 loses its edges to the dots, unless it is in one full ink.
+pub fn plates(mut c: draw.Canvas, r: draw.Rect, at: cues.Time, a: draw.Color, b: draw.Color, how: Plates = Plates {}, paint: (mut draw.Canvas) -> () fails E) needs { draw.Stage } fails E {
+    let n = at.frame.to_u64()
+    let off = [dice(81 + k, n) * 2.0 - 1.0 for k in 0..6u32]
+    let u = [how.cell, how.tooth, (n % 997).to_f64(), 0.0, how.paper.r, how.paper.g, how.paper.b, 0.0, a.r, a.g, a.b, 0.0, b.r, b.g, b.b, 0.0
+        off[0] * how.slip, off[1] * how.slip, off[2] * 0.0026, 0.2618, off[3] * how.slip, off[4] * how.slip, off[5] * 0.0026, 1.3090]
+    c.effect(made(PLATES, "kit_plates"), r, u) { mut c => paint(mut c)? }?
+}
+
+// --- a lamp behind a cloth ---------------------------------------------------------------------
+
+@derive(Copy)
+pub struct Lantern {
+    /// Where the lamp stands behind the cloth, in canvas units.
+    pub x: f64
+    pub y: f64
+    pub t: f64
+    /// From the lamp to the cloth, and how wide its flame is, in metres.
+    pub far: f64 = 1.6
+    pub flame: f64 = 0.022
+    /// Canvas units in a metre of cloth.
+    pub metre: f64 = 1000.0
+    /// How restless the flame is. 0 is an electric bulb.
+    pub flicker: f64 = 1.0
+    pub light: draw.Color = draw.Color { r: 1.0, g: 0.80, b: 0.50, a: 1.0 }
+}
+
+pub fn lantern(t: f64, x: f64, y: f64) -> Lantern { Lantern { x, y, t } }
+
+/// Two slow waves and a quick one, -1 to 1: a flame leans and jumps, it doesn't shake.
+priv fn Lantern.waver(l: Lantern, k: f64) -> f64 {
+    l.flicker * (0.5 * std.f64.sin(l.t * 8.3 + k * 2.1) * std.f64.sin(l.t * 2.9 + k) + 0.3 * std.f64.sin(l.t * 19.7 + k * 4.7) + 0.2 * std.f64.sin(l.t * 43.9 + k * 1.3))
+}
+
+priv const CLOTH: str = """
+float4 kit_cloth(Spot s) {
+    float2 d = (s.p - float2(s.num(0), s.num(1))) / s.num(2);
+    // Light on a flat cloth from one flame: less with the square of the way, and again for the slant.
+    float fall = 1 / pow(1 + dot(d, d) * 1.7, 2.0);
+    float slow = s.t * 0.12;
+    // It hangs from a line, so its folds run down and spread out.
+    float2 q = float2(s.p.x / s.size.x * 5.5 + 0.25 * fx::simplex(float2(s.uv.y * 1.3, 4 + slow)), s.uv.y * 0.55);
+    float fold = fx::simplex(q + slow) * 0.6 + 0.4 * fx::simplex(q * float2(2.3, 1.2) + 7 - slow);
+    float2 w = s.p / 3.4;
+    float weave = sin(w.x * fx::PI) * sin(w.y * fx::PI) * 0.5 + 0.5 * (fx::simplex(float2(w.x * 0.11, w.y * 1.4)) + fx::simplex(float2(w.x * 1.4 + 40, w.y * 0.11)));
+    float3 lamp = fx::linear(s.u[1].rgb), cloth = fx::linear(s.u[2].rgb);
+    // The flame itself shows through as a hot spot.
+    float3 lit = cloth * lamp * (fall * s.num(3) * (1 + 0.075 * fold) * (1 + 0.035 * weave));
+    lit += lamp * 0.30 * exp(-dot(d, d) * 26) * s.num(3);
+    // Fire turns redder where it gets weak.
+    lit *= mix(float3(1.0, 0.62, 0.36), float3(1), smoothstep(0.0, 0.75, fall));
+    return float4(fx::srgb(lit / (1 + 0.18 * lit)) + (fx::hash(s.pixel) - 0.5) / 255, 1);
+}
+"""
+
+/// The cloth with the lamp behind it. `cloth` is its own colour in daylight.
+pub fn Lantern.cloth(l: Lantern, mut c: draw.Canvas, r: draw.Rect, cloth: draw.Color) needs { draw.Stage } {
+    c.shade(made(CLOTH, "kit_cloth"), r, [l.x - r.x, l.y - r.y, l.far * l.metre, 1.12 * (1.0 + 0.06 * l.waver(0.0)), l.light.r, l.light.g, l.light.b, 0.0, cloth.r, cloth.g, cloth.b], t: l.t)
+}
+
+/// How many times larger its shadow is than a thing `near` metres from the cloth.
+pub fn Lantern.grows(l: Lantern, near: f64) -> f64 { l.far / (l.far - std.f64.min(near, l.far * 0.9)) }
+
+/// The shadow of a puppet held `near` metres behind the cloth. Draw it as it is when it touches the
+/// cloth: black card for the body, holes left empty, coloured film in its own colour. Away from the
+/// cloth it grows, softens and sways with the flame, as shadows do.
+pub fn Lantern.cast(l: Lantern, mut c: draw.Canvas, near: f64, paint: (mut draw.Canvas) -> () fails E) fails E {
+    let grows = l.grows(near)
+    // The flame leans this far, and the shadow the other way.
+    let sway = -(grows - 1.0) * l.metre
+    // A flame's edge is soft already: a third of its width is the spread of its light.
+    c.layer(draw.Layer { blend: .Multiply, opacity: 0.955, blur: 0.33 * l.flame * (grows - 1.0) * l.metre }) { mut c =>
+        c.shift(sway * 0.010 * l.waver(1.0), sway * 0.006 * l.waver(2.0))
+        c.zoom(grows, l.x, l.y)
+        paint(mut c)?
+    }?
+}
+
+// --- a copier ----------------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct Slit {
+    /// The side the light starts from.
+    pub from: Side = .Above
+    /// How many moments the picture is made of: 180 bends smoothly on a page of 1080. Every strip that
+    /// has passed is drawn again, so a page of many parts wants fewer, or a `c.surface` of itself.
+    pub strips: u32 = 180
+    pub light: draw.Color = draw.Color { r: 0.80, g: 1.0, b: 0.93, a: 1.0 }
+}
+
+/// A light runs over `r` in `over` seconds, starting at `t` 0, and what it has passed shows as it was
+/// at that moment: a thing that moved comes out bent. `paint` draws the page `when` seconds after the
+/// start. Whatever is under `r` stays ahead of the light, so draw the page before it first.
+pub fn scan(mut c: draw.Canvas, r: draw.Rect, t: f64, over: f64, how: Slit = Slit {}, paint: (mut draw.Canvas, f64) -> () fails E) fails E {
+    if t < 0.0 { return }
+    let gone = clamp01(t / over)
+    let n = std.num.max(how.strips, 1)
+    let passed = std.num.min(n, std.f64.ceil(gone * n.to_f64() - 1e-9).to_u32())
+    for k in 0..passed {
+        // Each reaches on to the light and the next covers it, so no seam shows between them
+        let a = k.to_f64() / n.to_f64()
+        c.save()
+        c.clip(strip_of(r, how.from, a, gone))
+        paint(mut c, a * over)?
+        c.restore()
+    }
+    if gone >= 1.0 { return }
+    // The tube, and what it spills to either side.
+    c.save()
+    c.clip(r)
+    c.blend(.Screen)
+    for (wide, level) in [(0.16f64, 0.16f64), (0.07, 0.28), (0.022, 0.75), (0.007, 1.0)] {
+        for j in 0..8 {
+            let half = wide * (j + 1).to_f64() / 16.0
+            c.rect(strip_of(r, how.from, gone - half, gone + half), ink(how.light.fade(level / 8.0)))
+        }
+    }
+    c.restore()
+}
+
+/// The part of `r` between two shares of the way from `side`.
+priv fn strip_of(r: draw.Rect, side: Side, a: f64, b: f64) -> draw.Rect {
+    match side {
+        .Above => rect(r.x, r.y + r.h * a, r.w, r.h * (b - a)),
+        .Below => rect(r.x, r.y + r.h * (1.0 - b), r.w, r.h * (b - a)),
+        .Left => rect(r.x + r.w * a, r.y, r.w * (b - a), r.h),
+        .Right => rect(r.x + r.w * (1.0 - b), r.y, r.w * (b - a), r.h),
+    }
+}
+
+// --- a rail -----------------------------------------------------------------------------------
+
+/// A place a rail passes, and the second it gets there.
+@derive(Copy)
+pub struct RailStop { pub t: f64, pub x: f64, pub y: f64 }
+pub fn stop_at(t: f64, x: f64, y: f64) -> RailStop { RailStop { t, x, y } }
+
+/// Where a camera on rails is: it goes from stop to stop at one speed, one way at a time (across, then
+/// down), and is there on the second. It starts and stops dead, as a machine does.
+/// `speed` is in the stops' own units a second; a leg without the time for it goes as fast as it must.
+pub fn rail(t: f64, speed: f64, stops: [RailStop]) -> (f64, f64) {
+    if stops.is_empty() { return (0.0, 0.0) }
+    let i: u64 = 0
+    while i + 1 < stops.len() && t >= stops[i + 1].t { i += 1 }
+    let a = stops[i]
+    if i + 1 == stops.len() || t < a.t { return (a.x, a.y) }
+    let b = stops[i + 1]
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    let way = std.f64.abs(dx) + std.f64.abs(dy)
+    let v = std.f64.max(speed, way / std.f64.max(b.t - a.t, 1e-6))
+    let gone = std.f64.max(0.0, way - (b.t - t) * v)
+    let across = std.f64.min(gone, std.f64.abs(dx))
+    let down = gone - across
+    (a.x + (if dx < 0.0 { -across } else { across }), a.y + (if dy < 0.0 { -down } else { down }))
+}
