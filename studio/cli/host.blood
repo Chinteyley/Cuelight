@@ -43,7 +43,11 @@ fn Words.done(w: Words, usage: str) fails { Stop } {
 }
 
 /// The film a command works on, absolute: the next word, or the current folder.
-fn Words.film(mut w: Words) -> str needs { std.sys.Fs, std.sys.Env } fails { Stop, std.sys.IoError } { film_dir(w.word() ?? ".")? }
+fn Words.film(mut w: Words) -> str needs { std.sys.Fs, std.sys.Env } fails { Stop, std.sys.IoError } {
+    let flag = if w.list.is_empty() { "" } else { w.list[0].clone() }
+    if flag.starts_with("--") && !std.sys.Fs.exists("cues.json")? { fail Stop { why: "name the film before $flag, or run this inside its folder", code: 2 } }
+    film_dir(w.word() ?? ".")?
+}
 
 fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
 
