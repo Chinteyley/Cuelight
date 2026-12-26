@@ -14,6 +14,7 @@ struct Spot {
     float size;   // how wide a pixel is here, in metres: detail finer than this only flickers
     float t;      // seconds, from `world.shader`
     const device float *u; // the numbers it was given, u[0] to u[31]
+    uint id;      // which one of a crowd this is, from 0
 };
 
 struct Look {

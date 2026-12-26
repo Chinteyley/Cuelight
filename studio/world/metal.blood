@@ -11,13 +11,19 @@ struct GpuEye { at: [f32; 4], right: [f32; 4], up: [f32; 4], back: [f32; 4] }
 @repr(C) @derive(Copy)
 struct GpuFrame { size: [f32; 4], count: [u32; 4], seed: [u32; 4], sky: [f32; 4], horizon: [f32; 4], ground: [f32; 4], back: [f32; 4], pace: [u32; 4], fog: [f32; 4], mist: [f32; 4], cloud: [f32; 4], around: [f32; 4], place: [u32; 4] }
 
+/// Mirrors `struct Body`: which thing, and its tint.
+@repr(C) @derive(Copy)
+struct GpuBody { item: u32, tint: u32 }
+
 extern service Native {
     fn mesh(key: u64) -> u32 = "studio_world_mesh"
-    fn mesh_add(key: u64, verts: [Vertex], tris: [u32]) -> u32 = "studio_world_mesh_add"
+    fn mesh_add(key: u64, verts: [Vertex], tris: [u32], kept: u32) -> u32 = "studio_world_mesh_add"
+    fn mesh_moved(key: u64, verts: [Vertex], like: u32) -> u32 = "studio_world_mesh_moved"
+    fn mesh_read(id: u32, mut verts: [Vertex], mut tris: [u32], mut nv: u32, mut nt: u32) = "studio_world_mesh_read"
     fn recipe(key: u64) -> u32 = "studio_world_recipe"
     fn recipe_add(key: u64, n: u32, texels: [f32]) -> u32 = "studio_world_recipe_add"
     fn held(name: [u8], frame: i64, w: u32, h: u32, mut picture: u32, mut stamp: u32) -> u32 = "studio_world_held"
-    fn render(name: [u8], frame: i64, items: [GpuItem], moves: [f32], dials: [f32], lamps: [GpuLamp], eyes: [GpuEye], f: GpuFrame, strength: f32, mut picture: u32, mut stamp: u32) = "studio_world_render"
+    fn render(name: [u8], frame: i64, items: [GpuItem], bodies: [GpuBody], shapes: [u32], moves: [f32], dials: [f32], lamps: [GpuLamp], eyes: [GpuEye], f: GpuFrame, strength: f32, mut picture: u32, mut stamp: u32) = "studio_world_render"
     fn paint(name: [u8], w: u32, h: u32, cmds: [u32], insts: [draw.Inst], fills: [draw.Fill], clips: [draw.Clip], mut stamp: u32) -> u32 = "studio_world_paint"
     fn shader(path: [u8]) -> u32 = "studio_world_shader"
     fn around(path: [u8]) -> u32 = "studio_world_around"
@@ -97,11 +103,58 @@ priv fn baked(g: Grain) -> u32 needs { Native } {
     Native.recipe_add(key, 1024, g.bake(1024))
 }
 
+/// A shape's triangles on the GPU, made there the first time it is asked for. 0 if it has none.
+priv fn resident(s: Shape) -> u32 needs { Native } {
+    let id = Native.mesh(s.key)
+    if id != 0 { return id }
+    if s.make is .Changed { .. } {
+        let (like, verts) = where_now(s)
+        return if like == 0 { 0 } else { Native.mesh_moved(s.key, verts, like) }
+    }
+    if s.make is .Fine { from, step } {
+        let m = read_back(resident(from[0])).fine(step)
+        return Native.mesh_add(s.key, m.verts, m.tris, 0)
+    }
+    let m = s.mesh()
+    Native.mesh_add(s.key, m.verts, m.tris, 0)
+}
+
+/// The shape a changing one started as, and where its corners are now.
+priv fn where_now(s: Shape) -> (u32, Vec<Vertex>) needs { Native } {
+    if s.make is .Changed { from, how } {
+        let (like, verts) = where_now(from[0])
+        let to: Vec<Vertex> = []
+        if how is .Toward { shape, .. } {
+            to = where_now(shape[0]).1
+            if to.len() != verts.len() { Native.fail_("a shape can only turn `toward` one with the same triangles: this one has ${verts.len()} corners, that one ${to.len()}"); return (0, []) }
+        }
+        return (like, how.apply(move verts, to))
+    }
+    let id = resident(s)
+    (id, read_back(id).verts)
+}
+
+priv fn read_back(id: u32) -> Mesh needs { Native } {
+    let m = Mesh.new()
+    if id == 0 { return m }
+    let nv: u32 = 0
+    let nt: u32 = 0
+    Native.mesh_read(id, mut m.verts, mut m.tris, mut nv, mut nt)
+    m.verts = Vec.filled(nv.to_u64(), Vertex { p: math.Vec3.ZERO, n: math.Vec3.ZERO, uv: math.Vec2.ZERO })
+    m.tris = Vec.filled<u32>(nt.to_u64(), 0)
+    Native.mesh_read(id, mut m.verts, mut m.tris, mut nv, mut nt)
+    m
+}
+
 const SEE_CAMERA: u32 = 1
 const SEE_LIGHT: u32 = 2
 const SEE_SHADOW: u32 = 4
 const SEE_GLASS: u32 = 8
 const SEE_DEEP: u32 = 16
+
+priv fn lay(mut moves: Vec<f32>, q: math.Transform) {
+    for a in [q.x_axis, q.y_axis, q.z_axis, q.translation] { moves.push(a.x); moves.push(a.y); moves.push(a.z) }
+}
 
 priv const NONE: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
 priv const NOTHING: [f32; 36] = [
@@ -113,16 +166,18 @@ priv const NOTHING: [f32; 36] = [
 priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h: u32, keys: [Scene], how: Shot) -> draw.Image needs { Native } {
     let s = keys[0]
     let items: Vec<GpuItem> = []
+    let bodies: Vec<GpuBody> = []
+    let shapes: Vec<u32> = []
     let moves: Vec<f32> = []
     let dials: Vec<f32> = []
     let flags: u32 = 0
     for i in 0..s.things.len() {
         let t = s.things[i]
-        let mesh = Native.mesh(t.shape.key)
-        if mesh == 0 {
-            let built_ = t.shape.mesh()
-            mesh = Native.mesh_add(t.shape.key, built_.verts, built_.tris)
-            if mesh == 0 { continue }
+        let mesh = resident(t.shape)
+        if mesh == 0 { continue }
+        for k in keys {
+            let then = resident(k.things[i].shape)
+            shapes.push(if then == 0 { mesh } else { then })
         }
         let m = t.matter
         let clear = m.clear > 0.5
@@ -170,18 +225,23 @@ priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h
             prism: [if clear { m.prism.to_f32() } else { 0.0 }, 0.0, 0.0, 0.0]
         })
         if m.shader.is_some() { for k in keys { if k.things[i].matter.shader is .Some(x) { for q in x.dials { dials.push(q) } } } }
-        for k in keys {
-            let q = k.things[i].m
-            for a in [q.x_axis, q.y_axis, q.z_axis, q.translation] { moves.push(a.x); moves.push(a.y); moves.push(a.z) }
+        let item = items.len().to_u32() - 1
+        if t.crowd.is_empty() {
+            bodies.push(GpuBody { item, tint: 0xFFFFFFFF })
+            for k in keys { lay(mut moves, k.things[i].m) }
+        }
+        for b in 0..t.crowd.len() {
+            bodies.push(GpuBody { item, tint: t.crowd[b].tint })
+            for k in keys { lay(mut moves, k.things[i].crowd[b].m) }
         }
     }
     // The GPU wants something to trace, even when all there is to see is the background
     if items.is_empty() {
         let speck = ball(0.001)
-        let mesh = Native.mesh(speck.key)
-        if mesh == 0 { let m = speck.mesh(); mesh = Native.mesh_add(speck.key, m.verts, m.tris) }
+        let mesh = resident(speck)
         items.push(GpuItem { refs: [mesh, 0, 0, 0], f: NOTHING, maps: [0, 0, 0, 0], more: [0, 0, 0, 0], live: [0, 0, 0, 0], deep: NONE, prism: NONE })
-        for _ in keys { for x in [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] { moves.push(x) } }
+        bodies.push(GpuBody { item: 0, tint: 0 })
+        for _ in keys { shapes.push(mesh); for x in [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] { moves.push(x) } }
     }
     let lamps: Vec<GpuLamp> = []
     for key in keys { for l in key.lamps {
@@ -226,7 +286,7 @@ priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h
     }
     let picture: u32 = 0
     let stamp: u32 = 0
-    Native.render(name, frame, items, moves, dials, lamps, eyes, f, how.denoise.to_f32(), mut picture, mut stamp)
+    Native.render(name, frame, items, bodies, shapes, moves, dials, lamps, eyes, f, how.denoise.to_f32(), mut picture, mut stamp)
     draw.Image.native(picture, wide, tall, stamp)
 }
 

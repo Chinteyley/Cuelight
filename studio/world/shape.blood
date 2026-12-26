@@ -31,6 +31,9 @@ priv enum Make {
     Cap { w: f64, d: f64, h: f64, dish: f64 }
     Board { w: f64, h: f64, t: f64 }
     Built { mesh: Mesh }
+    /// Another shape cut finer, and one with its corners moved. (`from` holds one; a shape can't hold itself.)
+    Fine { from: Vec<Shape>, step: f64 }
+    Changed { from: Vec<Shape>, how: Change }
     /// Already on the GPU, from a file.
     Loaded
 }
@@ -154,6 +157,12 @@ pub fn Shape.mesh(s: Shape) -> Mesh {
         .Cap { w, d, h, dish } => mesh_cap(w, d, h, dish)
         .Board { w, h, t } => mesh_board(w, h, t)
         .Built { mesh } => mesh.clone()
+        .Fine { from, step } => from[0].mesh().fine(step)
+        .Changed { from, how } => {
+            let m = from[0].mesh()
+            let to = if how is .Toward { shape, .. } { shape[0].mesh().verts } else { [] }
+            Mesh { verts: how.apply(move m.verts, to), tris: move m.tris }
+        }
         .Loaded => Mesh.new()
     }
 }
@@ -724,6 +733,41 @@ pub fn Mesh.smooth(move m: Mesh, degrees: f64) -> Mesh {
         }
     }
     out
+}
+
+/// Cuts edges longer than `step` metres in half until none are left. Nothing moves; there is only more to bend.
+pub fn Mesh.fine(move m: Mesh, step: f64) -> Mesh {
+    let limit = step.to_f32()
+    // An edge is cut or not by its length alone, so both triangles along it agree and no gap opens.
+    for _ in 0..12u64 {
+        let tris: Vec<u32> = []
+        let halves: Map<(u32, u32), u32> = Map.new()
+        let cut = false
+        for t in 0..(m.tris.len() / 3) {
+            let c: [u32; 3] = [m.tris[t * 3], m.tris[t * 3 + 1], m.tris[t * 3 + 2]]
+            let h: [u32; 3] = [0, 0, 0]
+            let n: u64 = 0
+            for k in 0..3u64 {
+                let a = m.verts[c[k].to_u64()]
+                let b = m.verts[c[(k + 1) % 3].to_u64()]
+                if a.p.distance(b.p) <= limit { continue }
+                n += 1
+                let key = if c[k] < c[(k + 1) % 3] { (c[k], c[(k + 1) % 3]) } else { (c[(k + 1) % 3], c[k]) }
+                h[k] = halves.lookup(key) ?? 0
+                if h[k] == 0 { h[k] = m.put(a.p.add(b.p).scale(0.5), a.n.add(b.n).normalize_or_zero(), a.uv.lerp(b.uv, 0.5)); halves.insert(key, h[k]) }
+            }
+            cut = cut || n > 0
+            // Turned so that a single cut is on the first edge, and a single whole edge is the last
+            let r: u64 = if n == 1 { if h[0] != 0 { 0 } else if h[1] != 0 { 1 } else { 2 } } else if n == 2 { if h[2] == 0 { 0 } else if h[0] == 0 { 1 } else { 2 } } else { 0 }
+            let (a, b, d) = (c[r], c[(r + 1) % 3], c[(r + 2) % 3])
+            let (x, y, z) = (h[r], h[(r + 1) % 3], h[(r + 2) % 3])
+            let out: Vec<u32> = match n { 0 => [a, b, d], 1 => [a, x, d, x, b, d], 2 => [x, b, y, a, x, y, a, y, d], _ => [a, x, z, x, b, y, z, y, d, x, y, z] }
+            for i in out { tris.push(i) }
+        }
+        m.tris = move tris
+        if !cut { break }
+    }
+    m
 }
 
 /// Splits every triangle in four and rounds the result (Loop subdivision). Edges with one face stay put.

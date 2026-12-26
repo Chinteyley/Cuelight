@@ -121,7 +121,13 @@ pub struct Light {
 @derive(Copy)
 struct Lamp { kind: u32, at: math.Vec3, ex: math.Vec3, ey: math.Vec3, extra: f64, color: math.Vec3, screen: Option<draw.Image>, level: f64, thing: u32, seen: bool, edge: f64 = 0.0 }
 
-struct Thing { shape: Shape, matter: Material, m: math.Transform, catcher: bool = false, lamp: u32 = 0, casts: bool = true }
+/// One of a crowd: where it stands, and a tint over the material's colour.
+@derive(Copy)
+pub struct One { pub place: Place = HERE, pub tint: draw.Color = draw.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }
+@derive(Copy)
+struct Stand { m: math.Transform, tint: u32 }
+
+struct Thing { shape: Shape, matter: Material, m: math.Transform, crowd: Vec<Stand> = [], catcher: bool = false, lamp: u32 = 0, casts: bool = true }
 
 pub struct Scene {
     pub camera: Camera
@@ -139,6 +145,23 @@ pub fn Scene.new(camera: Camera, sky: Sky = Sky {}) -> Scene { Scene { camera, s
 pub fn Scene.add(mut s: Scene, move shape: Shape, matter: Material, where_: Place = HERE) {
     s.things.push(Thing { shape: move shape, matter, m: s.pen.m.mul(where_.m) })
 }
+
+/// Puts the same thing in `n` places, tens of thousands if need be: `each` says where number 0, 1, ... is.
+/// They blur one by one, like any other thing. A [[shader]] sees the number as `p.id`.
+///
+/// ```blood
+/// s.crowd(ball(0.004), plastic(), 20000) { i => One { place: at(x(i), y(i, t), 0.0), tint: hex(0xE5482D) } }
+/// ```
+pub fn Scene.crowd(mut s: Scene, move shape: Shape, matter: Material, n: u64, each: u64 -> One) {
+    if n == 0 { return }
+    let crowd = Vec.with_capacity<Stand>(n)
+    for i in 0..n {
+        let one = each(i)
+        crowd.push(Stand { m: s.pen.m.mul(one.place.m), tint: byte(one.tint.r) | (byte(one.tint.g) << 8) | (byte(one.tint.b) << 16) | 0xFF000000 })
+    }
+    s.things.push(Thing { shape: move shape, matter, m: HERE.m, crowd: move crowd })
+}
+priv fn byte(x: f64) -> u32 { (std.f64.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
 
 /// Everything added inside moves together: a lid with its screen, a box with its flaps.
 pub fn Scene.group(mut s: Scene, where_: Place, build: (mut Scene) -> () fails E) fails E {

@@ -32,18 +32,28 @@ static const char shader_film[] = {
 static const char shader_trace[] = {
 #embed "trace.metal"
     , 0};
+static const char shader_change[] = {
+#embed "change.metal"
+    , 0};
 static const char shader_denoise[] = {
 #embed "denoise.metal"
     , 0};
 
 typedef struct { uint64_t vertices, triangles, slots; } MeshRef;
 typedef struct { MTLResourceID color, slope, extra, coat; } RecipeRef;
-typedef struct { MTLResourceID accel; uint64_t items, meshes, lamps, eyes, pics, recipes, frame, glows, picks, dials, cells; MTLResourceID around; } WorldRef;
+typedef struct { MTLResourceID accel; uint64_t items, bodies, meshes, lamps, eyes, pics, recipes, frame, glows, picks, dials, cells; MTLResourceID around; } WorldRef;
 typedef struct { uint32_t step; float samples, strength; uint32_t which; float lit; } Pass;
 
-@interface Mesh3 : NSObject { @public id<MTLBuffer> v, t, slots; id<MTLAccelerationStructure> accel; double area; }
+// `seen` is the last render that wanted it; `kept` ones can't be made again, so they stay.
+@interface Mesh3 : NSObject { @public id<MTLBuffer> v, t, slots; id<MTLAccelerationStructure> accel; double area; uint32_t seen; bool kept, borrowed; }
 @end
 @implementation Mesh3
+@end
+
+// Where a thing whose shape changes is put together, once for each moment of the shutter.
+@interface Limb3 : NSObject { @public id<MTLBuffer> v, room; id<MTLAccelerationStructure> accel; MTLPrimitiveAccelerationStructureDescriptor *how; NSArray<Mesh3 *> *steps; }
+@end
+@implementation Limb3
 @end
 
 @interface Baked : NSObject { @public id<MTLTexture> color, slope, extra, coat; }
@@ -61,7 +71,9 @@ static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
 static NSMutableDictionary<NSString *, id<MTLLibrary>> *libraries; // one per set of films' shaders
 static NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *pipes;
-static NSMutableArray<Mesh3 *> *meshes;
+static NSMutableDictionary<NSNumber *, Mesh3 *> *meshes; // numbers are never used twice
+static NSMutableArray<Limb3 *> *limbs;
+static uint32_t mesh_count, renders;
 static NSMutableDictionary<NSNumber *, NSNumber *> *mesh_by_key;
 static NSMutableArray<Baked *> *recipes;
 static NSMutableDictionary<NSNumber *, NSNumber *> *recipe_by_key;
@@ -114,7 +126,7 @@ static NSString *film_source(NSIndexSet *ids) {
 }
 
 static id<MTLLibrary> compile(NSIndexSet *ids) {
-    return library_of([NSString stringWithFormat:@"%@\n#line 1 \"trace.metal\"\n%s\n#line 1 \"denoise.metal\"\n%s\n", film_source(ids), shader_trace, shader_denoise], @"3D shader: ");
+    return library_of([NSString stringWithFormat:@"%@\n#line 1 \"trace.metal\"\n%s\n#line 1 \"change.metal\"\n%s\n#line 1 \"denoise.metal\"\n%s\n", film_source(ids), shader_trace, shader_change, shader_denoise], @"3D shader: ");
 }
 
 // Pictures belong to one render; meshes, materials and pipelines outlive it.
@@ -135,7 +147,8 @@ static bool wake(void) {
     arounds = [NSMutableArray new];
     for (int k = 0; k < AROUND_PAINTED; k++) [arounds addObject:[Around3 new]];
     around_by_path = [NSMutableDictionary new];
-    meshes = [NSMutableArray new];
+    meshes = [NSMutableDictionary new];
+    limbs = [NSMutableArray new];
     mesh_by_key = [NSMutableDictionary new];
     recipes = [NSMutableArray arrayWithObject:[Baked new]];
     recipe_by_key = [NSMutableDictionary new];
@@ -213,46 +226,113 @@ uint32_t studio_world_around(const uint8_t *path, size_t n) {
 // --- meshes ---------------------------------------------------------------------------------
 
 uint32_t studio_world_mesh(uint64_t key) {
-    @autoreleasepool { return wake() ? mesh_by_key[@(key)].unsignedIntValue : 0; } // ids start at 1
+    @autoreleasepool {
+        uint32_t id = wake() ? mesh_by_key[@(key)].unsignedIntValue : 0; // numbers start at 1
+        if (id) meshes[@(id)]->seen = renders;
+        return id;
+    }
 }
 
-uint32_t studio_world_mesh_add(uint64_t key, const struct Vertex *v, size_t nv, const uint32_t *t, size_t nt) {
+static uint32_t enter(uint64_t key, Mesh3 *m) {
+    m->seen = renders;
+    meshes[@(++mesh_count)] = m;
+    mesh_by_key[@(key)] = @(mesh_count);
+    return mesh_count;
+}
+
+uint32_t studio_world_mesh_add(uint64_t key, const struct Vertex *v, size_t nv, const uint32_t *t, size_t nt, uint32_t kept) {
     @autoreleasepool {
         if (!wake() || nt < 3) return 0;
         Mesh3 *m = [Mesh3 new];
         m->v = [device newBufferWithBytes:v length:nv * sizeof *v options:MTLResourceStorageModeShared];
         m->t = [device newBufferWithBytes:t length:nt * 4 options:MTLResourceStorageModeShared];
-        MTLAccelerationStructureTriangleGeometryDescriptor *g = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
-        g.vertexBuffer = m->v;
-        g.vertexStride = sizeof *v;
-        g.vertexFormat = MTLAttributeFormatFloat3;
-        g.indexBuffer = m->t;
-        g.indexType = MTLIndexTypeUInt32;
-        g.triangleCount = nt / 3;
-        g.opaque = YES;
-        MTLPrimitiveAccelerationStructureDescriptor *d = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
-        d.geometryDescriptors = @[ g ];
-        MTLAccelerationStructureSizes size = [device accelerationStructureSizesWithDescriptor:d];
-        id<MTLAccelerationStructure> big = [device newAccelerationStructureWithSize:size.accelerationStructureSize];
-        id<MTLBuffer> room = [device newBufferWithLength:MAX(size.buildScratchBufferSize, 16) options:MTLResourceStorageModePrivate];
-        id<MTLBuffer> small = [device newBufferWithLength:8 options:MTLResourceStorageModeShared];
-        id<MTLCommandBuffer> cb = [queue commandBuffer];
-        id<MTLAccelerationStructureCommandEncoder> e = [cb accelerationStructureCommandEncoder];
-        [e buildAccelerationStructure:big descriptor:d scratchBuffer:room scratchBufferOffset:0];
-        [e writeCompactedAccelerationStructureSize:big toBuffer:small offset:0 sizeDataType:MTLDataTypeULong];
-        [e endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
-        m->accel = [device newAccelerationStructureWithSize:*(uint64_t *)small.contents];
-        cb = [queue commandBuffer];
-        e = [cb accelerationStructureCommandEncoder];
-        [e copyAndCompactAccelerationStructure:big toAccelerationStructure:m->accel];
-        [e endEncoding];
-        [cb commit];
-        [meshes addObject:m];
-        mesh_by_key[@(key)] = @(meshes.count);
-        return (uint32_t)meshes.count;
+        m->kept = kept;
+        return enter(key, m);
     }
+}
+
+// The same triangles as mesh `like`, with their corners somewhere else.
+uint32_t studio_world_mesh_moved(uint64_t key, const struct Vertex *v, size_t nv, uint32_t like) {
+    @autoreleasepool {
+        Mesh3 *from = meshes[@(like)];
+        if (!from || nv * sizeof *v != from->v.length) return 0;
+        Mesh3 *m = [Mesh3 new];
+        m->v = [device newBufferWithBytes:v length:nv * sizeof *v options:MTLResourceStorageModeShared];
+        m->t = from->t;
+        m->borrowed = true;
+        return enter(key, m);
+    }
+}
+
+// Copies a mesh back out, as much as there is room for, and says how big it is.
+void studio_world_mesh_read(uint32_t id, struct Vertex *v, size_t nv, uint32_t *t, size_t nt, uint32_t *verts, uint32_t *corners) {
+    @autoreleasepool {
+        Mesh3 *m = meshes[@(id)];
+        *verts = (uint32_t)(m->v.length / sizeof *v);
+        *corners = (uint32_t)(m->t.length / 4);
+        if (nv) memcpy(v, m->v.contents, MIN(nv * sizeof *v, m->v.length));
+        if (nt) memcpy(t, m->t.contents, MIN(nt * 4, m->t.length));
+    }
+}
+
+static MTLPrimitiveAccelerationStructureDescriptor *triangles(id<MTLBuffer> v, id<MTLBuffer> t) {
+    MTLAccelerationStructureTriangleGeometryDescriptor *g = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
+    g.vertexBuffer = v;
+    g.vertexStride = sizeof(struct Vertex);
+    g.vertexFormat = MTLAttributeFormatFloat3;
+    g.indexBuffer = t;
+    g.indexType = MTLIndexTypeUInt32;
+    g.triangleCount = t.length / 12;
+    g.opaque = YES;
+    MTLPrimitiveAccelerationStructureDescriptor *d = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
+    d.geometryDescriptors = @[ g ];
+    return d;
+}
+
+static id<MTLAccelerationStructure> accel_of(Mesh3 *m) {
+    if (m->accel) return m->accel;
+    MTLPrimitiveAccelerationStructureDescriptor *d = triangles(m->v, m->t);
+    MTLAccelerationStructureSizes size = [device accelerationStructureSizesWithDescriptor:d];
+    id<MTLAccelerationStructure> big = [device newAccelerationStructureWithSize:size.accelerationStructureSize];
+    id<MTLBuffer> room = [device newBufferWithLength:MAX(size.buildScratchBufferSize, 16) options:MTLResourceStorageModePrivate];
+    id<MTLBuffer> small = [device newBufferWithLength:8 options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLAccelerationStructureCommandEncoder> e = [cb accelerationStructureCommandEncoder];
+    [e buildAccelerationStructure:big descriptor:d scratchBuffer:room scratchBufferOffset:0];
+    [e writeCompactedAccelerationStructureSize:big toBuffer:small offset:0 sizeDataType:MTLDataTypeULong];
+    [e endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    m->accel = [device newAccelerationStructureWithSize:*(uint64_t *)small.contents];
+    cb = [queue commandBuffer];
+    e = [cb accelerationStructureCommandEncoder];
+    [e copyAndCompactAccelerationStructure:big toAccelerationStructure:m->accel];
+    [e endEncoding];
+    [cb commit];
+    return m->accel;
+}
+
+// A shape that changes is a new mesh every frame. Past a budget the ones unused for longest go; anything
+// that comes back later is made again.
+static void tidy_meshes(void) {
+    size_t held = 0;
+    for (Mesh3 *m in meshes.allValues) held += m->v.length + (m->borrowed ? 0 : m->t.length) + m->accel.size;
+    if (held < 192 << 20) return;
+    NSArray<NSNumber *> *old = [meshes keysSortedByValueUsingComparator:^(Mesh3 *a, Mesh3 *b) { return a->seen < b->seen ? NSOrderedAscending : a->seen > b->seen ? NSOrderedDescending : NSOrderedSame; }];
+    NSMutableSet<NSNumber *> *gone = [NSMutableSet new];
+    for (NSNumber *id in old) {
+        Mesh3 *m = meshes[id];
+        if (m->seen + 1 >= renders || held < 128 << 20) break;
+        if (m->kept) continue;
+        held -= m->v.length + (m->borrowed ? 0 : m->t.length) + m->accel.size;
+        [meshes removeObjectForKey:id];
+        [gone addObject:id];
+    }
+    for (NSNumber *key in mesh_by_key.allKeys) if ([gone containsObject:mesh_by_key[key]]) [mesh_by_key removeObjectForKey:key];
+}
+
+static bool same_triangles(Mesh3 *a, Mesh3 *b) {
+    return a->v.length == b->v.length && a->t.length == b->t.length && (a->t == b->t || memcmp(a->t.contents, b->t.contents, a->t.length) == 0);
 }
 
 // The odds of picking each triangle so that every bit of the surface is as likely (Vose's alias method).
@@ -435,29 +515,59 @@ static float at_time(const float *steps, size_t stride, uint32_t keys, float t) 
     return steps[a * stride] + (steps[b * stride] - steps[a * stride]) * (k - (float)a);
 }
 
-// Everything in its place at time `t` of the shutter, 0 to 1.
-static id<MTLAccelerationStructure> place(id<MTLCommandBuffer> cb, NSArray *parts, const struct Item *items, size_t ni, const float *moves, uint32_t keys, float t) {
-    id<MTLBuffer> list = [device newBufferWithLength:ni * sizeof(MTLAccelerationStructureInstanceDescriptor) options:MTLResourceStorageModeShared];
+// Everything in its place at time `t` of the shutter, 0 to 1. `part` says which of `parts` a thing is.
+static MTLInstanceAccelerationStructureDescriptor *placed(NSArray *parts, const uint32_t *part, const struct Item *items, const struct Body *bodies, size_t nb, const float *moves, uint32_t keys, float t) {
+    id<MTLBuffer> list = [device newBufferWithLength:nb * sizeof(MTLAccelerationStructureInstanceDescriptor) options:MTLResourceStorageModeShared];
     MTLAccelerationStructureInstanceDescriptor *q = list.contents;
-    for (size_t i = 0; i < ni; i++) {
+    float k = t * (float)(keys - 1);
+    uint32_t a = MIN((uint32_t)k, keys - 1), b = MIN(a + 1, keys - 1);
+    k -= (float)a;
+    for (size_t i = 0; i < nb; i++) {
+        const struct Item *it = items + bodies[i].item;
         q[i] = (MTLAccelerationStructureInstanceDescriptor){
             .options = MTLAccelerationStructureInstanceOptionOpaque | MTLAccelerationStructureInstanceOptionDisableTriangleCulling,
-            .mask = items[i].refs.z, .accelerationStructureIndex = items[i].refs.x - 1};
-        for (int c = 0; c < 4; c++) for (int r = 0; r < 3; r++)
-            q[i].transformationMatrix.columns[c].elements[r] = at_time(moves + i * keys * 12 + c * 3 + r, 12, keys, t);
+            .mask = it->refs.z, .accelerationStructureIndex = part[bodies[i].item]};
+        const float *x = moves + (i * keys + a) * 12, *y = moves + (i * keys + b) * 12;
+        float *to = (float *)&q[i].transformationMatrix;
+        for (int c = 0; c < 12; c++) to[c] = x[c] + (y[c] - x[c]) * k;
     }
     MTLInstanceAccelerationStructureDescriptor *d = [MTLInstanceAccelerationStructureDescriptor descriptor];
     d.instancedAccelerationStructures = parts;
-    d.instanceCount = ni;
+    d.instanceCount = nb;
     d.instanceDescriptorBuffer = list;
-    MTLAccelerationStructureSizes size = [device accelerationStructureSizesWithDescriptor:d];
-    id<MTLAccelerationStructure> top = [device newAccelerationStructureWithSize:size.accelerationStructureSize];
-    id<MTLBuffer> room = [device newBufferWithLength:MAX(size.buildScratchBufferSize, 16) options:MTLResourceStorageModePrivate];
-    id<MTLAccelerationStructureCommandEncoder> e = [cb accelerationStructureCommandEncoder];
-    for (id<MTLAccelerationStructure> m in parts) [e useResource:m usage:MTLResourceUsageRead];
-    [e buildAccelerationStructure:top descriptor:d scratchBuffer:room scratchBufferOffset:0];
+    return d;
+}
+
+// Puts a changing thing together as it is at time `t`.
+static void shape_at(id<MTLCommandBuffer> cb, Limb3 *l, float t) {
+    float k = t * (float)(l->steps.count - 1);
+    NSUInteger a = MIN((NSUInteger)k, l->steps.count - 1), b = MIN(a + 1, l->steps.count - 1);
+    k -= (float)a;
+    id<MTLComputePipelineState> p = pipeline(@"between_shapes");
+    if (!p) return;
+    id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+    [e setComputePipelineState:p];
+    [e setBuffer:l->steps[a]->v offset:0 atIndex:0];
+    [e setBuffer:l->steps[b]->v offset:0 atIndex:1];
+    [e setBuffer:l->v offset:0 atIndex:2];
+    [e setBytes:&k length:4 atIndex:3];
+    [e dispatchThreads:MTLSizeMake(l->v.length / sizeof(struct Vertex), 1, 1) threadsPerThreadgroup:MTLSizeMake(p.threadExecutionWidth, 1, 1)];
     [e endEncoding];
-    return top;
+}
+
+// Limb number `n`, with room for these steps.
+static Limb3 *limb(NSUInteger n, NSArray<Mesh3 *> *steps) {
+    if (n == limbs.count) [limbs addObject:[Limb3 new]];
+    Limb3 *l = limbs[n];
+    l->steps = steps;
+    if (l->v.length != steps[0]->v.length) l->v = [device newBufferWithLength:steps[0]->v.length options:MTLResourceStorageModePrivate];
+    l->how = triangles(l->v, steps[0]->t);
+    l->how.usage = MTLAccelerationStructureUsageRefit;
+    MTLAccelerationStructureSizes size = [device accelerationStructureSizesWithDescriptor:l->how];
+    if (l->accel.size < size.accelerationStructureSize) l->accel = [device newAccelerationStructureWithSize:size.accelerationStructureSize];
+    size_t room = MAX(MAX(size.buildScratchBufferSize, size.refitScratchBufferSize), 16);
+    if (l->room.length < room) l->room = [device newBufferWithLength:room options:MTLResourceStorageModePrivate];
+    return l;
 }
 
 // The lamps at time `t`: a turning screen carries its light along.
@@ -482,18 +592,26 @@ static double lit_by_lamps(const struct Lamp *lamps, size_t nl, const struct Fra
     return sum;
 }
 
-// Everything that glows without being a lamp, where it is at time `t`, and per item how many samples look for it.
-static size_t glowing(const struct Item *items, size_t ni, const float *moves, uint32_t keys, float t, __strong id<MTLBuffer> *list, __strong id<MTLBuffer> *picks, double *light) {
+static float tint_of(uint32_t tint, int c) {
+    float x = (float)(tint >> (8 * c) & 255) / 255;
+    return x <= 0.04045f ? x / 12.92f : powf((x + 0.055f) / 1.055f, 2.4f);
+}
+
+// Everything that glows without being a lamp, where it is at time `t`, and per body how many samples look for it.
+static size_t glowing(const struct Item *items, const struct Body *bodies, size_t nb, const float *moves, uint32_t keys, float t, __strong id<MTLBuffer> *list, __strong id<MTLBuffer> *picks, double *light) {
     NSMutableData *all = [NSMutableData new];
-    NSMutableData *per = [NSMutableData dataWithLength:MAX(ni, 1) * 4];
+    NSMutableData *per = [NSMutableData dataWithLength:MAX(nb, 1) * 4];
     double sum = 0;
-    for (size_t i = 0; i < ni; i++) {
-        const struct Matter *m = &items[i].matter;
-        float level = simd_dot(m->glow.xyz, (simd_float3){0.2126f, 0.7152f, 0.0722f});
-        if (level <= 0 || m->more.z || !(items[i].refs.z & SEE_LIGHT)) continue;
-        Mesh3 *mesh = meshes[items[i].refs.x - 1];
+    for (size_t i = 0; i < nb; i++) {
+        const struct Item *it = items + bodies[i].item;
+        const struct Matter *m = &it->matter;
+        if (simd_reduce_max(m->glow.xyz) <= 0 || m->more.z || !(it->refs.z & SEE_LIGHT)) continue;
+        Mesh3 *mesh = meshes[@(it->refs.x)];
         weigh(mesh);
-        struct Glow g = {.light = m->glow, .refs = {(uint32_t)i, items[i].refs.x, (uint32_t)(mesh->t.length / 12), items[i].refs.w & ITEM_THIN ? GLOW_BOTH : 0}};
+        // Its mesh is filled in by the caller, who knows where that is in this frame's list.
+        struct Glow g = {.light = m->glow, .refs = {bodies[i].item, 0, (uint32_t)(mesh->t.length / 12), (it->refs.w & ITEM_THIN ? GLOW_BOTH : 0) | (uint32_t)(i << 8)}};
+        for (int c = 0; c < 3; c++) g.light[c] *= tint_of(bodies[i].tint, c);
+        float level = simd_dot(g.light.xyz, (simd_float3){0.2126f, 0.7152f, 0.0722f});
         float at[12];
         for (int c = 0; c < 12; c++) at[c] = at_time(moves + i * keys * 12 + c, 12, keys, t);
         g.x.xyz = (simd_float3){at[0], at[1], at[2]}; g.y.xyz = (simd_float3){at[3], at[4], at[5]};
@@ -512,7 +630,7 @@ static size_t glowing(const struct Item *items, size_t ni, const float *moves, u
         before = g[k].y.w;
         g[k].y.w = k + 1 == n ? 1 : before / (float)sum;
         g[k].x.w = n > GLOW_MOST ? GLOW_MOST * mine : 1;
-        ((float *)per.mutableBytes)[g[k].refs.x] = g[k].x.w;
+        ((float *)per.mutableBytes)[g[k].refs.w >> 8] = g[k].x.w;
     }
     if (light) *light = sum;
     *list = shared_bytes(all.bytes, all.length);
@@ -521,8 +639,9 @@ static size_t glowing(const struct Item *items, size_t ni, const float *moves, u
 }
 
 // `dials` holds what the films' shaders are given, `keys` rows of `DIALS` for each thing that has one.
-// `moves` holds `keys` rows-of-12 object-to-world matrices per item; `lamps` the whole list per key.
-void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const struct Item *items, size_t ni, const float *moves, size_t nm,
+// A thing may stand in many places: `bodies` lists them all, thing by thing, and `moves` holds `keys`
+// rows-of-12 object-to-world matrices for each. `shapes` is each thing's mesh per key, `lamps` the whole list per key.
+void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const struct Item *items, size_t ni, const struct Body *bodies, size_t nb, const uint32_t *shapes, size_t ns, const float *moves, size_t nm,
                          const float *dials, size_t nd, const struct Lamp *lamps, size_t all, const struct Eye *eyes, size_t ne, const struct Frame *f,
                          float strength, uint32_t *picture, uint32_t *stamp) {
     @autoreleasepool {
@@ -536,6 +655,8 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
 
         // The same world as last time is the same picture.
         NSMutableData *drawn = [NSMutableData dataWithBytes:items length:ni * sizeof *items];
+        [drawn appendBytes:bodies length:nb * sizeof *bodies];
+        [drawn appendBytes:shapes length:ns * 4];
         [drawn appendBytes:moves length:nm * 4];
         [drawn appendBytes:dials length:nd * 4];
         [drawn appendBytes:lamps length:all * sizeof *lamps];
@@ -545,13 +666,14 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         if (s->ready && [s->drawn isEqualToData:drawn]) { s->frame = frame; *picture = s->picture; *stamp = s->stamp; return; }
 
         bool moving = false;
-        for (size_t i = 0; i < ni && !moving; i++)
+        for (size_t i = 0; i < ns && !moving; i++) moving = shapes[i] != shapes[i / keys * keys];
+        for (size_t i = 0; i < nb && !moving; i++)
             for (uint32_t k = 1; k < keys && !moving; k++) moving = memcmp(moves + i * keys * 12, moves + (i * keys + k) * 12, 48) != 0;
         for (uint32_t k = 1; k < keys && !moving; k++) moving = memcmp(lamps, lamps + k * nl, nl * sizeof *lamps) != 0;
         for (size_t i = 0; i + DIALS < nd && !moving; i += DIALS) moving = i / DIALS % keys + 1 < keys && memcmp(dials + i, dials + i + DIALS, DIALS * 4) != 0;
         id<MTLBuffer> b_glows, b_picks;
         double given = 0;
-        size_t glows = glowing(items, ni, moves, keys, 0, &b_glows, &b_picks, &given);
+        size_t glows = glowing(items, bodies, nb, moves, keys, 0, &b_glows, &b_picks, &given);
         // Bounces are aimed at what glows only where it matters: beside strong lamps they are better spent elsewhere.
         uint32_t aim = glows ? (uint32_t)(50 * MIN(MAX(given / MAX(lit_by_lamps(lamps, nl, f), 1e-9) - 0.002, 0) / 0.008, 1)) : 0;
         NSMutableIndexSet *shading = [NSMutableIndexSet new];
@@ -570,19 +692,55 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         if (!trace) return;
         [last waitUntilCompleted]; // the sums are shared between frames, and so is this Mac
 
-        NSMutableArray<id<MTLAccelerationStructure>> *parts = [NSMutableArray new];
-        for (Mesh3 *m in meshes) [parts addObject:m->accel];
+        // --- shapes: the ones this shot uses, each in one place in the list
+        renders++;
+        NSMutableArray<Mesh3 *> *sorts = [NSMutableArray new];
+        NSMutableArray<Limb3 *> *changing = [NSMutableArray new];
+        NSMutableDictionary<NSNumber *, NSNumber *> *sort_of = [NSMutableDictionary new];
+        NSMutableData *which_ = [NSMutableData dataWithLength:ni * 4];
+        uint32_t *which = which_.mutableBytes; // a changing thing counts from the end of `sorts`
+        for (size_t i = 0; i < ni; i++) {
+            NSMutableArray<Mesh3 *> *steps = [NSMutableArray new];
+            bool changes = false;
+            for (uint32_t k = 0; k < keys; k++) {
+                Mesh3 *m = meshes[@(shapes[i * keys + k])];
+                m->seen = renders;
+                [steps addObject:m];
+                changes = changes || (m != steps[0] && same_triangles(m, steps[0]));
+            }
+            for (uint32_t k = 1; k < keys && changes; k++) changes = same_triangles(steps[k], steps[0]);
+            if (changes && !blank) { which[i] = ~(uint32_t)changing.count; [changing addObject:limb(changing.count, steps)]; continue; }
+            NSNumber *id = @(shapes[i * keys]);
+            if (!sort_of[id]) { sort_of[id] = @(sorts.count); [sorts addObject:steps[0]]; }
+            which[i] = sort_of[id].unsignedIntValue;
+        }
+        while (limbs.count > changing.count) [limbs removeLastObject];
+        tidy_meshes();
+        for (size_t i = 0; i < ni; i++) if ((int32_t)which[i] < 0) which[i] = (uint32_t)sorts.count + ~which[i];
 
         // --- what it is made of
-        id<MTLBuffer> b_items = shared_bytes(items, ni * sizeof *items), b_eyes = shared_bytes(eyes, ne * sizeof *eyes);
-        id<MTLBuffer> b_meshes = [device newBufferWithLength:(meshes.count + 1) * sizeof(MeshRef) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> b_items = shared_bytes(items, ni * sizeof *items), b_eyes = shared_bytes(eyes, ne * sizeof *eyes), b_bodies = shared_bytes(bodies, nb * sizeof *bodies);
+        struct Item *own = b_items.contents;
+        for (size_t i = 0; i < ni; i++) own[i].refs.x = which[i];
+        for (size_t i = nb; i-- > 0;) own[bodies[i].item].matter.live.z = (uint32_t)i;
+        id<MTLBuffer> b_meshes = [device newBufferWithLength:(sorts.count + changing.count) * sizeof(MeshRef) options:MTLResourceStorageModeShared];
         MeshRef *mr = b_meshes.contents;
         NSMutableArray<id<MTLResource>> *used = [NSMutableArray new];
-        for (NSUInteger k = 0; k < meshes.count; k++) {
-            mr[k + 1] = (MeshRef){meshes[k]->v.gpuAddress, meshes[k]->t.gpuAddress, meshes[k]->slots.gpuAddress};
-            if (meshes[k]->slots) [used addObject:meshes[k]->slots];
-            [used addObjectsFromArray:@[ meshes[k]->v, meshes[k]->t, meshes[k]->accel ]];
+        NSMutableArray<id<MTLAccelerationStructure>> *parts = [NSMutableArray new];
+        for (Mesh3 *m in sorts) {
+            if (!blank) [parts addObject:accel_of(m)];
+            *mr++ = (MeshRef){m->v.gpuAddress, m->t.gpuAddress, m->slots.gpuAddress};
+            if (m->slots) [used addObject:m->slots];
+            [used addObjectsFromArray:@[ m->v, m->t ]];
         }
+        for (Limb3 *l in changing) {
+            Mesh3 *m = l->steps[0];
+            [parts addObject:l->accel];
+            *mr++ = (MeshRef){l->v.gpuAddress, m->t.gpuAddress, m->slots.gpuAddress};
+            if (m->slots) [used addObject:m->slots];
+            [used addObjectsFromArray:@[ l->v, m->t ]];
+        }
+        [used addObjectsFromArray:parts];
         uint32_t most = 0;
         NSMutableSet<NSNumber *> *want = [NSMutableSet new];
         #define WANT(i) do { uint32_t i_ = (i); if (i_) { [want addObject:@(i_)]; most = MAX(most, i_); } } while (0)
@@ -601,7 +759,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
             ((RecipeRef *)b_recipes.contents)[k] = (RecipeRef){b->color.gpuResourceID, b->slope.gpuResourceID, b->extra.gpuResourceID, b->coat.gpuResourceID};
             [used addObjectsFromArray:@[ b->color, b->slope, b->extra, b->coat ]];
         }
-        [used addObjectsFromArray:@[ b_items, b_eyes, b_meshes, b_pics, b_recipes ]];
+        [used addObjectsFromArray:@[ b_items, b_bodies, b_eyes, b_meshes, b_pics, b_recipes ]];
         if (around) [used addObjectsFromArray:@[ around->picture, around->cells ]];
 
         if (blank) {
@@ -631,17 +789,36 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
 
         // While the shutter is open a moving scene is drawn at up to 16 moments, one per dispatch.
         uint32_t total = f->count.z, turns = moving ? MIN(total, 16) : MAX((total + f->seed.z - 1) / f->seed.z, 1);
-        // Build them all first: a build that overlaps tracing slows the tracing down several times.
-        NSMutableArray<id<MTLAccelerationStructure>> *tops = [NSMutableArray new];
-        id<MTLCommandBuffer> builds = [queue commandBuffer];
-        for (uint32_t turn = 0; turn < (moving ? turns : 1); turn++) [tops addObject:place(builds, parts, items, ni, moves, keys, moving ? (turn + 0.5f) / turns : 0)];
-        [builds commit];
+        // Everything is put in place again for each, in the same room, so a build never overlaps with tracing
+        // (that slows the tracing down several times).
+        id<MTLAccelerationStructure> top = nil;
+        id<MTLBuffer> room = nil;
         for (uint32_t turn = 0; turn < turns; turn++) {
             // One submission each, so the display and other apps get their time on the GPU.
             id<MTLCommandBuffer> cb = [queue commandBuffer];
-            id<MTLAccelerationStructure> top = tops[moving ? turn : 0];
+            if (moving || turn == 0) {
+                float t = moving ? (turn + 0.5f) / turns : 0;
+                MTLInstanceAccelerationStructureDescriptor *d = placed(parts, which, items, bodies, nb, moves, keys, t);
+                if (!top) {
+                    MTLAccelerationStructureSizes size = [device accelerationStructureSizesWithDescriptor:d];
+                    top = [device newAccelerationStructureWithSize:size.accelerationStructureSize];
+                    room = [device newBufferWithLength:MAX(size.buildScratchBufferSize, 16) options:MTLResourceStorageModePrivate];
+                }
+                for (Limb3 *l in changing) shape_at(cb, l, t);
+                id<MTLAccelerationStructureCommandEncoder> e = [cb accelerationStructureCommandEncoder];
+                for (Limb3 *l in changing) {
+                    if (turn == 0) [e buildAccelerationStructure:l->accel descriptor:l->how scratchBuffer:l->room scratchBufferOffset:0];
+                    else [e refitAccelerationStructure:l->accel descriptor:l->how destination:nil scratchBuffer:l->room scratchBufferOffset:0];
+                }
+                [e endEncoding];
+                e = [cb accelerationStructureCommandEncoder];
+                for (id<MTLAccelerationStructure> m in parts) [e useResource:m usage:MTLResourceUsageRead];
+                [e buildAccelerationStructure:top descriptor:d scratchBuffer:room scratchBufferOffset:0];
+                [e endEncoding];
+            }
             id<MTLBuffer> b_lamps = between(lamps, nl, keys, moving ? (turn + 0.5f) / turns : 0);
-            if (glows && moving) glowing(items, ni, moves, keys, (turn + 0.5f) / turns, &b_glows, &b_picks, NULL);
+            if (glows && moving) glowing(items, bodies, nb, moves, keys, (turn + 0.5f) / turns, &b_glows, &b_picks, NULL);
+            for (size_t k = 0; k < glows; k++) { struct Glow *g = (struct Glow *)b_glows.contents + k; g->refs.y = which[g->refs.x]; }
             id<MTLBuffer> now_glows = b_glows, now_picks = b_picks, b_dials = [device newBufferWithLength:MAX(nd / keys, 1) * 4 options:MTLResourceStorageModeShared];
             for (size_t i = 0; i < nd / keys; i++) ((float *)b_dials.contents)[i] = at_time(dials + i / DIALS * keys * DIALS + i % DIALS, DIALS, keys, moving ? (turn + 0.5f) / turns : 0);
             struct Frame g = *f;
@@ -653,7 +830,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
             g.ground.w = moving ? (float)turn / turns : 0;
             g.back.w = moving ? 1.0f / turns : 1;
             id<MTLBuffer> b_frame = shared_bytes(&g, sizeof g);
-            WorldRef r = {top.gpuResourceID, b_items.gpuAddress, b_meshes.gpuAddress, b_lamps.gpuAddress, b_eyes.gpuAddress, b_pics.gpuAddress, b_recipes.gpuAddress, b_frame.gpuAddress, now_glows.gpuAddress, now_picks.gpuAddress, b_dials.gpuAddress, around ? around->cells.gpuAddress : 0, around ? around->picture.gpuResourceID : (MTLResourceID){0}};
+            WorldRef r = {top.gpuResourceID, b_items.gpuAddress, b_bodies.gpuAddress, b_meshes.gpuAddress, b_lamps.gpuAddress, b_eyes.gpuAddress, b_pics.gpuAddress, b_recipes.gpuAddress, b_frame.gpuAddress, now_glows.gpuAddress, now_picks.gpuAddress, b_dials.gpuAddress, around ? around->cells.gpuAddress : 0, around ? around->picture.gpuResourceID : (MTLResourceID){0}};
             id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
             [e setComputePipelineState:trace];
             [e setBytes:&r length:sizeof r atIndex:0];
