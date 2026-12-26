@@ -51,9 +51,9 @@ static uint owen(uint x, uint seed) { // on reversed bits
 }
 static uint shuffle(uint x, uint seed) { return reverse_bits(owen(reverse_bits(x), seed)); }
 static uint sobol1(uint i) { // second dimension, already bit-reversed on the way out
-    uint r = 0;
-    for (uint v = 0x80000000u; i; i >>= 1, v ^= v >> 1) if (i & 1) r ^= v;
-    return r;
+    uint r = reverse_bits(i); // Pascal's triangle, folded in halves
+    r ^= r << 16; r ^= (r & 0x00FF00FF) << 8; r ^= (r & 0x0F0F0F0F) << 4; r ^= (r & 0x33333333) << 2;
+    return r ^ (r & 0x55555555) << 1;
 }
 static uint spread(uint x) {
     x &= 0xFFFF; x = (x | x << 8) & 0x00FF00FF; x = (x | x << 4) & 0x0F0F0F0F; x = (x | x << 2) & 0x33333333;
@@ -784,12 +784,18 @@ static float fresnel(float c, float eta) { // eta: outside over inside, along th
 
 struct Sums { float4 diff, spec, clean, albedo, gloss, normal, lit_albedo, lit_gloss; float2 catcher; float catch_cover, heft; float4 fog; };
 
-static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
-    constant Frame &f = w.f;
-    uint morton = spread(px.x) | spread(px.y) << 1;
-    // One of every few, alternately early and late among them, so what moves is lit over the whole shutter
+// One of every few, alternately early and late among them, so what moves is lit over the whole shutter
+static bool gathers(constant Frame &f, uint n) {
     uint mine = n / f.pace.x;
-    bool gather = n == min(mine * f.pace.x + (f.pace.x > 1 ? 1 + mine % 2 : 0), f.count.z - 1);
+    return n == min(mine * f.pace.x + (f.pace.x > 1 ? 1 + mine % 2 : 0), f.count.z - 1);
+}
+
+// Follows sample `n`. One that only looks (`LOOK`) is compiled by itself, without all that light needs.
+// It answers true, having added nothing, when it meets something clear: that takes a full one.
+template <bool LOOK> static bool path(constant World &w, uint2 px, uint n, thread Sums &z) {
+    constant Frame &f = w.f;
+    uint morton = spread(px.x) | spread(px.y) << 1, mine = n / f.pace.x;
+    bool gather = !LOOK && gathers(f, n);
     Rand q = {morton * f.count.z + n, f.seed.x, 0};
     float2 u0 = q.two(), u1 = q.two(), u2 = q.two();
     // A Gaussian pixel: crisp, with no ringing on hard edges.
@@ -864,7 +870,7 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
             float end = hit_lamp >= 0 ? far : h.type == intersection_type::none ? 1e9 : h.distance, foggy = min(end, max(f.around.z - gone, 0.0));
             gone += end;
             Rand mist = {q.index, f.seed.x, 120 + 4 * through};
-            if (clear && foggy > 0) { // behind glass every sample gathers
+            if (!LOOK && clear && foggy > 0) { // behind glass every sample gathers
                 if (gather || !first) { float3 c_ = thr * fog_light(w, mist, o, d, foggy); float l_ = luma(c_); z.fog += float4(c_, l_ * l_); }
             }
             float left = exp(-fog_along(f, o, d, foggy, mist.two().x));
@@ -912,7 +918,7 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
                 z.catch_cover += air;
                 z.clean.a += 1 - air;
                 z.normal += float4(s.n, h.distance);
-                return;
+                return false;
             } else {
                 // Light that would arrive, and light that does. Their ratio is the shadow.
                 float3 p = lift(s.p, s.ng);
@@ -946,10 +952,11 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
                 z.catch_cover += air;
                 z.clean.a += 1 - air;
                 z.normal += float4(s.n, h.distance);
-                return;
+                return false;
             }
         }
 
+        if (LOOK && s.trans > 0.5) return true;
         if (any(s.glow > 0)) {
             float weight = 1;
             uint which = w.items[s.item].matter.more.z;
@@ -967,7 +974,7 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
             z.gloss += float4(s.trans > 0.5 ? float3(1) : k.spec_albedo, min(s.coat > 0.05 ? s.coat_rough : s.rough, s.rough));
             z.normal += float4(s.n, h.distance);
             bool clear = s.trans > 0.5;
-            if (!gather && !clear) return;
+            if (LOOK || (!gather && !clear)) return false;
             // What shows through glass has no guides to denoise it by, so there every sample gathers.
             float part = clear ? 1.0 / f.pace.x : 1;
             if (clear) { q = {morton * f.count.z + n, f.seed.x, 90}; ub = q.two(); ul = q.two(); uc = q.two(); thr *= part; z.heft = f.pace.x; }
@@ -1005,7 +1012,7 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
                         if (n > 6) { if (r.two().x > go) break; left /= go; }
                     }
                 }
-                if (!out) return;
+                if (!out) return false;
                 thr *= left * (1 - luma(k.spec_albedo)) / k.diff;
                 s = surface(w, h, o, d, width, 2, nullptr);
                 if (s.back) { s.ng = -s.ng; s.n = -s.n; s.p = s.on; }
@@ -1146,6 +1153,7 @@ static void path(constant World &w, uint2 px, uint n, thread Sums &z) {
             thr /= keep;
         }
     }
+    return false;
 }
 
 // One number for what a sample saw. How much it varies within a pixel says how unsure its edge is.
@@ -1159,11 +1167,17 @@ kernel void trace(uint2 px [[thread_position_in_grid]], constant World &w [[buff
     Sums z = {};
     float2 square = 0;
     float seen = 0;
+    uint full = 0; // the samples of these up to 16 that take more than a look
     for (uint n = 0; n < w.f.seed.z; n++) {
+        float before = looks(z.albedo, z.gloss, z.clean, z.normal);
+        if (gathers(w.f, w.f.seed.y + n) || path<true>(w, px, w.f.seed.y + n, z)) full |= 1 << n;
+        else seen += sq(looks(z.albedo, z.gloss, z.clean, z.normal) - before);
+    }
+    for (; full; full &= full - 1) {
         float3 d0 = z.diff.rgb, s0 = z.spec.rgb;
         float before = looks(z.albedo, z.gloss, z.clean, z.normal);
         z.heft = 1;
-        path(w, px, w.f.seed.y + n, z);
+        path<false>(w, px, w.f.seed.y + ctz(full), z);
         seen += sq(looks(z.albedo, z.gloss, z.clean, z.normal) - before);
         if (!all(isfinite(z.diff.rgb + z.spec.rgb))) { z.diff.rgb = d0; z.spec.rgb = s0; }
         square += z.heft * float2(sq(luma(z.diff.rgb - d0)), sq(luma(z.spec.rgb - s0)));
