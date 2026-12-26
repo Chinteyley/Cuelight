@@ -271,7 +271,7 @@ fn Camera.eye(c: Camera, w: f64, h: f64) -> Eye {
     let p = p3(c.at)
     let q = p3(c.to)
     let z = p.sub(q).normalize_or_zero()
-    let side = (if std.f32.hypot(z.x, z.z) < 0.0001 { math.Vec3.X } else { math.Vec3.Y.cross(z) }).normalize_or_zero()
+    let side = (if plumb(z) { math.Vec3.X } else { math.Vec3.Y.cross(z) }).normalize_or_zero()
     let r = c.roll * std.f64.PI / 180.0
     let up = z.cross(side)
     let x = side.scale(std.f64.cos(r).to_f32()).add(up.scale(std.f64.sin(r).to_f32()))
@@ -282,6 +282,9 @@ fn Camera.eye(c: Camera, w: f64, h: f64) -> Eye {
         aperture: if c.fstop > 0.0 { c.lens * 0.0005 / c.fstop } else { 0.0 }
     }
 }
+
+/// Whether this way is straight up or down, where nothing says which side of the picture is the top.
+fn plumb(z: math.Vec3) -> bool { std.f32.hypot(z.x, z.z) < 0.0001 }
 
 /// Where a world point lands in a `w` by `h` picture, y down, so 2D labels stick to 3D things. The
 /// third number is its distance along the view; below 0 it is behind the camera.

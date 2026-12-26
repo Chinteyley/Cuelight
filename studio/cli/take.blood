@@ -57,7 +57,10 @@ priv fn take_cell(dir: str, here: str, n: f64, sound: Option<f64>) needs { std.s
 /// A path in a cell's sheet means the pitch's file, and the same path in the film means the film's.
 /// They have to be one sound before the film can name it; which to keep is not ours to say.
 priv fn same_sound(here: str, dir: str, file: str) needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
-    if file.starts_with("/") { return }
+    if file.starts_with("/") {
+        if !std.sys.Fs.exists(file)? { fail Stop { why: "that cell plays $file, which is gone; nothing was changed" } }
+        return
+    }
     let (from, to) = ("$here/$file", "$dir/$file")
     if !std.sys.Fs.exists(from)? { fail Stop { why: "that cell plays $from, which is gone; nothing was changed" } }
     if !std.sys.Fs.exists(to)? { fail Stop { why: "that cell plays $from, which the film doesn't have, so nothing was changed. Copy it to $to and take again" } }
@@ -108,24 +111,28 @@ fn taken(film: str, picture: std.json.Value, heard: std.json.Value) -> Taken fai
     if at(heard, "events") is .Some(events) { for i in 0..events.len() {
         let .Some(e) = events.at_view(i) else { continue }
         let id = text_at(e, "id")
-        let .Some(audio) = at(e, "audio") else {
-            if event_named(raw, id) is .Some(o) { if at(o.1, "audio") is .Some(_) { left.push("the silence of \"$id\": the film's own sound stays there") } }
+        let audio = at(e, "audio") ?? std.json.Value.Null
+        if !sounds(audio) {
+            if event_named(raw, id) is .Some(o) { if sounds(at(o.1, "audio") ?? std.json.Value.Null) { left.push("the silence of \"$id\": the film's own sound stays there") } }
             continue
         }
         let what = "the sound of \"$id\" (${if text_at(audio, "file") != "" { text_at(audio, "file") } else { text_at(audio, "sfx") }})"
         let .Some((j, own)) = event_named(raw, id) else { left.push("$what, because the film has no event \"$id\""); continue }
         if speaks(audio) { left.push("the line \"$id\" speaks in the pitch: words are the film's own"); continue }
-        if text_at(audio, "file") != "" { files.push(text_at(audio, "file")) }
         // The whole sound: a gain or a pan kept from the last one would play this one wrong
         if at(own, "audio") is .Some(has) {
             if speaks(has) { left.push("$what, because the film speaks there"); continue }
             if has == audio { continue }
             replaced.push("the sound of \"$id\", which was ${std.json.encode(has)}")
         }
+        if text_at(audio, "file") != "" { files.push(text_at(audio, "file")) }
         out = with_value(out, ["events", "$j", "audio"], audio)?
     } }
     Taken { sheet: out, replaced, left, files }
 }
+
+/// Whether an event's `audio` plays anything: one that names no sound is as silent as none.
+priv fn sounds(audio: std.json.Value) -> bool { text_at(audio, "sfx") != "" || text_at(audio, "file") != "" || at(audio, "voice").is_some() }
 
 /// Whether a sound is somebody speaking.
 priv fn speaks(audio: std.json.Value) -> bool { at(audio, "voice").is_some() || text_at(audio, "bus") == "voice" }

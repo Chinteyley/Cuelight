@@ -89,7 +89,9 @@ test "a second answer's sound keeps nothing of the first's" {
     let c = pitched([
         cell("Quiet", 5, "pose", "table", "locked", "card", ", \"sounds\": { \"hit\": { \"file\": \"assets/sfx/knock.wav\", \"gain\": 0.05 } }")
         cell("Loud", 1, "roll", "hill", "rail", "oak", ", \"sounds\": { \"hit\": { \"sfx\": \"wood.knock\" } }")
-        cell("Silent", 1, "roll", "hill", "rail", "oak"),
+        cell("Silent", 1, "roll", "hill", "rail", "oak")
+        // One that names no sound plays none
+        cell("Empty", 1, "roll", "hill", "rail", "oak", ", \"sounds\": { \"hit\": {} }"),
     ])?
     let film = OWN
     let heard: Vec<str> = []
@@ -100,9 +102,13 @@ test "a second answer's sound keeps nothing of the first's" {
         if event_named(json(film, "film")?, "hit") is .Some(e) { if at(e.1, "audio") is .Some(a) { heard.push(std.json.encode(a)) } }
         assert t.files == (if x.sheet.direction.name == "Quiet" { ["assets/sfx/knock.wav"] } else { [] })
         // A cell without a sound there doesn't say what should become of the film's
-        assert t.left.any({ l => l.contains("silence of \"hit\"") }) == (x.sheet.direction.name == "Silent")
+        assert t.left.any({ l => l.contains("silence of \"hit\"") }) == one_of(["Silent", "Empty"], x.sheet.direction.name)
     }
-    assert heard == ["{\"file\":\"assets/sfx/knock.wav\",\"gain\":0.05}", "{\"sfx\":\"wood.knock\"}", "{\"sfx\":\"wood.knock\"}"]
+    assert heard == ["{\"file\":\"assets/sfx/knock.wav\",\"gain\":0.05}", "{\"sfx\":\"wood.knock\"}", "{\"sfx\":\"wood.knock\"}", "{\"sfx\":\"wood.knock\"}"]
+    // What the film speaks over isn't taken, so its file isn't asked for
+    let v = json(c[0].text, "cell")?
+    let t = taken(OWN.replace("{\"sfx\":\"ui.pop\",\"hit\":\"stab\"}", "{\"voice\":\"Hello.\"}"), v, v)?
+    assert t.files == [] && t.left.any({ l => l.contains("the film speaks there") })
 }
 
 test "a sheet that says a key twice is not guessed at" {
@@ -159,7 +165,7 @@ test "an answer that can't be placed leaves the film and the pitch as they were"
         let hit = "[{ \"id\": \"hit\", \"at\": \"1:4\", \"audio\": "
         let named = json_text(put(json(c[1].text, "1")?, "events", json("$hit{ \"sfx\": \"foley.knock\" } }]", "named")?))
         let played = json_text(put(json(c[1].text, "1")?, "events", json("$hit{ \"file\": \"assets/knock.wav\" } }]", "played")?))
-        remember_board("$dir/pitch", "mp4", [named, played, c[1].text.clone()])?
+        remember_board("$dir/pitch", "mp4", [named, played.clone(), c[1].text.clone()])?
         assert pitch_stop(dir, ["--take", "1"]).contains("unknown sound \"foley.knock\"")
         std.sys.Fs.make_dir_all("$dir/pitch/assets")?
         std.sys.Fs.make_dir_all("$dir/assets")?
@@ -170,6 +176,11 @@ test "an answer that can't be placed leaves the film and the pitch as they were"
         assert std.sys.Fs.read_text("$dir/assets/knock.wav")? == "the film's"
         assert std.sys.Fs.read_text("$dir/cues.json")? == OWN
         std.sys.write_text("$dir/assets/knock.wav", "the pitch's")?
+        // A file named from the root is one file for both, but it has to be there
+        let far = json_text(put(json(c[1].text, "1")?, "events", json("$hit{ \"file\": \"$dir/gone.wav\" } }]", "far")?))
+        remember_board("$dir/pitch", "mp4", [far, played, c[1].text.clone()])?
+        assert pitch_stop(dir, ["--take", "1"]).contains("which is gone")
+        assert std.sys.Fs.read_text("$dir/cues.json")? == OWN
         assert pitch_stop(dir, ["--take", "2"]) == ""
         assert pitch_stop(dir, ["--take", "3"]) == ""
         assert text_at(json(std.sys.Fs.read_text("$dir/cues.json")?, "now")?, "direction.name") == "Wood"

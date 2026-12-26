@@ -277,6 +277,14 @@ priv fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Std
     let cue_sound = studio.qa.SeamSound.of_cues(heard.tracks.foley, heard.tracks.voice, film.rate, v.fps, p.seen)
     let seams = studio.qa.Seams.check(film, studio.qa.SeamContext { layout, fps: v.fps, frames: p.seen, mix: mix_sound, cues: cue_sound }, p.cuts, p.joints, p.stir)
     for l in seams.lines(name) { say(l) }
+    let looped: Option<studio.qa.Loop> = .None
+    if film.loops {
+        let rms: Option<Vec<f64>> = if heard.tracks.mix.len() > 0 { .Some(studio.qa.loudness(heard.tracks.mix, film.rate, p.seen.to_f64() / v.fps)) } else { .None }
+        let l = studio.qa.Loop.check(p.ends, layout, v.fps, film.bpm, film.offset_sec, p.stir, rms)
+        say("\nLOOP: ${if l.fails == 0 { "nobody sees it start again" } else { "it can be seen to start again" }}")
+        for x in l.lines { say("  $x") }
+        looped = .Some(move l)
+    }
     let craft = p.craft.findings()
     for x in studio.qa.echoes(film) { craft.push(x.finding()) }
     say("\nLOOK AND VOICE: ${p.craft.line()}")
@@ -311,10 +319,12 @@ priv fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Std
     let findings = video.findings.clone()
     for x in sync.findings { findings.push(x.clone()) }
     for x in craft { findings.push(x.clone()) }
+    if looped is .Some(l) { for x in l.findings { findings.push(x.clone()) } }
     if kin is .Some(k) { for x in k.findings { findings.push(x.clone()) } }
-    let passed = video.fails == 0 && sync.fails == 0
+    let loop_ok: Option<bool> = if looped is .Some(l) { .Some(l.fails == 0) } else { .None }
+    let passed = video.fails == 0 && sync.fails == 0 && (loop_ok ?? true)
     let report = studio.qa.Report {
-        video: o.mp4.clone(), passed, gates: studio.qa.Report.Gates { video: video.fails == 0, sync: sync.fails == 0 }, fps: v.fps, frames: p.seen,
+        video: o.mp4.clone(), passed, gates: studio.qa.Report.Gates { video: video.fails == 0, sync: sync.fails == 0, loops: loop_ok }, fps: v.fps, frames: p.seen,
         findings, cues: sync.report(), seams: page, siblings: if kin is .Some(k) { k.rows.clone() } else { [] },
     }
     let json = if o.json != "" { o.json.clone() } else { std.path.join(build, "qa.json") }
