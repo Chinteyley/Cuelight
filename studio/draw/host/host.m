@@ -73,6 +73,7 @@ typedef struct { id<MTLBuffer> buffer; NSUInteger offset; } Slice;
 }
 
 static Studio *shared;
+static NSString *early; // what went wrong in a film's setup, before there was a `shared` to tell
 + (Studio *)shared { return shared; }
 
 - (void)fail:(NSString *)message { @synchronized(self) { if (!_error) _error = message; } }
@@ -822,6 +823,8 @@ static NSString *text(const uint8_t *p, size_t n) {
 uint32_t studio_open(uint32_t w, uint32_t h, float scale, uint32_t hdr) {
     @autoreleasepool {
         shared = [[Studio alloc] initWithWidth:w height:h scale:scale hdr:hdr];
+        if (early) [shared fail:early];
+        early = nil;
         return shared->_error == nil;
     }
 }
@@ -893,7 +896,12 @@ uint32_t studio_program(const uint8_t *source, size_t ns, const uint8_t *name, s
 
 void *studio_device(void) { return (__bridge void *)shared.device; }
 void *studio_queue(void) { return (__bridge void *)shared.queue; }
-void studio_fail(const char *message) { @autoreleasepool { [shared fail:@(message)]; } }
+void studio_fail(const char *message) {
+    @autoreleasepool {
+        if (shared) [shared fail:@(message)];
+        else if (!early) early = @(message);
+    }
+}
 uint32_t studio_texture(uint32_t which, void *texture) {
     @autoreleasepool {
         if (which == 0) return [shared addTexture:(__bridge id<MTLTexture>)texture];

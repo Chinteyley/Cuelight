@@ -179,14 +179,39 @@ priv fn middle_of(s: Soft, t: f64) -> f64 {
 
 test "what no Mac has the memory for is refused before it is tried, and still has its parts" {
     let (plate_, flat) = gelled([block(0.3, 0.01, 0.3).mesh()], HERE, 3.0, Jelly {}) { _ => [] }
-    assert flat is .TooBig { .. }
+    assert flat is .Refused { .. }
     assert plate_.len() == 1 && plate_.parts[0].posed(1.0).tris.is_empty()
     let (_, sheet) = gelled([floor(0.3, 0.3).mesh()], HERE, 1.0, Jelly {}) { _ => [] }
-    assert sheet is .TooBig { .. }
+    assert sheet is .Refused { .. }
     let (_, foil_) = foiled(stand_logo(plate(1.2, 0.34)), 15.0, 240) { _, _ => 1.0 }
-    assert foil_ is .TooBig { .. }
+    assert foil_ is .Refused { .. }
     let (_, cloth_) = draped([], 60.0, Cloth { fine: 240 }) { _ => .None }
-    assert cloth_ is .TooBig { .. }
+    assert cloth_ is .Refused { .. }
+}
+
+test "foil is refused by what it is really cut into, which is more than its outline has room for" {
+    let (_, job) = foiled(stand_logo(plate(0.3, 0.3)), 11.0, 240) { _, _ => 1.0 }
+    assert job is .Refused { .. }
+}
+
+test "a cloth narrower than one of its threads is refused" {
+    for (wide, deep) in [(0.01f64, 0.6f64), (0.6, 0.01), (0.0, 0.0), (-0.6, -0.6)] {
+        let (_, job) = draped([], 0.1, Cloth { wide, deep, fine: 20 }) { _ => .None }
+        assert job is .Refused { .. }
+    }
+}
+
+test "after its seconds something soft stays as it was at the last of them" {
+    provide { std.tasks.PoolTasks } {
+        let (sheet, job) = draped([], 0.11, Cloth { wide: 0.2, deep: 0.2, fine: 20 }) { t => .Some((0.0, 40.0 * t * t, 0.0)) }
+        let cloth_ = sheet.moving(job.solve())
+        let frame = 1.0 / 60.0
+        let jelly_ = cake(frame, Jelly { cubes: 4, held: false }, 0.25) { _ => [] }
+        for (s, last) in [(cloth_, 0.11f64), (jelly_, frame)] {
+            let (a, b) = (s.at(0, last).mesh(), s.at(0, 5.0).mesh())
+            for i in 0..a.verts.len() { assert a.verts[i].p == b.verts[i].p }
+        }
+    }
 }
 
 test "a full stop and a hairline are balloons too, however coarse the word is" {
@@ -206,6 +231,7 @@ test "a record that isn't this one's is not taken for it" {
     let words = pack(mine)
     assert job.fits(unpack(words) ?? [])
     assert unpack(words[0..words.len() - 1]) is .None
+    for i in [2u64, 6, 300, words.len() - 1] { let off = words.clone(); off[i] = off[i] ^ 0x10000000000; assert unpack(off) is .None }
     let none: Vec<u64> = [words[0], 0]
     assert !job.fits(unpack(none) ?? [])
     let (_, longer) = draped([], 0.2, Cloth { fine: 20 }) { _ => .None }
@@ -248,4 +274,12 @@ test "nobody is asked about a moment after the last" {
 test "a jelly stretched one way still faces where its skin does" {
     let (s, _) = gelled([ball(0.1).mesh()], HERE.stretch(2.0, 1.0, 1.0), 0.1, Jelly { cubes: 6 }) { _ => [] }
     for v in s.parts[0].skin.verts { assert math.Vec3.new(v.p.x / 4.0, v.p.y, v.p.z).normalize_or_zero().dot(v.n) > 0.995 }
+}
+
+test "cloth comes to rest close over a ball stretched out of round" {
+    let (_, job) = draped([mover(.Ball { r: 0.1 }, at(0.0, 0.1, 0.0).stretch(2.0, 0.5, 1.0))], 0.1, Cloth { fine: 40 }) { _ => .None }
+    let bakes = provide { std.tasks.PoolTasks } { job.solve() }
+    let high = 0.0
+    for p in bakes[0].at(0.0) { high = std.f64.max(high, p.y); assert (p.x / 0.2) * (p.x / 0.2) + ((p.y - 0.1) / 0.05) * ((p.y - 0.1) / 0.05) + (p.z / 0.1) * (p.z / 0.1) > 1.0 }
+    assert high > 0.15 && high < 0.17
 }

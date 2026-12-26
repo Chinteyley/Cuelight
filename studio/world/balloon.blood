@@ -8,6 +8,10 @@ const AIR_RATE: f64 = 60.0
 /// How hard a letter is held open, per second squared.
 const HOLDS: f64 = 400.0
 
+/// Foil is cut this much of a stroke wider on each side, so that it is as fat when full as it was drawn: a flat
+/// tube loses a third of its width as it turns round.
+const SPARE: f64 = 0.28
+
 /// Two points and how far apart they were cut.
 @derive(Copy)
 struct Tie { a: u32, b: u32, long: f64 }
@@ -106,6 +110,12 @@ priv fn encloses(l: [(f64, f64)], x: f64, y: f64) -> bool {
     odd
 }
 
+/// How many points across and down the net has that [[Outline.tiled]] lays over an outline.
+fn Outline.net(o: Outline, step: f64, wide: f64) -> (u64, u64) {
+    let b = o.bounds()
+    (((b.2 - b.0 + 2.0 * wide) / step).to_u64() + 5, ((b.3 - b.1 + 2.0 * wide) / (step * 0.8660254037844386)).to_u64() + 5)
+}
+
 /// Triangles about `step` wide that fill an outline cut `wide` too big. A net of them is laid over it and its
 /// points shaken, so that folds have no grain to follow; those near the edge are pulled onto it and the rest
 /// is trimmed.
@@ -113,7 +123,7 @@ fn Outline.tiled(o: Outline, step: f64, wide: f64) -> (Vec<(f64, f64)>, Vec<[u32
     let b = o.bounds()
     let (x0, y0) = (b.0 - wide - 2.0 * step, b.1 - wide - 2.0 * step)
     let up = step * 0.8660254037844386
-    let (across, rows) = (((b.2 - b.0 + 2.0 * wide) / step).to_u64() + 5, ((b.3 - b.1 + 2.0 * wide) / up).to_u64() + 5)
+    let (across, rows) = o.net(step, wide)
     let at_: Vec<(f64, f64)> = []
     let far: Vec<f64> = []
     for j in 0..rows { for i in 0..across {
@@ -160,9 +170,7 @@ priv fn shaken(i: u64, j: u64, k: u64) -> f64 { std.f64.fract(std.f64.abs(std.f6
 /// A letter cut out of foil twice and joined at the edge. Its skin has the points of the edge twice, so that
 /// light breaks on the seam; the second answer says which point of the foil each of the skin's is.
 fn Foil.cut(o: Outline, step: f64, place: Place) -> (Foil, Mesh, Vec<u32>) {
-    // Cut wider, so that it is as fat when full as it was drawn: a flat tube loses a third of its width as it
-    // turns round
-    let (flat, one) = o.tiled(step, 0.28 * o.stroke())
+    let (flat, one) = o.tiled(step, SPARE * o.stroke())
     let n = flat.len()
     // An edge that only one triangle has is the seam
     let used: Map<u64, u32> = []

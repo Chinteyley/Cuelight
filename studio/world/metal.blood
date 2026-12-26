@@ -87,7 +87,7 @@ pub layer World.Metal: World needs { Native, std.tasks.Tasks } {
 }
 
 priv fn native_settle(job: Job) -> Vec<Bake> needs { Native, std.tasks.Tasks } {
-    if job is .TooBig { why } { Native.fail_(why); return [] }
+    if job is .Refused { why } { Native.fail_(why); return [] }
     let key = job.key()
     let none: Vec<u64> = []
     let words = Vec.filled<u64>(Native.kept(key, mut none), 0)

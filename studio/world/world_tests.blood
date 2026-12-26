@@ -869,3 +869,17 @@ test "a shot that is drawn another way because a display changed under the open 
         assert seen[0].1 != seen[1].1
     }
 }
+
+test "something soft that is refused in a film's setup stops the film, and says why" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let path = "/tmp/studio-world-test-${std.sys.Clock.now()}.png"
+        let f = draw.Format { w: 64, h: 64, fps: 30, frames: 1 }
+        let sheet = cover([], 1.0, Cloth { wide: 0.0 }) { _ => .None }
+        let said = ""
+        try { f.still(0, path) { _, mut c => c.fill(draw.ink(draw.WHITE)); let _ = sheet.at(0, 0.0) }? } catch { draw.Error { message } => { said = message } }
+        assert said.starts_with("cover:") && !std.sys.Fs.exists(path)?
+        // Said once: the next film has nothing to do with it
+        f.still(0, path) { _, mut c => c.fill(draw.ink(draw.WHITE)) }?
+        std.sys.Fs.remove(path)?
+    }
+}
