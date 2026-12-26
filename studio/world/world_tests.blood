@@ -218,15 +218,15 @@ priv fn blurred(samples: u32, channel: u64 = 0, scene: f64 -> Scene) -> Vec<f64>
 }
 
 /// A lamp in the dark or, without one, an evenly lit wall: how bright each column is, seen through a lens.
-/// With `page`, a display with a black line down the middle of its white fills the frame.
-priv fn seen_through(optics: Optics, lamp: bool, page: bool = false) -> Vec<f64> needs { std.sys.Fs, std.sys.Clock, draw.Host, draw.Stage, World } fails { draw.Error, std.sys.IoError, image.Error } {
+/// With `display`, one with a black line down the middle of its white fills the frame.
+priv fn seen_through(optics: Optics, lamp: bool, display: bool = false) -> Vec<f64> needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
     let path = "/tmp/studio-world-test-${std.sys.Clock.now()}.png"
     draw.Format { w: 64, h: 64, fps: 30, frames: 1 }.still(0, path, { t, c =>
         let p = shot("lens", t, c.w, c.h, samples: 32, optics: optics) { _ =>
             let s = Scene.new(Camera { at: (0.0, 0.0, 0.5), to: (0.0, 0.0, 0.0), lens: 50.0 }, Sky { level: if lamp { 0.0 } else { 0.6 } })
             s.add(block(2.0, 2.0, 0.02, 0.0), plastic(draw.hex(if lamp { 0x000000 } else { 0xBBBBBB })), at(0.0, 0.0, -0.3))
             if lamp { s.add(ball(0.02), light(40.0, draw.WHITE)) }
-            if page {
+            if display {
                 let page = screen("page", 64.0, 64.0) { mut c => c.fill(draw.ink(draw.WHITE)); c.rect(draw.rect(28.0, 0.0, 8.0, 64.0), draw.ink(draw.BLACK)) }
                 s.add(poster(0.6, 0.6), Material { screen: .Some(page), ..black_glass() }, HERE)
             }
