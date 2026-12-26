@@ -65,7 +65,7 @@ struct Frame {
     v4 mist;    // height it is full up to, how much it thins per metre above, how much light keeps going forward, how cloudy
     v4 cloud;   // how far the clouds have drifted, one over their size
     v4 around;  // picture of the surroundings: turn in radians, multiplier; how far the fog reaches, _
-    u4 place;   // which picture that is, the size asked for (a draft is drawn smaller), _
+    u4 place;   // which picture that is, the size asked for (a draft is drawn smaller), `round_of`
     v4 veil;    // the lens: share of the light it scatters, light back from the film, streak, how much narrower than high its opening is
     v4 rim;     // in the corners: how much darker, how far the colours part, how soft; 1 if there is a lens at all
 };
@@ -80,6 +80,11 @@ struct Glow {
 struct Slot { float keep, share; uint32_t other, _; };
 
 struct Vertex { float px, py, pz, nx, ny, nz, u, v; };
+
+// Which of four rounds sample `n` belongs to. Each round has one sample of every four, spread over the pixel, the
+// shutter and the light like all of them are, and its share of those that gather light (`gathers` in `trace.metal`).
+static inline uint32_t round_of(uint32_t n) { uint32_t four = n / 4; return (n - 1 - four % 2 + four - four / 4) % 4; }
+enum { ROUND_ALL = 15, ROUND_START = 16 }; // `Frame.place.w`: a bit for each round to trace now, and whether they are the first
 
 enum { ITEM_CATCHER = 1, ITEM_THIN = 2, ITEM_PRINTED = 4 };
 enum { FRAME_OPAQUE = 1, FRAME_SKY = 2, FRAME_CATCHER = 4, FRAME_GLASS = 8, FRAME_HDR = 16 };

@@ -198,16 +198,16 @@ test "nothing 3D is loaded until a shot asks, and the same shot is the same pict
 }
 
 /// How bright each column of a small noisy shot is, 0 to 255, in red (0), green or blue.
-priv fn columns(samples: u32, channel: u64 = 0, scene: () -> Scene) -> Vec<f64> needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
-    blurred(samples, channel) { _ => scene() }?
+priv fn columns(samples: u32, channel: u64 = 0, denoise: f64 = 0.0, scene: () -> Scene) -> Vec<f64> needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
+    blurred(samples, channel, denoise) { _ => scene() }?
 }
 
 /// The same of a scene that moves, given how far open the shutter is, 0 to 1.
-priv fn blurred(samples: u32, channel: u64 = 0, scene: f64 -> Scene) -> Vec<f64> needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
+priv fn blurred(samples: u32, channel: u64 = 0, denoise: f64 = 0.0, scene: f64 -> Scene) -> Vec<f64> needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
     let path = "/tmp/studio-world-test-${std.sys.Clock.now()}.png" // tests run side by side
     let f = draw.Format { w: 64, h: 64, fps: 30, frames: 1 }
     f.still(0, path, { t, c =>
-        let p = shot("columns", t, c.w, c.h, samples: samples, denoise: 0.0) { q => scene(q.sub * 2.0) }
+        let p = shot("columns", t, c.w, c.h, samples: samples, denoise: denoise) { q => scene(q.sub * 2.0) }
         c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
     })?
     let got = image.decode(std.sys.Fs.read(path)?.view_of(), image.Caps {})?
@@ -383,6 +383,31 @@ priv fn wedge(prism: f64) -> Scene {
 }
 priv fn apart(prism: f64) -> f64 needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
     mean(columns(256, 2) { => wedge(prism) }?) - mean(columns(256, 0) { => wedge(prism) }?)
+}
+
+test "cleaning the grain leaves dim wax as bright as it was" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let clean = mean(columns(32, 0, 1.0) { => lit_from_behind(0.002) }?)
+        let slow = mean(columns(1024) { => lit_from_behind(0.002) }?)
+        assert slow > 5.0
+        assert std.f64.abs(clean - slow) < slow * 0.08
+    }
+}
+
+/// Thin dark posts, a little askew, in front of a bright wall.
+priv fn posts() -> Scene {
+    let s = Scene.new(Camera { at: (0.0, 0.0, 0.5), to: (0.0, 0.0, 0.0), lens: 500.0 }, Sky { level: 1.0 })
+    s.add(block(2.0, 2.0, 0.02, 0.0), light(0.8), at(0.0, 0.0, -0.3))
+    for i in 0..5 { s.add(block(0.0007, 0.05, 0.0007, 0.0), light(0.0), at((i.to_f64() - 2.0) * 0.0043, 0.0, 0.0)) }
+    s
+}
+
+test "an outline is as smooth after a few samples as after very many" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let few = columns(32, 0, 1.0) { => posts() }?
+        let many = columns(1024) { => posts() }?
+        for i in 0u64..64 { assert std.f64.abs(few[i] - many[i]) < 3.0 }
+    }
 }
 
 test "a thin film colours a reflection, and a prism pulls red and blue apart" {

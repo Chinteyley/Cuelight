@@ -32,6 +32,8 @@ pub struct Shot {
     /// How long the shutter stays open, as a share of the frame. Below 0 follows the film's.
     pub shutter: f64 = -1.0
     /// Rays per pixel, best as a power of two; 0 follows `quality`. Raise it for glass or strong blur.
+    /// Every pixel starts with a quarter of them, 8 at least, and gets the rest only while it is still
+    /// unsure, so a higher number costs most where it shows. With `denoise: 0.0` all get all of them.
     pub samples: u32 = 0
     /// How many times light may bounce before the rest is estimated. Glass needs more.
     pub bounces: u32 = 3

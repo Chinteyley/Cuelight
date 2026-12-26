@@ -24,6 +24,16 @@ priv fn slide(at: cues.Time, tone: Color, picture: str, mut c: Canvas) needs { S
     if at.frame >= 90 { c.image(Stage.image(picture), rect(0.0, 0.0, 32.0, 32.0)) }
 }
 
+/// A film's bytes without the second it was made in, which the file, its tracks and their media each note.
+priv fn undated(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = std.sys.Fs.read(path)?
+    for i in 0..b.len() - 16 {
+        // mvhd, tkhd, mdhd
+        if b[i + 1] == 0x76 || b[i + 1] == 0x6B || b[i + 1] == 0x64 { if b[i + 2] == 0x68 && b[i + 3] == 0x64 && (b[i] == 0x6D || b[i] == 0x74) { for k in 8u64..16 { b[i + k] = 0 } } }
+    }
+    b
+}
+
 test "a second render only draws what changed, and draws everything when in doubt" {
     provide { std.sys.Host, Live } {
         let dir = std.r#test.TempDir.with_prefix("reuse")?
@@ -40,7 +50,7 @@ test "a second render only draws what changed, and draws everything when in doub
 
         let same = f.record(two, { at, mut c => slide(at, WHITE, png, mut c) }, former: .Some(former.clone()))?
         assert same.reused == 120 && same.prints == first.prints
-        assert sum_of(two) == sum_of(one)
+        assert undated(two)? == undated(one)?
 
         // Key frames lie at 0, 30, 60 and 90: ten changed frames take the ten after them along.
         let red = f.record(two, { at, mut c => slide(at, hex(0xFF0000), png, mut c) }, former: .Some(former.clone()))?
