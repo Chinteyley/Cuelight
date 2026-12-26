@@ -1,0 +1,144 @@
+/// The room the live palettes play in: a small music venue, measured with a sweep through its left
+/// and right speakers. Players and effects are placed in it by how much of each reaches the room.
+namespace studio.audio
+
+/// The room's answer to one clap, left and right, without the clap itself.
+struct Hall { left: Vec<f32>, right: Vec<f32> }
+
+/// Samples a block of the convolution covers.
+priv const BLOCK: u64 = 131072
+/// The longest answer a block has room for.
+priv const LONGEST: u64 = 60000
+
+/// `xs` is the measurement from the direct sound on. `rt60` shortens its tail to that, never
+/// lengthens it.
+fn Hall.new(xs: [f32], t: Recording, step: f64, rt60: f64) -> Hall {
+    let whole = played(xs, t, Played { id: 0, step })
+    // The direct sound is the player's own, already in the mix
+    let skip = nearest(0.0025 * SR).to_u64()
+    let n = std.num.min(LONGEST, whole.len() / 2 - std.num.min(whole.len() / 2, skip))
+    let h = Hall { left: [], right: [] }
+    for c in 0..2u64 {
+        let low_cut = audio.sfx.biquad_highpass(SR, 170.0, 0.6)
+        // Air takes the top off a tail
+        let air = 0.0
+        let soften = 1.0 - std.f64.exp(-std.f64.TAU * 7000.0 / SR)
+        let own = tail_sec(whole, c)
+        let extra = if rt60 < own { 6.907755 * (1.0 / rt60 - 1.0 / own) } else { 0.0 }
+        let out: Vec<f32> = Vec.with_capacity(n)
+        let power = 0.0
+        for i in 0..n {
+            let sec = i.to_f64() / SR
+            air += soften * (low_cut.step(whole[(skip + i) * 2 + c].to_f64()) - air)
+            let x = air * expo(-extra * sec) * lo(1.0, i.to_f64() / 72.0) * lo(1.0, (n - i).to_f64() / 2400.0)
+            power += x * x
+            out.push(x.to_f32())
+        }
+        let level = (1.0 / std.f64.sqrt(hi(power, 1.0e-20))).to_f32()
+        for x in mut out { x = x * level }
+        if c == 0 { h.left = move out } else { h.right = move out }
+    }
+    h
+}
+
+/// How long the measurement itself takes to fall 60 dB, read from its fall between -5 and -25 dB.
+priv fn tail_sec(xs: [f32], c: u64) -> f64 {
+    let n = xs.len / 2
+    let left: Vec<f64> = Vec.filled(n + 1, 0.0)
+    let i = n
+    while i > 0 {
+        i -= 1
+        let x = xs[i * 2 + c].to_f64()
+        left[i] = left[i + 1] + x * x
+    }
+    // From 20 ms on, so the strongest reflections don't make the room seem drier than it is
+    let first = std.num.min(n, 960u64)
+    let a = first
+    let b = first
+    for k in first..n {
+        if left[k] > left[first] * 0.316 { a = k }
+        if left[k] > left[first] * 0.00316 { b = k }
+    }
+    hi(0.1, (b - a).to_f64() / SR * 3.0)
+}
+
+/// The room's sound for everything sent to it. Each side hears mostly its own half of the stage and
+/// some of the other.
+fn Hall.answer(h: Hall, sent: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let n = sent.len / 2
+    let out: Vec<f32> = Vec.filled(sent.len, 0.0)
+    let m = h.left.len()
+    if n == 0 || m == 0 { return out }
+    let (lr, li) = spectrum(h.left)
+    let (rr, ri) = spectrum(h.right)
+    // A block's first `m - 1` samples miss what came before it, so it only writes the rest
+    let fresh = BLOCK - m
+    std.tasks.par_for_chunks_mut(mut out, fresh * 2) { tile, mut chunk =>
+        let re: Vec<f32> = Vec.filled(BLOCK, 0.0)
+        let im: Vec<f32> = Vec.filled(BLOCK, 0.0)
+        let base = tile * fresh
+        for i in 0..BLOCK {
+            if base + i < m || base + i - m >= n { continue }
+            let at = (base + i - m) * 2
+            re[i] = sent[at] * 0.72 + sent[at + 1] * 0.28
+            im[i] = sent[at + 1] * 0.72 + sent[at] * 0.28
+        }
+        audio.fft_radix2_inplace(mut re, mut im, BLOCK)
+        // The two sides went in as one complex signal. Take them apart, answer each, and put them back
+        for k in 0..(BLOCK / 2 + 1) {
+            let j = (BLOCK - k) % BLOCK
+            let ar = (re[k] + re[j]) * 0.5
+            let ai = (im[k] - im[j]) * 0.5
+            let br = (im[k] + im[j]) * 0.5
+            let bi = (re[j] - re[k]) * 0.5
+            let xr = ar * lr[k] - ai * li[k]
+            let xi = ar * li[k] + ai * lr[k]
+            let yr = br * rr[k] - bi * ri[k]
+            let yi = br * ri[k] + bi * rr[k]
+            re[k] = xr - yi
+            im[k] = xi + yr
+            re[j] = xr + yi
+            im[j] = yr - xi
+        }
+        // The inverse is the forward transform with the parts swapped
+        audio.fft_radix2_inplace(mut im, mut re, BLOCK)
+        let scale: f32 = 1.0 / BLOCK.to_f32()
+        for i in 0..(chunk.len / 2) {
+            chunk[i * 2] = re[m + i] * scale
+            chunk[i * 2 + 1] = im[m + i] * scale
+        }
+    }
+    out
+}
+
+priv fn spectrum(xs: [f32]) -> (Vec<f32>, Vec<f32>) {
+    let re: Vec<f32> = Vec.filled(BLOCK, 0.0)
+    let im: Vec<f32> = Vec.filled(BLOCK, 0.0)
+    for i in 0..xs.len { re[i] = xs[i] }
+    audio.fft_radix2_inplace(mut re, mut im, BLOCK)
+    (move re, move im)
+}
+
+/// Rounds off the tips of a drum or effects bus the way tape does, so the first millisecond of a stroke doesn't decide
+/// how loud the whole film can be. Everything under -8 dB passes untouched.
+fn round_off(mut bus: Vec<f32>) {
+    for i in 0..bus.len() {
+        let x = bus[i].to_f64()
+        let over = std.f64.abs(x) - 0.4
+        if over > 0.0 { bus[i] = ((0.4 + 0.35 * std.f64.tanh(over / 0.35)) * (if x < 0.0 { -1.0 } else { 1.0 })).to_f32() }
+    }
+}
+
+/// Brings a recorded bus forward: a wide lift above 2 kHz, as an engineer would after close, dark
+/// microphones. `lift` of `1` is 6 dB at the very top.
+fn open_up(mut bus: Vec<f32>, lift: f64) {
+    let k = 1.0 - std.f64.exp(-std.f64.TAU * 2600.0 / SR)
+    let lp: [f64; 2] = [0.0, 0.0]
+    for i in 0..(bus.len() / 2) {
+        for c in 0..2u64 {
+            let x = bus[i * 2 + c].to_f64()
+            lp[c] += k * (x - lp[c])
+            bus[i * 2 + c] = (x + (x - lp[c]) * lift).to_f32()
+        }
+    }
+}

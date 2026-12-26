@@ -1,8 +1,9 @@
 /// Sound files on the timeline: voice takes, recorded foley and a finished track.
 namespace studio.audio
 
-/// A file's bytes, read by the caller. `path` is the name [[Film.files]] gave.
-pub struct File { pub path: str, pub bytes: Vec<u8> }
+/// A file's bytes, read by the caller. `path` is the name [[Film.files]] gave, or, for one of
+/// the library's, the one [[Film.recordings]] did: only `recorded` tells those apart.
+pub struct File { pub path: str, pub bytes: Vec<u8>, pub recorded: bool = false }
 
 priv struct Sound { path: str, buf: audio.Buffer }
 
