@@ -46,30 +46,39 @@ priv fn known_pace(film: str) -> Option<f64> needs { std.sys.Fs } {
 }
 
 /// Where a render's look is remembered. The name is the file's identity, size and time, so a new render is a new entry.
+/// Its disk's number isn't in it: macOS hands those out again at every start.
 priv fn look_entry(cache: str, mp4: str) -> Option<str> needs { std.sys.Fs } {
     let s = std.sys.Fs.stat(resolved(mp4)) ?? return .None
-    .Some(std.path.join(cache, "look-${s.dev}-${s.inode}-${s.len}-${s.modified.ns}.json"))
+    .Some(std.path.join(cache, "look-${s.inode}-${s.len}-${s.modified.ns}.json"))
 }
 
-priv fn remember(cache: str, mp4: str, look: studio.qa.Look) needs { std.sys.Fs } {
-    let .Some(at) = look_entry(cache, mp4) else { return }
+/// The same look by what is in the file, for a film that was copied or put back.
+priv fn look_by_sum(cache: str, sum: str) -> str { std.path.join(cache, "look-$sum.json") }
+
+priv fn remember(cache: str, mp4: str, sum: str, look: studio.qa.Look) needs { std.sys.Fs } {
     // The cache only saves time: a folder that can't be written costs the next run a decode.
     let _ = std.sys.Fs.make_dir_all(cache) ?? ()
-    let _ = std.sys.Fs.write_atomic(at, std.bytes.of_str(std.json.encode(look))) ?? ()
+    let text = std.json.encode(look)
+    let _ = std.sys.Fs.write_atomic(look_by_sum(cache, sum), std.bytes.of_str(text)) ?? ()
+    if look_entry(cache, mp4) is .Some(at) { let _ = std.sys.Fs.write_atomic(at, std.bytes.of_str(text)) ?? () }
+}
+
+priv fn remembered(at: str) -> Option<studio.qa.Look> needs { std.sys.Fs } {
+    match try std.json.decode<studio.qa.Look>(maybe_text(at)) { .Ok(l) => .Some(l), .Err(_) => .None }
 }
 
 /// A render's look, decoding it only the first time.
 priv fn look_of(cache: str, mp4: str) -> Option<studio.qa.Look> needs { std.sys.Fs, std.sys.Process } fails { Problem } {
     if !exists(mp4) { return .None }
-    if look_entry(cache, mp4) is .Some(at) {
-        match try std.json.decode<studio.qa.Look>(maybe_text(at)) { .Ok(l) => return .Some(l), .Err(_) => {} }
-    }
+    if look_entry(cache, mp4) is .Some(at) { if remembered(at) is .Some(l) { return .Some(l) } }
+    let sum = digest(mp4)?
+    if remembered(look_by_sum(cache, sum)) is .Some(l) { remember(cache, mp4, sum, l); return .Some(l) }
     let said = output("ffprobe", ["-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", mp4.clone()])?
     let n = std.num.parse_u64(said.trim()) ?? 0
     if n < 16 { return .None }
     let frames = small_frames(mp4, studio.qa.look_frames(n))?
     let look = studio.qa.Look.of(frames)
-    if look is .Some(l) { remember(cache, mp4, l) }
+    if look is .Some(l) { remember(cache, mp4, sum, l) }
     look
 }
 

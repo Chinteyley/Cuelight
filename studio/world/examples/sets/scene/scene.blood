@@ -1,0 +1,4 @@
+/// Every rig, move and set once: `cue sheet world/examples/sets`.
+namespace scene
+
+pub fn main() -> u8 { provide { film.Live } { film.run({ move f => try world.sets_setup(move f) }, world.sets) } }
