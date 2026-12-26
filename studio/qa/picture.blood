@@ -22,6 +22,8 @@ pub struct Picture {
     pub looks: Vec<Vec<u8>>
     pub hook: Hook
     pub craft: Craft
+    /// The camera, for a film whose direction says what it may do.
+    pub pan: Option<Camera>
     want_tiles: Vec<u64>
     want_looks: Vec<u64>
     regions: Vec<Option<Region>>
@@ -115,6 +117,7 @@ pub fn Picture.new(layout: Layout, film: Film, fps: f64, watch: Watch) -> Pictur
     for _i in 0..RING { ring.push(std.bytes.Bytes.new()) }
     Picture {
         layout, fps, seen: 0, level: [], mean: [], stir: [], boxes: move boxes, cuts: [], joints: [], tiles: Map.new(), looks: [], craft: Craft.new(),
+        pan: if film.direction is .Some(d) { if measures_camera(d) { .Some(Camera.new(fps)) } else { .None } } else { .None },
         hook: Hook { black: false, frozen: false, dark_from: .None, still_from: 0.0, still: std.bytes.Bytes.new() },
         want_tiles: watch.tiles.clone(), want_looks: move want_looks, regions: move regions,
         motion: std.bytes.Bytes.new(), motion_was: std.bytes.Bytes.new(),
@@ -217,6 +220,12 @@ pub fn Picture.see(mut p: Picture, bytes: [u8], t: f64) fails { image.Error } re
         p.mean.push(c.0)
         p.level.push(c.1)
         for k in 0..p.boxes.len() { if p.regions[k] is .Some(r) { p.boxes[k].push(region_change(p.motion_was, p.motion, r)) } }
+    }
+    if std.mem.replace(mut p.pan, .None) is .Some(was) {
+        let pan = was
+        // A held picture didn't move, and needs no flow to say so
+        if i > 0 && p.mean[i] < 0.0004 { pan.stood() } else { pan.see(Plane.sampled(p.motion.view_of(), MOTION_W, l.motion_h, MOTION_W)) }
+        p.pan = .Some(pan)
     }
     let here = i % RING
     l.cut(bytes, mut p.ring[here])

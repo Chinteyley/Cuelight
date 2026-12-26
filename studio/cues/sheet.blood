@@ -33,6 +33,8 @@ pub struct Sheet {
     pub master_target_lufs: f64
     /// The film's treatment, as written.
     pub treatment: std.json.Value
+    /// The rules the film set itself, or what films do without any.
+    pub direction: Direction
     pub acts: Vec<Sheet.Act>
     /// In frame order; events on one frame keep the order they were written in.
     pub events: Vec<Sheet.Event>

@@ -1,0 +1,46 @@
+namespace cues
+
+/// Hits at frames 0, 63 and 120, the last one two beats long.
+priv fn directed(fields: str) -> str {
+    film("\"events\": [{ \"id\": \"open\", \"at\": \"0f\" }, { \"id\": \"off\", \"at\": \"63f\" }, { \"id\": \"win\", \"at\": \"2:1\", \"durBeats\": 2 }], \"direction\": {$fields}")
+}
+
+priv fn refusal(fields: str) -> str {
+    try { let _ = compile(directed(fields))?; "compiled" } catch { Error { at, message } => "$at: $message" }
+}
+
+test "a film with no direction moves on every frame and is written as it was" {
+    let s = compile(film("\"events\": []"))?
+    assert !s.direction.declared && s.direction.hand.hold == 1 && s.direction.hand.force == .Ease
+    assert s.direction.picture(37) == 37
+    assert !s.to_json().contains("direction")
+}
+
+test "pictures hold, start again on a hit, and run free in the break" {
+    let d = compile(directed("\"hold\": 5, \"force\": \"pose\", \"break\": { \"event\": \"win\", \"rule\": \"hold\", \"to\": 1 }"))?.direction
+    let shown: Vec<i64> = []
+    for f in [4i64, 5, 62, 63, 67, 68, 119, 121, 179, 181] { shown.push(d.picture(f)) }
+    std.r#test.assert_eq("pictures", shown, [0, 5, 60, 63, 63, 68, 118, 121, 179, 180])
+}
+
+test "a force takes its own numbers" {
+    let d = compile(directed("\"frameTell\": \"cloth\", \"force\": { \"law\": \"swing\", \"length\": 0.9 }"))?.direction
+    assert d.hand.force == .Swing { length: 0.9, damping: 0.2 }
+}
+
+test "a direction that contradicts itself is refused, and says where" {
+    for (fields, says) in [
+        ("\"hold\": 7", "direction.hold: a picture holds for 1, 2, 3, 4, 5, 6, 10, 12 frames"),
+        ("\"force\": \"pose\"", "direction.hold: poses need pictures that hold"),
+        ("\"force\": \"bouncy\"", "direction.force: \"bouncy\" is not a force"),
+        ("\"force\": { \"law\": \"roll\", \"length\": 2 }", "direction.force.length: no such key"),
+        ("\"hold\": 2, \"shutter\": 0.5", "direction.shutter:"),
+        ("\"cuts\": [\"none\", \"whip\"]", "direction.cuts:"),
+        ("\"materials\": [\"Felt\"], \"never\": [\"felt\"]", "direction.never[0]: \"felt\" is also this film's materials"),
+        ("\"inks\": [\"teal\"]", "direction.inks[0]:"),
+        ("\"holds\": 5", "direction.holds: no such key; the closest are \"hold\""),
+        ("\"hold\": 5, \"break\": { \"event\": \"wim\", \"rule\": \"hold\", \"to\": 1 }", "direction.break.event: no such event; the closest are \"win\""),
+        ("\"hold\": 5, \"break\": { \"event\": \"win\", \"rule\": \"camera\", \"to\": \"orbit\" }", "direction.break.rule: the direction has no \"camera\""),
+        ("\"hold\": 5, \"break\": { \"event\": \"win\", \"rule\": \"hold\", \"to\": 5 }", "direction.break.to: the film already holds 5"),
+    ] { let said = refusal(fields); if !said.starts_with(says) { std.r#test.fail_msg("$fields\n  said    $said\n  not     $says") } }
+}
