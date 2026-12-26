@@ -696,7 +696,8 @@ test "a shot is taken from the last render until its picture, its shader, its le
         // What a shader takes from another file, from the clock or from what this run calls it can change
         // without it, so such a shot is always drawn again (Metal's compiler may not open a file here, so some are left out)
         for lean in ["#if 0\n#include \"dim.h\"\n#endif", "#if 0\n#inc\\\nlude \"dim.h\"\n#endif", "#/**/define UNUSED", "/*\n%:include <dim.h>\n*/", "#define GLUED(a, b) a##b", 
-            "constant int at = __TI\\\rME__[7];", "constant int at = __TI\\\u{B}\nME__[7];", "constant int at = __TI\\\nME__[7];", "static char me() { return __PRETTY_FUNCTION__[10]; }", "static uint n(Spot s) { return s.own_ids; }"] {
+            "constant int at = __TI\\\rME__[7];", "constant int at = __TI\\\u{B}\nME__[7];", "constant int at = __TI\\\nME__[7];", "static char me() { return __PRETTY_FUNCTION__[10]; }", "static uint n(Spot s) { return s.own_ids; }",
+            "constant int at = __TIME__[7]; // tint"] {
             std.sys.write_text("$dir/own.metal", "$lean\n${dimmed("0.5")}")?
             let prints: Vec<str> = over(dir, "a.mp4", 0.02, .None)?.prints catch { draw.Error { .. } => [""] } // some don't compile, which is as good
             assert prints.all({ p => p == "" })
@@ -809,5 +810,36 @@ test "what is small and bright is seen as often as the samples meet it" {
             assert mean(all_) > 2.0
             assert std.f64.abs(mean(few) - mean(all_)) < mean(all_) * 0.03
         } }
+    }
+}
+
+/// Swings past a display that, if `blinks`, shows something else for part of the time the shutter is open.
+priv fn blinking(blinks: bool, t: cues.Time, mut c: draw.Canvas) needs { draw.Host, draw.Stage, World } {
+    let p = shot("blinking", t, c.w, c.h, samples: 16, denoise: 0.0) { q =>
+        let shown = screen("blinking", 64.0, 64.0) { mut c =>
+            c.fill(draw.ink(draw.WHITE))
+            if blinks && q.sub > 0.0 { c.rect(draw.rect(0.0, 0.0, 32.0, 64.0), draw.ink(draw.BLACK)) }
+        }
+        let s = Scene.new(Camera { at: (q.sub * 0.1, 0.1, 0.5), to: (0.0, 0.0, 0.0) }, Sky { level: 0.0 })
+        s.add(block(1.0, 0.02, 1.0, 0.0), plastic(draw.WHITE), at(0.0, -0.11, 0.0))
+        s.display(0.2, 0.2, 0.0, .Some(shown), 4.0)
+        s
+    }
+    c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
+}
+
+test "a shot that is drawn another way because a display changed under the open shutter has another print" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let path = "/tmp/studio-world-test-${std.sys.Clock.now()}"
+        let f = draw.Format { w: 64, h: 64, fps: 30, frames: 1 }
+        let seen: Vec<(str, Vec<u8>)> = []
+        for blinks in [false, true] {
+            f.still(0, "$path.png") { t, mut c => blinking(blinks, t, mut c) }?
+            let print = f.record("$path.mp4") { t, mut c => blinking(blinks, t, mut c) }?.prints[0].clone()
+            seen.push((print, image.decode(std.sys.Fs.read("$path.png")?.view_of(), image.Caps {})?.pixels))
+        }
+        for kind in ["png", "mp4"] { std.sys.Fs.remove("$path.$kind")? }
+        assert seen[0].0 != "" && (seen[0].1 == seen[1].1 || seen[0].0 != seen[1].0)
+        assert seen[0].1 != seen[1].1
     }
 }

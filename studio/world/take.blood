@@ -288,10 +288,25 @@ pub fn Take.handheld(k: Take, seconds: f64, much: f64 = 1.0) -> Take { Take { ha
 /// a slower camera than on a wide shot.
 pub fn Take.carry(k: Take, t: f64, over: f64, before: f64 -> Take) -> Take {
     let (a, b) = (before(0.0), before(-0.001))
+    let q = k.coming(a, b, 0.0, over)
+    // A subject with little room beside it would stand held at the edge of it: such a coast is shorter
+    let (safe, most) = (std.f64.min(over, 0.5), over)
+    if q.within().drift != q.drift {
+        for _i in 0..16u64 {
+            let mid = (safe + most) * 0.5
+            q = k.coming(a, b, 0.0, mid)
+            if q.within().drift == q.drift { safe = mid } else { most = mid }
+        }
+        most = safe
+    }
+    k.coming(a, b, t, most)
+}
+
+/// `t` seconds after the cut, with the speed there was between `b` and, a thousandth of a second later, `a`.
+priv fn Take.coming(k: Take, a: Take, b: Take, t: f64, over: f64) -> Take {
     // Going on as before, the subject might cross this frame faster or slower: measure, and correct for it
     let start = kit.coast(0.0, over) / 0.001
-    let now = k.going(a, b, start)
-    let same = crossing(a, b) / std.f64.max(crossing(now, k.going(a, b, start - 1.0)), 1e-9)
+    let same = crossing(a.within(), b.within()) / std.f64.max(crossing(k.going(a, b, start), k.going(a, b, start - 1.0)), 1e-9)
     k.going(a, b, kit.coast(t, over) / 0.001 * std.f64.clamp(same, 0.2, 5.0))
 }
 
@@ -303,9 +318,10 @@ priv fn Take.going(k: Take, a: Take, b: Take, times: f64) -> Take {
     }
 }
 
-/// How far the subject's corners move in the picture from one take to another, on average.
+/// How far the subject's corners move in the picture from one take to another, on average, if nothing
+/// holds it in the frame.
 priv fn crossing(a: Take, b: Take) -> f64 {
-    let (p, q) = (Take { hand: 0.0, ..a }.camera(), Take { hand: 0.0, ..b }.camera())
+    let (p, q) = (Take { hand: 0.0, ..a }.free(), Take { hand: 0.0, ..b }.free())
     let long = std.f64.max(a.w, a.h)
     let sum = 0.0
     for x in [-0.5f64, 0.5] { for y in [0.0f64, 1.0] { for z in [-0.5f64, 0.5] {
@@ -348,10 +364,12 @@ priv fn Take.spare(k: Take) -> f64 {
 }
 
 /// Two slides may carry the subject further across than it can stand whole: it then stops there gently.
-priv fn Take.within(k: Take) -> Take {
-    let most = k.across()
+/// Never short of where it was asked to stand, though: with no drift left it has to be there.
+fn Take.within(k: Take) -> Take {
+    let room = k.across()
     let at = k.angle.x + k.drift
-    let (far, soft) = (std.f64.abs(at), 0.05 * most)
+    let (far, soft) = (std.f64.abs(at), 0.05 * room)
+    let most = std.f64.max(room, std.f64.abs(k.angle.x) + soft)
     if k.drift == 0.0 || far <= most - soft { return k }
     let held = if far >= most + soft { most } else { far - std.f64.pow(far - most + soft, 2.0) / (4.0 * soft) }
     Take { drift: (if at < 0.0 { -held } else { held }) - k.angle.x, ..k }
@@ -366,8 +384,11 @@ priv fn Take.across(k: Take) -> f64 {
 }
 
 /// The camera as it stands now.
-pub fn Take.camera(k: Take) -> Camera {
-    let k = k.within().grounded()
+pub fn Take.camera(k: Take) -> Camera { k.within().free() }
+
+/// The same, wherever that puts the subject.
+priv fn Take.free(k: Take) -> Camera {
+    let k = k.grounded()
     let way = k.way().scale((k.reach * std.f64.exp(k.near + k.spare())).to_f32())
     let far = way.length().to_f64()
     let back = way.normalize_or_zero()

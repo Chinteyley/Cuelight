@@ -85,9 +85,11 @@ pub fn Ask.run<S>(a: Ask, f: draw.Format, m: Marks, s: S, paint: (S, cues.Time, 
             let turn = std.sys.Fs.open(turn_at(a.out), .ReadWriteCreateNoFollow)?
             defer std.sys.Fs.close_quiet(move turn)
             std.sys.Fs.lock(turn, .Exclusive)?
-            sweep(a.out)?
-            // It is written over, so it has to be one of ours and new
+            // It is written over, so it has to be one of ours and new. Asked before the sweep, which would delete it
             if a.hold != "" && (!a.hold.starts_with(a.out) || !left_over(leaf(a.hold), leaf(a.out)) || std.sys.Fs.exists(a.hold)?) { fail oops("--hold is for cue render itself") }
+            // `cue render` asked this too, but the finished film may have come while this one waited its turn
+            if (a.draft || a.from != "" || a.to != "") && same_file(a.out, "out.mp4") { fail oops("a draft or a part can't replace out.mp4, the finished film; give --out another name") }
+            sweep(a.out)?
             if !a.fresh { how.former = former(a.out) }
             let got = f.record(part, { at, mut c => paint(s, at, mut c) }, how)?
             if a.hold != "" && std.sys.Stdio.read_all_bytes(16)?.is_empty() {

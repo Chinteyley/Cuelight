@@ -793,7 +793,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         for (uint32_t k = 1; k < keys && !moving; k++) moving = uneven && memcmp(eyes, eyes + k, sizeof *eyes) != 0;
         NSMutableIndexSet *shading = [NSMutableIndexSet new];
         for (size_t i = 0; i < ni; i++) if (items[i].matter.live.x) [shading addIndex:items[i].matter.live.x];
-        Print print = shot_print(drawn, ni, nb, ns, nm, nd, all, ne, shading, trained ? oidn_print() : print_of("own", 3));
+        Print print = shot_print(drawn, ni, nb, ns, nm, nd, all, ne, shading, moving, trained ? oidn_print() : print_of("own", 3));
         bool empty = blank || studio_dry();
         if (s->ready && [s->drawn isEqualToData:drawn]) { s->frame = frame; *picture = s->picture; *stamp = s->stamp; return; }
 
