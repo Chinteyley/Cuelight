@@ -61,6 +61,10 @@ test "a louder sound soon after isn't taken for a quiet one, or for the crest of
     // Both a little off and close together, but each within its two frames
     let near = hits([(91, 0.5), (94, 0.5)])
     assert two("click", 94, near, near)?.fails == 0
+    // A long sweep that peaks on its cue, begun before a quiet tap
+    let sweep = hits([(86, 0.05)])
+    for i in 0..26400u64 { let u = i.to_f64() / 26400.0; sweep[90 * 800 + 400 - 13200 + i] += (0.4 * std.f64.sin(i.to_f64() * 0.2) * std.f64.sin(u * std.f64.PI)).to_f32() }
+    assert two("whoosh.short", 86, sweep, sweep)?.rows[0].status == .Pass
 }
 
 test "a sound that is missing or late fails with a neighbour close by, too" {
@@ -75,6 +79,12 @@ test "a sound that is missing or late fails with a neighbour close by, too" {
     let drum = hits([(90, 0.3)], 0.03)
     for i in 0..mix.len() { mix[i] += drum[i] }
     assert two("click", 96, hits([(90, 0.1), (96, 0.8)]), mix)?.rows[0].status == .Fail
+    let early = hits([(95, 0.8)])
+    for i in 0..early.len() { early[i] += drum[i] }
+    assert two("click", 96, hits([(90, 0.1), (95, 0.8)]), early)?.rows[0].status == .Fail
+    // One click between two cues is only one of them
+    let one = hits([(92, 0.5)])
+    assert two("click", 94, one, one)?.fails == 1
 }
 
 test "a spoken line whose voice stem is silent fails, whatever else is in the mix" {
