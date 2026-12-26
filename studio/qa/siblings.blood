@@ -16,7 +16,29 @@ pub struct FilmFiles {
     pub changed: f64
     pub look: Option<Look>
     pub cuts_per_min: Option<f64>
+    pub manner: Option<Manner>
 }
+
+/// How a render moves and what it leaves on screen at the end.
+@derive(std.Json, Copy)
+pub struct Manner {
+    pub moves: Moves
+    /// How much of the last picture is one plain colour.
+    pub plain: f64
+}
+
+/// The share of a small RGB picture that lies within a shade of its median colour.
+pub fn plain_share(frame: [u8]) -> f64 {
+    let n = frame.len() / 3
+    if n == 0 { return 0.0 }
+    let mid = [percentile([frame[3 * i + k].to_f64() for i in 0..n], 50.0) for k in 0..3]
+    let same: u64 = 0
+    for i in 0..n { if std.f64.abs(frame[3 * i].to_f64() - mid[0]) < 20.0 && std.f64.abs(frame[3 * i + 1].to_f64() - mid[1]) < 20.0 && std.f64.abs(frame[3 * i + 2].to_f64() - mid[2]) < 20.0 { same += 1 } }
+    rounded(same.to_f64() / n.to_f64(), 3)
+}
+
+/// Above this the last picture is words on a plain ground: a card, not a place.
+priv const CARD: f64 = 0.7
 
 @derive(std.Json)
 pub struct Fingerprint {
@@ -42,6 +64,17 @@ pub struct Fingerprint {
     cuts_per_min: Option<f64>,
     period_copy: bool,
     counter: bool,
+    /// Whether the film declares a direction. The four below come from it, or else from its render.
+    directed: bool,
+    /// Frames from one new picture to the next.
+    hold: Option<u64>,
+    force: Option<str>,
+    /// `locked`, `free`, or the first word of what was declared.
+    camera: Option<str>,
+    /// Where the main light stands, in degrees from the camera.
+    light: Option<f64>,
+    /// `card` for words on a plain ground, `picture` for anything else.
+    end_card: Option<str>,
     changed: f64,
 }
 
@@ -268,6 +301,19 @@ pub fn Fingerprint.of(f: FilmFiles) -> Option<Fingerprint> {
     let product = text(sheet, "product")
     if product == "" { product = text(sheet, "slug") }
     let palette = text(score, "style")
+    let direction = part(sheet, "direction")
+    let hold: Option<u64> = if f.manner is .Some(m) { if m.moves.hold > 0 { .Some(m.moves.hold) } else { .None } } else { .None }
+    // A film that never chose a force has the one every library starts with
+    let force: Option<str> = if regex_in("\\b(ease|ease_\\w+|smooth|spring|settle|expo|glide|out(Cubic|Expo|Quart|Back)|springPop)\\(|power[1-4]\\.|expo\\.|back\\.out|easeOut|easeInOut|cubic-bezier", f.code) { .Some("ease") } else { .None }
+    let camera: Option<str> = if f.manner is .Some(m) { .Some(if m.moves.stands >= 0.8 { "locked" } else { "free" }) } else { .None }
+    let light: Option<f64> = .None
+    if direction is .Some(d) {
+        hold = .Some(std.num.max(number(d, "hold", 1.0), 1.0).to_u64())
+        force = .Some(force_name(d))
+        let said = text(d, "camera").lower().split_whitespace()
+        if said.len() > 0 { camera = .Some(said[0].replace(",", "").clone()) }
+        if part(d, "light") is .Some(l) { if part(l, "side") is .Some(x) { light = x.as_f64() } }
+    }
     Option.Some(Fingerprint {
         film: f.name.clone(), product: product_of(if product == "" { f.name.clone() } else { product }),
         palette: if palette == "" { "tech-kinetic" } else { palette },
@@ -278,8 +324,17 @@ pub fn Fingerprint.of(f: FilmFiles) -> Option<Fingerprint> {
         structure: before(before(loose_text(treatment, "structure").trim().lower(), ":"), " — "),
         payoff_at: payoff_position(sheet, text(treatment, "payoff")),
         accents, ground, layout, cuts_per_min: f.cuts_per_min,
-        period_copy: lines > 0 && stops * 2 >= lines, counter: f.code.contains("counterValue"), changed: f.changed,
+        period_copy: lines > 0 && stops * 2 >= lines, counter: f.code.contains("counterValue"),
+        directed: direction.is_some(), hold, force, camera, light, end_card: if f.manner is .Some(m) { .Some(if m.plain >= CARD { "card" } else { "picture" }) } else { .None }, changed: f.changed,
     })
+}
+
+priv fn regex_in(pattern: str, hay: str) -> bool { !matches(pattern, hay, 0).is_empty() }
+
+/// `"pose"` or `{ "law": "swing", … }`: the name either way.
+priv fn force_name(d: std.json.Value) -> str {
+    let .Some(x) = part(d, "force") else { return "ease" }
+    x.as_str() ?? text(x, "law")
 }
 
 /// A file's name without folders or extension.
@@ -341,6 +396,12 @@ pub fn Fingerprint.compare(a: Fingerprint, b: Fingerprint) -> Vec<Axis> {
     if a.payoff_at is .Some(x) { if b.payoff_at is .Some(y) { out.push(Axis { name: "payoffAt", group: "edit", shared: std.f64.abs(x - y) <= 0.08 }) } }
     if a.story.len() > 0 && b.story.len() > 0 { out.push(Axis { name: "story", group: "edit", shared: overlap(a.story, b.story) >= 0.3 }) }
     if a.cuts_per_min is .Some(x) { if b.cuts_per_min is .Some(y) { out.push(Axis { name: "rhythm", group: "edit", shared: std.f64.abs(x - y) / std.f64.max(std.f64.max(x, y), 1e-6) <= 0.3 }) } }
+    if a.hold is .Some(x) { if b.hold is .Some(y) { out.push(Axis { name: "cadence", group: "hand", shared: x == y }) } }
+    if a.force is .Some(x) { if b.force is .Some(y) { out.push(Axis { name: "force", group: "hand", shared: x == y }) } }
+    if a.camera is .Some(x) { if b.camera is .Some(y) { out.push(Axis { name: "camera", group: "hand", shared: x == y }) } }
+    if a.light is .Some(x) { if b.light is .Some(y) { out.push(Axis { name: "light", group: "hand", shared: std.f64.abs(x - y) < 30.0 }) } }
+    // Two places are two endings; two cards are one
+    if a.end_card is .Some(x) { if b.end_card is .Some(y) { out.push(Axis { name: "endCard", group: "hand", shared: x == "card" && y == "card" }) } }
     out
 }
 
@@ -388,7 +449,7 @@ priv fn worn_habits(me: Fingerprint, others: Vec<Fingerprint>) -> (Vec<str>, u64
     let n = std.num.min(5, recent.len())
     let out: Vec<str> = []
     if n < 3 { return (out, n) }
-    for habit in ["serif/slab headlines", "no voice", "payoff at 65-80%", "period-ended copy", "ticking counter", "structure '${me.structure}'", "palette ${me.palette}"] {
+    for habit in ["serif/slab headlines", "no voice", "payoff at 65-80%", "period-ended copy", "ticking counter", "a new picture every frame, eased", "name and a line on a plain card", "structure '${me.structure}'", "palette ${me.palette}"] {
         if !has_habit(me, me, habit) { continue }
         let count: u64 = 0
         for i in 0..n { if has_habit(others[recent[i]], me, habit) { count += 1 } }
@@ -403,6 +464,8 @@ priv fn has_habit(f: Fingerprint, me: Fingerprint, habit: str) -> bool {
     if habit == "payoff at 65-80%" { return if f.payoff_at is .Some(p) { p >= 0.65 && p <= 0.8 } else { false } }
     if habit == "period-ended copy" { return f.period_copy }
     if habit == "ticking counter" { return f.counter }
+    if habit.starts_with("a new picture") { return f.hold == .Some(1) && f.force == .Some("ease") }
+    if habit.starts_with("name and") { return f.end_card == .Some("card") }
     if habit.starts_with("structure") { return me.structure != "" && f.structure == me.structure }
     f.palette == me.palette
 }
@@ -414,6 +477,7 @@ pub fn Siblings.check(me: Fingerprint, others: Vec<Fingerprint>) -> Siblings {
     out.lines.push("SIBLINGS: ${me.film} (product: ${me.product})")
     out.lines.push("  palette ${me.palette} · ${plain(me.bpm)} BPM · key ${me.key ?? "None"} · drums ${if me.drums.len() == 0 { "-" } else { std.text.join(me.drums, ",") }} · voice ${if me.voice { "yes" } else { "no" }} · track ${if me.track { "yes" } else { "no" }}")
     out.lines.push("  type ${if me.fonts.len() == 0 { "?" } else { std.text.join(me.fonts, ", ") }} · accents [$hues] · ground ${match me.ground { .Some(g) => g.word(), .None => "?" }} · cuts/min ${match me.cuts_per_min { .Some(x) => fix(x, 1), .None => "?" }}")
+    out.lines.push("  moves: ${match me.hold { .Some(h) => "a new picture every ${h}f", .None => "cadence ?" }} · ${me.force ?? "force ?"} · camera ${me.camera ?? "?"} · light ${match me.light { .Some(x) => "${short(x)}°", .None => "?" }} · ends on ${match me.end_card { .Some(e) => "a $e", .None => "?" }}")
     out.lines.push(rule(92))
     out.lines.push("  ${left("FILM", 26)} ${left("PALETTE", 14)} ${right("BPM", 5)} ${left("KEY", 9)} ${left("VOICE", 5)} ${left("TYPE", 22)} ${left("GROUND", 10)} ${left("CUTS/MIN", 8)} ${left("CLASS", 10)} PAYOFF@")
     out.lines.push(row_line(me))
@@ -424,16 +488,19 @@ pub fn Siblings.check(me: Fingerprint, others: Vec<Fingerprint>) -> Siblings {
         let axes = me.compare(o)
         let shared = [a.name.clone() for a in axes if a.shared]
         let same = o.product == me.product
+        // How it moves counts only between films that chose it; for the rest it is a habit, said once below.
+        let chosen = me.directed && o.directed
+        let counted = [a.shared for a in axes if a.group != "hand" || chosen]
         // Too close overall, or in the sound or the look alone, so a new palette can't hide an unchanged picture.
-        let close = [g.clone() for g in ["sound", "look"] if group_share(axes, g) >= 0.75]
-        let flag = !same && (shared.len().to_f64() / std.num.max(1, axes.len()).to_f64() > 0.5 || close.len() > 0)
+        let close = [g.clone() for g in ["sound", "look", "hand"] if group_share(axes, g) >= 0.75 && (g != "hand" || chosen)]
+        let flag = !same && (counted.count({ x => x }).to_f64() / std.num.max(1, counted.len()).to_f64() > 0.5 || close.len() > 0)
         if flag { flagged += 1 }
         let tag = if same { "series" } else if flag { "TOO CLOSE${if close.len() > 0 { " (${std.text.join(close, "/")})" } else { "" }}" } else { "ok" }
         let by: Vec<str> = []
-        for g in ["sound", "look", "edit"] { let n = tally(axes, g); if n.1 > 0 { by.push("$g ${n.0}/${n.1}") } }
+        for g in ["sound", "look", "edit", "hand"] { let n = tally(axes, g); if n.1 > 0 { by.push("$g ${n.0}/${n.1}") } }
         out.lines.push("  ${left(o.film, 28)} ${right("${shared.len()}", 2)}/${left("${axes.len()}", 2)} shared  ${left(tag, 17)} [${std.text.join(by, "  ")}]  ${std.text.join(shared, ", ")}")
         if flag {
-            out.findings.push(Finding { check: "siblings.close", severity: .Warn, at_frame: .None, message: "shares ${shared.len()} of ${axes.len()} axes with ${o.film}: ${std.text.join(shared, ", ")}", fix: "change the shared axes: palette, tempo or key (sound.md), the world (treatment.md), the edit's rhythm" })
+            out.findings.push(Finding { check: "siblings.close", severity: .Warn, at_frame: .None, message: "shares ${shared.len()} of ${axes.len()} axes with ${o.film}: ${std.text.join(shared, ", ")}", fix: "change the shared axes: palette, tempo or key (sound.md), the world (treatment.md), the edit's rhythm, how it moves (direction in cues.json)" })
         }
         out.rows.push(Sibling { film: o.film.clone(), same_product: same, shared, axes: axes.len(), flag })
     }
