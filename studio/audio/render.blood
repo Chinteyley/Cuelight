@@ -177,9 +177,19 @@ priv fn read_reels(mut reels: Vec<Vec<f32>>, plan: Plan, move files: Vec<File>) 
     let k: u64 = 0
     for d in move done {
         let buf = d?
+        if plan.archive.takes[ids[k]].key > 1 { agree(mut buf.samples, plan.archive.takes[ids[k]]) }
         reels[ids[k]] = move buf.samples
         k += 1
     }
+}
+
+/// Two microphones far apart can hear a note in opposite phase, and a phone, which plays their sum,
+/// loses it. Turning one of them over keeps the width and gives the phone its note back.
+fn agree(mut xs: Vec<f32>, t: Recording) {
+    let same = 0.0
+    for i in t.lead..std.num.min(t.lead + 20000, t.frames) { same += (xs[i * 2] * xs[i * 2 + 1]).to_f64() }
+    if same >= 0.0 { return }
+    for i in 0..(xs.len() / 2) { xs[i * 2 + 1] = -xs[i * 2 + 1] }
 }
 
 /// The takes the plan plays, and the room they're in, in archive order.

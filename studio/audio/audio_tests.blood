@@ -217,3 +217,27 @@ test "a held note outlasts its recording without a seam, then lets go to nothing
     }
     assert peak(out[out.len() - 200..out.len()]) < 0.001
 }
+
+test "a note two microphones heard in opposite phase survives a phone" {
+    let (xs, t) = reel(440.0, 0, 0)
+    for i in 0..(xs.len() / 2) { xs[i * 2 + 1] = -0.8 * xs[i * 2 + 1] }
+    agree(mut xs, t)
+    assert std.f64.abs((xs[1001 * 2] * 0.8 - xs[1001 * 2 + 1]).to_f64()) < 0.001
+}
+
+test "a fast repeated mallet note is never the same stroke twice" {
+    for name in ["marimba", "vibraphone", "kalimba"] {
+        let notes = ""
+        for i in 0..12u64 { notes.push("${if i > 0 { ", " } else { "" }}{ \"sample\": ${i * 6400}, \"durSec\": 0.1, \"midi\": 79, \"instrument\": \"$name\" }") }
+        let plan = live("live-band", ", \"melody\": [$notes]")?.plan()?
+        let last = std.u64.MAX
+        let count: u64 = 0
+        for s in plan.stamps {
+            if s.bus != .Music { continue }
+            assert s.patch != last
+            last = s.patch
+            count += 1
+        }
+        assert count == 12
+    }
+}

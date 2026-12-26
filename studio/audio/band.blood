@@ -36,6 +36,9 @@ priv fn seat_of(instrument: str) -> Seat {
         "piano" => Seat { gain: -6.0, pan: -0.12, room: 0.2, release: 0.18 }
         "glock" => Seat { gain: -9.0, pan: 0.25, room: 0.45, far: 5.0 }
         "marimba" => Seat { gain: -5.0, pan: 0.2, room: 0.3, far: 2.0 }
+        "vibraphone" => Seat { gain: -5.0, pan: 0.1, room: 0.3, far: 2.0, release: 0.45 }
+        "vibraphone-hard" => Seat { gain: -6.0, pan: 0.1, room: 0.3, far: 2.0, release: 0.45 }
+        "kalimba" => Seat { gain: -5.0, pan: -0.1, room: 0.35, far: 1.0, release: 0.1 }
         "violins-pizz" => Seat { gain: -7.0, pan: -0.35, room: 0.4, far: 5.0 }
         "violas-pizz" => Seat { gain: -7.0, pan: 0.3, room: 0.4, far: 5.0 }
         "violins-spic" => Seat { gain: -10.0, pan: -0.4, room: 0.4, far: 5.0, release: 0.1 }
@@ -54,7 +57,7 @@ priv fn seat_of(instrument: str) -> Seat {
 }
 
 /// The band's memory: who played what last, so nothing sounds twice in a row.
-priv struct Band { rng: Rng, last: Vec<u64> }
+priv struct Band { rng: Rng, last: Vec<u64>, turn: u64 = 0 }
 
 /// One note for [[Plan.strike]], beyond who plays it, when and how hard.
 @derive(Copy)
@@ -73,6 +76,8 @@ priv struct Touch {
     glide: f64 = 0.0
     /// Semitones on top of the pitch, for a sound that has no note of its own.
     bend: f64 = 0.0
+    /// dB above 2 kHz.
+    tone: f64 = 0.0
     /// Picks the recording as if played this hard, when that isn't how loud it is.
     pick: Option<f64> = .None
     /// The most it strays from its time, in milliseconds.
@@ -88,16 +93,34 @@ priv fn room_of(bus: Bus) -> Bus {
 /// Picks a recording and places it so its attack lands at sample `at`. `force` is `0..1`.
 fn Plan.strike(mut p: Plan, instrument: str, at: f64, force: f64, note: Touch) {
     if p.archive.takes.is_empty() { p.archive = Archive.new() }
-    // Off its recorded keys an instrument moves by octaves, as a player would
+    // Off its recorded keys an instrument moves by octaves, as a player would. A bar or a tine is
+    // little more than its one tone, so those stretch further before a tune has to break
     let midi = note.midi
+    let struck = is_struck(instrument)
     if midi > 1.0 {
+        let past = if struck { 24.0 } else { 3.0 }
         let (low, high) = p.archive.reach(instrument)
-        while midi > high + 3.0 { midi -= 12.0 }
-        while midi < low - 3.0 { midi += 12.0 }
+        while midi > high + past { midi -= 12.0 }
+        while midi < low - past { midi += 12.0 }
     }
-    let all = p.archive.choices(instrument, midi, note.pick ?? force)
-    let id = p.band.draw(all)
-    p.lay(id, instrument, at, force, Touch { midi, ..note })
+    if !struck {
+        p.lay(p.band.draw(p.archive.choices(instrument, midi, note.pick ?? force)), instrument, at, force, Touch { midi, ..note })
+        return
+    }
+    // Few keys of these have two takes. Between two strokes a hand changes three things: how hard,
+    // where on the bar, and by a hair the pitch that rings
+    let hard = std.f64.clamp((note.pick ?? force) + (p.band.rng.draw() - 0.5) * 0.12, 0.05, 1.0)
+    let id = p.band.draw(p.archive.choices(instrument, midi, hard))
+    let turn = (p.band.turn + 1 + (p.band.rng.draw() * 4.0).to_u64()) % 5
+    p.band.turn = turn
+    let tones: [f64; 5] = [0.0, -2.5, 1.5, -1.2, 2.5]
+    let cents: [f64; 5] = [0.0, 1.2, -1.5, 2.0, -0.8]
+    p.lay(id, instrument, at, force * (0.96 + 0.08 * p.band.rng.draw()), Touch { midi, bend: note.bend + cents[turn] / 100.0, tone: note.tone + tones[turn], ..note })
+}
+
+/// Bars and tines: each stroke is a note of its own, and nothing holds it.
+priv fn is_struck(instrument: str) -> bool {
+    match instrument { "marimba" | "vibraphone" | "vibraphone-hard" | "glock" | "kalimba" => true, _ => false }
 }
 
 /// One of `all`, but none of the last few played.
@@ -131,7 +154,7 @@ fn Plan.lay(mut p: Plan, id: u64, instrument: str, at: f64, force: f64, note: To
         id
         // To a hundredth of a cent, so the same note is the same patch
         step: nearest(rate * std.f64.exp2(up / 12.0) * 1.0e6).to_f64() / 1.0e6
-        hold: note.hold, release: note.release ?? seat.release, swell: note.swell, reach: note.reach, glide: note.glide
+        hold: note.hold, release: note.release ?? seat.release, swell: note.swell, reach: note.reach, glide: note.glide, tone: note.tone
     }
     let level = db(seat.gain + t.gain_db) * std.f64.pow(std.f64.clamp(force, 0.01, 1.2), 1.35) * note.gain
     let stray = (p.band.rng.draw() + p.band.rng.draw() - 1.0) * note.loose / 1000.0 * SR

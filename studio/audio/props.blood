@@ -59,21 +59,23 @@ fn Plan.prop(mut p: Plan, film: Film, e: Event, name: str) -> bool {
         "whoosh.long" => {
             let sec = e.sound_sec ?? 0.95
             p.pass(e, at, sec, g * 1.2, 380.0 * e.pitch)
-            p.strike("cloth", at - 0.02 * SR, force, Touch { gain: g * 0.3, bend: bend - 7.0, ..n })
-            p.strike("swish", at, force, Touch { gain: g * 0.2, bend: bend - 11.0, ..n })
+            p.strike("cloth", at + 0.01 * SR, force, Touch { gain: g * 0.3, bend: bend - 7.0, ..n })
+            p.strike("swish", at + 0.01 * SR, force, Touch { gain: g * 0.2, bend: bend - 11.0, ..n })
         }
         "riser" => {
             let sec = e.stretched(1.6)
             p.strike("swell", at, 0.8, Touch { gain: g * 1.1, hold: 0.04, release: .Some(0.5), reach: sec, swell: 0.0, bend: bend, ..n })
-            p.pass(Event { pan: 0.0, ..e.clone() }, at, sec / RUSH_PEAK, g * 0.35, 260.0)
+            // Both of these close just before their end, so they run a little past the cue to be loudest on it
+            p.pass(Event { pan: 0.0, ..e.clone() }, at + 0.02 * SR, sec / RUSH_PEAK, g * 0.35, 260.0)
             let low = p.patch(Patch.Foley { name: "riser", pitch: e.pitch, sec: sec, pan: 0.0, salt: 0 })
-            p.panned(.Foley, e.sample - nearest(sec * SR), low, g * 0.12, e.pan)
+            p.panned(.Foley, e.sample - nearest((sec - 0.045) * SR), low, g * 0.12, e.pan)
         }
         "impact.boom" | "cinema.hit" => {
             p.strike("tom-low", at, 0.95, Touch { gain: g * 0.85, bend: bend - 5.0, hold: 0.3, release: .Some(1.4), room: n.room * 2.0, ..n })
             p.strike("kick-air", at, 0.95, Touch { gain: g * 1.6, bend: bend - 2.0, room: n.room * 2.5, ..n })
             p.strike("thud", at, force, Touch { gain: g * 0.3, bend: bend - 6.0, room: n.room * 2.0, ..n })
-            p.strike("stomp", at, 0.9, Touch { gain: g * 0.6, bend: bend - 4.0, ..n })
+            // A foot lands a little after it is first heard, and its weight belongs with the drums
+            p.strike("stomp", at - 0.02 * SR, 0.9, Touch { gain: g * 0.35, bend: bend - 4.0, ..n })
             // The octave under the drums that no small drum has
             let low = p.patch(Patch.Foley { name: "impact.boom", pitch: e.pitch, sec: foley_sec("impact.boom") ?? 0.8, pan: 0.0, salt: 0 })
             p.centred(.Foley, e.sample, low, g * 0.22)
@@ -96,23 +98,23 @@ fn Plan.prop(mut p: Plan, film: Film, e: Event, name: str) -> bool {
         "alert.error" => {
             for k in 0..2i64 { p.strike("bassoon", at + k.to_f64() * 0.13 * SR, 0.85, Touch { midi: e.tuned(50.0) - k.to_f64(), gain: g * 1.3, hold: 0.09, bend: 0.0, ..n }) }
         }
-        "paper.flip" => { p.strike("page", at, force, Touch { gain: g * 0.9, reach: 0.07, ..n }) }
+        "paper.flip" => { p.strike("page", at, force, Touch { gain: g * 0.9, reach: 0.02, ..n }) }
         "paper.slide" => {
             let sec = std.f64.clamp(e.stretched(0.5), 0.15, 0.7)
-            p.strike("slide", at, force, Touch { gain: g * 0.65, reach: 0.06, hold: sec, release: .Some(0.12), bend: n.bend - 3.0, ..n })
-            p.strike("paper", at, force, Touch { gain: g * 0.6, reach: 0.06, hold: sec, release: .Some(0.12), ..n })
+            p.strike("slide", at, force, Touch { gain: g * 0.65, reach: 0.02, hold: sec, release: .Some(0.12), bend: n.bend - 3.0, ..n })
+            p.strike("paper", at, force, Touch { gain: g * 0.6, reach: 0.02, hold: sec, release: .Some(0.12), ..n })
         }
         "card" => { p.strike("card", at, force, Touch { gain: g * 0.6, reach: 0.04, ..n }) }
-        "cloth.rustle" => { p.strike("cloth", at, force, Touch { gain: g * 0.8, reach: 0.08, ..n }) }
-        "wood.knock" | "thud" => { p.strike("thud", at, force, Touch { gain: g * 0.6, ..n }) }
+        "cloth.rustle" => { p.strike("cloth", at, force, Touch { gain: g * 0.8, reach: 0.02, ..n }) }
+        "wood.knock" | "thud" => { p.strike("thud", at, force, Touch { gain: g * 0.9, ..n }) }
         "metal.clank" | "latch" => { p.strike("latch", at, force, Touch { gain: g * 0.6, ..n }) }
         "coins" => { p.strike("coins", at, force, Touch { gain: g * 0.7, ..n }) }
         "snap" => { p.strike("snap", at, force, Touch { gain: g * 1.1, ..n }) }
         "clap" => { p.strike("claps", at, force, Touch { gain: g * 0.9, ..n }) }
-        "stomp" => { p.strike("stomp", at, 0.9, Touch { gain: g * 1.2, ..n }) }
+        "stomp" => { p.strike("stomp", at, 0.9, Touch { gain: g * 1.2, reach: 0.012, ..n }) }
         "slap" => { p.strike("slapstick", at, force, Touch { gain: g * 0.6, ..n }) }
-        "swell" => { p.strike("swell", at, 0.8, Touch { gain: g, hold: 0.04, release: .Some(0.6), reach: e.stretched(1.6), swell: 0.0, ..n }) }
-        "boing" => { p.strike("flexatone", at, force, Touch { gain: g * 0.6, glide: 5.0, hold: 0.45, release: .Some(0.35), bend: n.bend - 5.0, ..n }) }
+        "swell" => { p.strike("swell", at + 0.012 * SR, 0.8, Touch { gain: g, hold: 0.01, release: .Some(0.6), reach: e.stretched(1.6), swell: 0.0, ..n }) }
+        "boing" => { p.strike("flexatone", at - 0.035 * SR, force, Touch { gain: g * 0.6, glide: 5.0, hold: 0.45, release: .Some(0.35), bend: n.bend - 5.0, ..n }) }
         // A soft jump: a mallet and a plucked string that both slide up into the note
         "bounce" => {
             let note = p.under(film, e.sample, 72.0 + bend)
