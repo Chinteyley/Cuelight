@@ -43,6 +43,32 @@ let q = leave(s.cue.since(at, s.open), 900.0, weight: .Heavy)
 - If a move doesn't fit before its beat, shorten the distance or start earlier. Don't make a heavy thing light.
 - `spring(t, distance, bounce: 0.1)` is for things that are springy: a popover, a button, a rubber toy. `bounce` 0 to 0.15 for UI, up to 0.35 for one playful accent. Metal, glass, doors and cameras never overshoot.
 
+## Move by the film's own force
+
+When `cues.json` has a `direction`, move things through it instead of the free `land`, `leave` and `spring`, or the film goes back to everyone's ease-out:
+
+```blood
+let at = s.film.direction.at(at)                                   // the picture that is held now; do this first
+let t = s.cue.since(at, s.drop)
+let x = 900.0 * s.film.direction.land(t, 900.0, weight: .Heavy)    // there on the cue, the way this film arrives
+c.turn(s.film.direction.lean(t, 900.0))                            // the tilt of something that hangs
+```
+
+| `force` | What it does | Belongs to |
+| --- | --- | --- |
+| `ease` | A steady hand | Interfaces, and films that declare nothing |
+| `pose` | Wind-up, stretch, past it, rest: one pose a picture. Wants `hold` 4 to 6 | Puppets, cut paper |
+| `clockwork` | `strokes` jerks a beat, each ending on the music | Machines, lifts, counters |
+| `swing` | Hangs `length` metres under a moving hand; the length sets its time | Signs, lamps, keys, shadows on sticks |
+| `roll` | A ball let go on a `slope` | Anything only gravity moves |
+| `slide` | Shoved once, then friction (`grip`) | Paper, cards, glasses on a bar |
+| `step` | There, and in the next picture elsewhere | Print, slides, stamps |
+
+- Everything that arrives still arrives on its cue. `travel(distance)` says how long before it to start the cause.
+- Don't add blur to held pictures: `at()` already gives a crisp time when `hold` is over 1.
+- With `hold` over 1, set the sound on the event, not on the picture: the hold restarts at every event.
+- `during(at)` is the same with the film's `break` in it, and `nudge(at)` the little shift of a camera moved by hand between pictures.
+
 ## Falling things
 
 Falls follow gravity at a scale you state once per shot, taken from an object of known size: a phone is 0.15 m tall, so drawn 600 px tall it gives 4000 px per meter.
