@@ -31,7 +31,7 @@ struct World {
     const device float *dials; // what the film's shaders are given, `DIALS` for each
     const device Slot *cells;
     texture2d<float> around;
-    texture3d<float> ahead; // how much fog lies in front of the camera, see `fog_ahead`
+    texture3d<float> ahead, clouds; // how much fog lies in front of the camera, and how it clumps around it
 };
 
 constant float PI = M_PI_F;
@@ -704,21 +704,30 @@ static float3 reach(constant World &w, float3 p, float3 d, float far) {
 // --- fog ------------------------------------------------------------------------------------
 
 // Clouds finer than `size`, in clumps, are left out.
-static float fog_at(constant Frame &f, float3 p, float size) {
-    float k = f.fog.w * exp(-max(p.y - f.mist.x, 0.0) * f.mist.y);
-    if (f.mist.w > 0) k *= mix(1.0, saturate(1 + 2.2 * fbm((p - f.cloud.xyz) * f.cloud.w, size)), f.mist.w);
-    return k;
-}
+static float clumps(constant Frame &f, float3 p, float size) { return mix(1.0, saturate(1 + 2.2 * fbm((p - f.cloud.xyz) * f.cloud.w, size)), f.mist.w); }
+static float fog_level(constant Frame &f, float3 p) { return f.fog.w * exp(-max(p.y - f.mist.x, 0.0) * f.mist.y); }
+static float fog_at(constant Frame &f, float3 p) { return fog_level(f, p) * (f.mist.w > 0 ? clumps(f, p, 0.1) : 1); }
 static bool fog_even(constant Frame &f) { return f.mist.y == 0 && f.mist.w == 0; }
 
-// How much of it lies along a ray. Even fog has an answer; clouds are felt out in a few places, without
-// their finest wisps, which even out along the way.
-static float fog_along(constant Frame &f, float3 o, float3 d, float far, float jitter) {
+// The clumps in a box around the camera, as far as the fog reaches, without the finest wisps: those even
+// out along a ray.
+kernel void fog_clouds(uint3 at [[thread_position_in_grid]], constant World &w [[buffer(0)]], texture3d<float, access::write> out [[texture(0)]]) {
+    float3 p = w.eyes[0].at.xyz + ((float3(at) + 0.5) / out.get_width() * 2 - 1) * w.f.around.z;
+    out.write(clumps(w.f, p, 0.2), at);
+}
+constexpr sampler fog_smp(filter::linear, address::clamp_to_edge);
+
+// How much of it lies along a ray. Even fog has an answer; clouds are felt out in a few places.
+static float fog_along(constant World &w, float3 o, float3 d, float far, float jitter) {
+    constant Frame &f = w.f;
     far = min(far, f.around.z);
     if (fog_even(f)) return f.fog.w * far;
     float sum = 0;
-    const int STEPS = 3;
-    for (int k = 0; k < STEPS; k++) sum += fog_at(f, o + d * far * (float(k) + jitter) / STEPS, 0.2);
+    const int STEPS = 5;
+    for (int k = 0; k < STEPS; k++) {
+        float3 p = o + d * far * (float(k) + jitter) / STEPS;
+        sum += fog_level(f, p) * (f.mist.w > 0 ? w.clouds.sample(fog_smp, (p - w.eyes[0].at.xyz) / f.around.z * 0.5 + 0.5).x : 1);
+    }
     return sum * far / STEPS;
 }
 
@@ -744,16 +753,15 @@ kernel void fog_ahead(uint2 px [[thread_position_in_grid]], constant World &w [[
     uint n = out.get_depth();
     for (uint k = 0; k < n; k++) {
         float to = f.around.z * sq((float(k) + 0.5) / n);
-        sum += (to - from) * fog_at(f, e.at + d * mix(from, to, off), 0.1);
+        sum += (to - from) * fog_at(f, e.at + d * mix(from, to, off));
         from = to;
         out.write(sum, uint3(px, k));
     }
 }
-constexpr sampler ahead_smp(filter::linear, address::clamp_to_edge);
 static float fog_ahead_of(constant World &w, float2 at, float far) {
     far = min(far, w.f.around.z);
     if (fog_even(w.f)) return w.f.fog.w * far;
-    return w.ahead.sample(ahead_smp, float3(at / w.f.size.xy, sqrt(far / w.f.around.z))).x;
+    return w.ahead.sample(fog_smp, float3(at / w.f.size.xy, sqrt(far / w.f.around.z))).x;
 }
 
 static float onward(float g, float c) { return (1 - g * g) / (4 * PI * pow(max(1 + g * g - 2 * g * c, 1e-3), 1.5)); }
@@ -788,7 +796,7 @@ static float3 fog_light(constant World &w, thread Rand &q, float3 o, float3 d, f
         pdf = 0.5 * pdf + 0.5 * sum / near_;
     }
     float3 p = o + d * t;
-    float here = fog_at(f, p, 0.1);
+    float here = fog_at(f, p);
     if (here <= 0) return 0;
 
     float total = 0, roll = c.x, mine = 0, reach_ = 0;
@@ -807,8 +815,8 @@ static float3 fog_light(constant World &w, thread Rand &q, float3 o, float3 d, f
     else { float2 e = fract(v + 0.37); float z = 1 - 2 * e.x, r = sqrt(max(0.0, 1 - z * z)); wide.d = float3(r * cos(2 * PI * e.y), z, r * sin(2 * PI * e.y)); wide.light = sky(f, wide.d); }
     OFFER(wide, 1);
     if (total <= 0) return 0;
-    float3 open = reach(w, p, to, reach_ * 0.9999) * exp(-fog_along(f, p, to, reach_, c.y));
-    return f.fog.rgb * here * exp(-(straight ? fog_ahead_of(w, at_, t) : fog_along(f, o, d, t, c.y))) * light * open * total / mine / pdf;
+    float3 open = reach(w, p, to, reach_ * 0.9999) * exp(-fog_along(w, p, to, reach_, c.y));
+    return f.fog.rgb * here * exp(-(straight ? fog_ahead_of(w, at_, t) : fog_along(w, o, d, t, c.y))) * light * open * total / mine / pdf;
 }
 
 static float fresnel(float c, float eta) { // eta: outside over inside, along the ray
@@ -907,7 +915,7 @@ template <bool LOOK> static bool path(constant World &w, uint2 px, uint n, threa
             if (!LOOK && clear && foggy > 0) { // behind glass every sample gathers
                 if (gather || !first) { float3 c_ = thr * fog_light(w, mist, o, d, foggy, first, at); float l_ = luma(c_); z.fog += float4(c_, l_ * l_); }
             }
-            float left = exp(-(first ? fog_ahead_of(w, at, foggy) : fog_along(f, o, d, foggy, mist.two().x)));
+            float left = exp(-(first ? fog_ahead_of(w, at, foggy) : fog_along(w, o, d, foggy, mist.two().x)));
             thr *= left;
             if (first) air *= left;
             if (first && end > 1e8 && !(f.seed.w & FRAME_SKY)) z.clean.a += 1 - left;
@@ -1142,7 +1150,7 @@ template <bool LOOK> static bool path(constant World &w, uint2 px, uint n, threa
         if (total > 0) {
             float3 from = dot(pick_d, s.ng) > 0 ? p : lift(s.p, -s.ng);
             float3 open = reach(w, from, pick_d, pick_far * 0.9999);
-            if (FOG) open *= exp(-fog_along(f, from, pick_d, pick_far, uc.y));
+            if (FOG) open *= exp(-fog_along(w, from, pick_d, pick_far, uc.y));
             if (any(open > 0)) {
                 float3 g = open * total / pick_w;
                 if (first) { z.diff.rgb += thr * pick_diff * g; z.spec.rgb += min(thr * pick_spec * g, limit * 8); }
