@@ -64,6 +64,7 @@ fn act_of(text: str) -> Result<Act, str> {
     let .Some(feet) = g.get_view("down") else { return damaged }
     for s in 0..2u64 {
         let .Some(runs) = feet.at_view(s) else { return damaged }
+        if !runs.is_array() { return damaged }
         for i in 0..runs.len() {
             let .Some(r) = numbers_in(runs.at_view(i)) else { return damaged }
             if r.len() != 2 || !in_order(r, seconds) { return damaged }
@@ -77,6 +78,7 @@ fn act_of(text: str) -> Result<Act, str> {
 priv fn numbers_in(v: Option<view std.json.Value>) -> Option<Vec<f64>> {
     let .Some(l) = v else { return .None }
     let out: Vec<f64> = []
+    if !l.is_array() { return .None }
     for i in 0..l.len() { out.push(l.at_view(i)?.as_f64()?) }
     .Some(out)
 }
@@ -85,10 +87,10 @@ priv fn in_order(l: [f64], seconds: f64) -> bool {
     true
 }
 
-/// Millimetres, three to a joint, and none missing.
+/// Millimetres, three to a joint, none missing, and none a kilometre away.
 priv fn body_of(l: Option<view std.json.Value>) -> Option<Vec<math.Vec3>> {
     let x = numbers_in(l)?
-    if x.len() != ACT_JOINTS.len() * 3 { return .None }
+    if x.len() != ACT_JOINTS.len() * 3 || x.any({ v => std.f64.abs(v) > 1e6 }) { return .None }
     .Some([v3(x[i * 3] * 0.001, x[i * 3 + 1] * 0.001, x[i * 3 + 2] * 0.001) for i in 0..ACT_JOINTS.len()])
 }
 
@@ -766,11 +768,16 @@ fn Actor.fit(a: Actor, act: Act, b: ActBuild, starts: f64, how: Playing) -> Play
     let seconds = act.seconds + end.0 - end.1
     let n = std.num.max((seconds * PLAYED_FPS).to_u64(), 1) + 1
     let hits: Vec<f64> = []
-    for x in act.beats { for i in 1..n {
-        let t = i.to_f64() / PLAYED_FPS
-        let (before, now) = (clock.at(t - 1.0 / PLAYED_FPS), clock.at(t))
-        if now >= x { if before < x { hits.push(t - (now - x) / (now - before) / PLAYED_FPS) }; break }
-    } }
+    for x in act.beats {
+        // One after the last sample is at the end
+        let (on, before) = (seconds, clock.at(0.0))
+        for i in 1..n {
+            let now = clock.at(i.to_f64() / PLAYED_FPS)
+            if now >= x { on = (i.to_f64() - (now - x) / (now - before)) / PLAYED_FPS; break }
+            before = now
+        }
+        hits.push(on)
+    }
     let gap = if hits.len() < 2 { 0.4 } else { std.f64.clamp(ranked([hits[i] - hits[i - 1] for i in 1..hits.len()], 0.5), 0.25, 0.6) }
     // A move that goes one way for `gap` seconds is half a swing
     let v = ActLoud { big: std.f64.max(how.big, 0.0), snappy: std.f64.max(how.snappy, 0.0), over: std.f64.sqrt(2.0) * gap / std.f64.PI * PLAYED_FPS, face: std.f64.clamp(how.face, 0.0, 1.0) }

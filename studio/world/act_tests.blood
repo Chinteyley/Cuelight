@@ -205,6 +205,10 @@ test "hits land on the half-beats, by a little stretching and never backwards" {
     for h in teddy().fit(act, b, 8.0, Playing { bpm: 126.0, snap: 1.0 }).hits { let k = (h - 8.0) * 4.2; assert std.f64.abs(k - std.f64.floor(k + 0.5)) < 0.002 }
     let clock = act.clock(Playing { bpm: 126.0, snap: 1.0 })
     for i in 0..800u64 { let r = (clock.at((i + 1).to_f64() * 0.01) - clock.at(i.to_f64() * 0.01)) * 100.0; assert r > 0.6 && r < 1.5 }
+    // One that falls between two samples by a rounding is still a hit
+    let one = Act { beats: [1.255], ..danced_for(3.0) }
+    let on = teddy().fit(one, b, 0.0, Playing { bpm: 90.0, snap: 1.0 }).hits
+    assert on.len() == 1 && std.f64.abs(on[0] - 4.0 / 3.0) < 1e-6
     // As it was danced, when there is no tempo to put it on or nobody wants it there
     for how in [Playing {}, Playing { bpm: 126.0, snap: 0.0 }] { assert act.clock(how).at(3.3) == 3.3 }
 }
@@ -283,7 +287,7 @@ test "a damaged act is refused, whatever is wrong with it" {
     for j in ACT_JOINTS { names = "$names${if names == "" { "" } else { "," }}\"$j\"" }
     let good = "{\"act\":1,\"fps\":30,\"joints\":[$names],\"beats\":[0.01,0.05],\"down\":[[[0,0.03]],[]],\"rest\":[$row],\"frames\":[[$row],[$row],[$row]]}"
     assert act_of(good) is .Ok(_)
-    for (was, now) in [("\"shoulder.L\",\"shoulder.R\"", "\"shoulder.R\",\"shoulder.L\""), ("\"rest\":[0,", "\"rest\":[\"0\","), ("[[0,", "[[\"0\","), ("[0.01,0.05]", "[0.05,0.01]"), ("[0.01,0.05]", "[0.01,5]"), ("[0.01,0.05]", "[-1,0.05]"), ("[0,0.03]", "[0.03,0]"), ("[0,0.03]", "[0]"), ("[0,0.03]", "[0,9]")] {
+    for (was, now) in [("\"shoulder.L\",\"shoulder.R\"", "\"shoulder.R\",\"shoulder.L\""), ("\"rest\":[0,", "\"rest\":[\"0\","), ("[[0,", "[[\"0\","), ("[0.01,0.05]", "[0.05,0.01]"), ("[0.01,0.05]", "[0.01,5]"), ("[0.01,0.05]", "[-1,0.05]"), ("[0,0.03]", "[0.03,0]"), ("[0,0.03]", "[0]"), ("[0,0.03]", "[0,9]"), ("\"rest\":[0,", "\"rest\":[1e100,"), ("[0.01,0.05]", "null"), ("[[[0,0.03]],[]]", "[null,null]")] {
         assert good.contains(was)
         let said = match act_of(good.replace(was, now)) { .Ok(_) => "", .Err(e) => e }
         assert said.contains("damaged")
