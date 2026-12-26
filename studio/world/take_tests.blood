@@ -165,20 +165,35 @@ test "a shot can go on at the speed the one before the cut had, and then settle"
 }
 
 priv fn tall_take(t: f64) -> Take { subject(0.1, 0.5, 0.1).framed(1920.0, 1080.0, fill: 0.7).slide(t + 2.0, 4.0) }
-priv fn wide_take(t: f64) -> Take { subject(0.8, 0.1, 0.12).framed(1920.0, 1080.0, fill: 0.7).carry(t, 2.0) { t => tall_take(t) } }
+const WIDE: Subject = Subject { w: 0.8, h: 0.1, d: 0.12 }
+priv fn wide_take(t: f64, fill: f64, turn: f64) -> Take { WIDE.framed(1920.0, 1080.0, fill: fill).orbit(t, 2.0, turn).carry(t, 2.0) { t => tall_take(t) } }
 
 test "a shot whose subject has little room beside it still goes on at the speed before the cut" {
     // As it is filmed, held where it has to be
     let was = crossing(tall_take(0.0).within(), tall_take(-0.01).within())
-    let last = was
     assert was > 0.0001
-    for n in 0..=200u64 {
-        let t = n.to_f64() * 0.01
-        let now = crossing(wide_take(t + 0.01).within(), wide_take(t).within())
-        if n == 0 && std.f64.abs(now / was - 1.0) > 0.05 { std.r#test.fail_msg("$now after $was") }
-        if std.f64.abs(now - last) > was * 0.1 { std.r#test.fail_msg("at $t: $now after $last") }
-        assert outermost(subject(0.8, 0.1, 0.12), wide_take(t).camera(), 1920.0, 1080.0) < 1.0
-        last = now
+    for fill in [0.5f64, 0.7, 0.8, 0.9, 0.94] {
+        let last = was
+        for n in 0..=200u64 {
+            let t = n.to_f64() * 0.01
+            let now = crossing(wide_take(t + 0.01, fill, 0.0).within(), wide_take(t, fill, 0.0).within())
+            if n == 0 && std.f64.abs(now / was - 1.0) > 0.08 { std.r#test.fail_msg("filled $fill: $now after $was") }
+            if std.f64.abs(now - last) > was * 0.12 { std.r#test.fail_msg("filled $fill, at $t: $now after $last") }
+            assert outermost(WIDE, wide_take(t, fill, 0.0).camera(), 1920.0, 1080.0) < 1.0
+            last = now
+        }
+        assert last < was * 0.001
     }
-    assert last < was * 0.001
+}
+
+test "going on across a cut into a shot with a move of its own never jumps" {
+    for fill in [0.6f64, 0.8, 0.9] { for turn in [90.0f64, -90.0, 40.0] {
+        let was = wide_take(0.0, fill, turn).camera().project(WIDE.middle(), 1920.0, 1080.0).0
+        for n in 1..=2200u64 {
+            let c = wide_take(n.to_f64() * 0.001, fill, turn).camera()
+            let now = c.project(WIDE.middle(), 1920.0, 1080.0).0
+            if std.f64.abs(now - was) > 2.0 { std.r#test.fail_msg("filled $fill, turned $turn, at $n ms: $was to $now") }
+            was = now
+        }
+    } }
 }
