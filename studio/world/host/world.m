@@ -842,8 +842,9 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         NSUInteger fine = MIN(MAX((NSUInteger)ceilf(12 * f->around.z * f->cloud.w), 16), 160);
         id<MTLTexture> clouds = uneven ? volume(@"clouds", MTLPixelFormatR8Unorm, fine, fine, fine) : nil;
 
-        // While the shutter is open a moving scene is drawn at up to 16 moments, one per dispatch.
-        uint32_t total = f->count.z, turns = moving ? MIN(total, 16) : MAX((total + f->seed.z - 1) / f->seed.z, 1);
+        // While the shutter is open a moving scene is drawn at up to 16 moments, one per dispatch,
+        // or more when there would be over 32 samples in each: `trace` marks them in 32 bits.
+        uint32_t total = f->count.z, turns = moving ? MAX(MIN(total, 16), (total + 31) / 32) : MAX((total + f->seed.z - 1) / f->seed.z, 1);
         // Everything is put in place again for each, in the same room, so a build never overlaps with tracing
         // (that slows the tracing down several times).
         id<MTLAccelerationStructure> top = nil;
