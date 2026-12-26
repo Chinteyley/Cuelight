@@ -1,0 +1,674 @@
+/// A character that acts, the way animators key one. What moves is said part by part, from a second to a second,
+/// and the craft in between is done: the body leads and the hands come last, feet are planted on the ground and the
+/// weight is over the one that stands, eyes go before the head, a jump is wound up and lands heavy, and no joint
+/// bends farther than a body of that shape does.
+///
+/// ```blood
+/// // Once, in the setup. Places are metres of the film
+/// let r = bear().role()
+/// r.look(0.6, 40.0)                          // he notices something
+/// r.walk(1.2, 2.7, x: 0.30, steps: 4)        // and goes there
+/// r.jump(3.4, 3.8, x: 0.45, y: 0.10)         // up on it
+/// r.wave(4.6, times: 3.0)
+/// let show = r.play("assets/bear.glb", 0.0, 7.0)
+/// // On every frame
+/// q.model(puppet("assets/bear.glb", show.at(t)), HERE, 0.44)
+/// ```
+///
+/// Everything is the character's own left and right. What is said later goes on from where the part is then, so
+/// moves can overlap, and a part nobody mentions stays as it was.
+namespace world
+
+/// How a part gets where it goes.
+@derive(Copy)
+pub enum Ease {
+    /// Slow out, slow in: a thought.
+    Soft
+    /// Away fast, a long time settling: most of what a lively character does.
+    Quick
+    /// Slow to start, for weight.
+    Heavy
+    /// A little beyond and back: a gesture.
+    Past
+}
+
+fn Ease.of(e: Ease, x: f64) -> f64 {
+    let u = std.f64.clamp(x, 0.0, 1.0)
+    match e {
+        .Soft => gently(u)
+        .Quick => gently(1.0 - std.f64.pow(1.0 - u, 1.9))
+        .Heavy => gently(std.f64.pow(u, 1.6))
+        .Past => {
+            let b = std.f64.sin(std.f64.PI * std.f64.clamp((u - 0.36) / 0.64, 0.0, 1.0))
+            gently(1.0 - std.f64.pow(1.0 - std.f64.min(u / 0.72, 1.0), 1.35)) + 0.07 * b * b
+        }
+    }
+}
+/// From 0 to 1 without a corner in its speed.
+priv fn gently(x: f64) -> f64 { let u = std.f64.clamp(x, 0.0, 1.0); u * u * u * (u * (6.0 * u - 15.0) + 10.0) }
+/// 0, 1 in the middle, and 0 again.
+priv fn swell(t: f64, from: f64, to: f64) -> f64 { if t <= from || t >= to { 0.0 } else { let s = std.f64.sin(std.f64.PI * (t - from) / (to - from)); s * s } }
+
+/// One part or more going somewhere. `late` 0 takes all of them at once.
+struct Going2 { from: f64, to: f64, pose: Pose, ease: Ease, late: f64 }
+
+/// A foot taken off the ground at `from` and put down at `to`, at (x, z) in metres, facing `yaw`.
+@derive(Copy)
+struct Stepped { from: f64, to: f64, x: f64, z: f64, yaw: f64, high: f64 }
+
+/// Both feet off the ground: how far, and how the height goes.
+@derive(Copy)
+struct Jumped { from: f64, to: f64, x: f64, y: f64, z: f64, v: f64, g: f64, high: f64, turn: f64 }
+
+/// How squashed all of it is, on its way to `k`.
+@derive(Copy)
+struct Pressed { from: f64, to: f64, k: f64, ease: Ease }
+
+@derive(Copy)
+struct Waved { side: Side, from: f64, to: f64, wide: f64, every: f64 }
+
+fn Waved.go(w: Waved, t: f64, late: f64, on: f64) -> f64 { std.f64.sin((t - w.from - late) * std.f64.TAU / w.every) * on }
+
+/// What a character does in a film. See [[Actor.role]].
+pub struct Role {
+    who: Actor
+    start: Pose
+    moves: Vec<Going2> = []
+    /// What the body does by itself in a jump or a wave, on top of what it is told.
+    under: Vec<Going2> = []
+    steps: [Vec<Stepped>; 2] = [[], []]
+    jumps: Vec<Jumped> = []
+    presses: Vec<Pressed> = []
+    waves: Vec<Waved> = []
+    shut: Vec<f64> = []
+    yaw: f64 = 0.0
+    x: f64 = 0.0
+    z: f64 = 0.0
+    /// Half of how far apart its feet are, in metres.
+    half: f64
+}
+
+@derive(Copy)
+pub struct Starting {
+    /// Which way he faces, in degrees to the viewer's right.
+    pub yaw: f64 = 0.0
+    /// Where he is at first, in metres.
+    pub x: f64 = 0.0
+    pub z: f64 = 0.0
+    /// From the middle to a foot, as a share of his height.
+    pub stance: f64 = 0.07
+}
+
+/// Begins a part: he stands there, arms down, breathing.
+pub fn Actor.role(a: Actor, how: Starting = Starting {}) -> Role {
+    Role { who: a.clone(), start: a.arms_down(), yaw: how.yaw, x: how.x, z: how.z, half: how.stance * a.stands }
+}
+
+// --- poses to go to -------------------------------------------------------------------------
+
+/// How an arm hangs on its own: clear of a round belly, with air between them.
+const HANGS: [(f64, f64, f64); 2] = [(0.70, -1.0, 0.05), (0.50, -1.0, 0.18)]
+
+/// Arms hanging as a round belly lets them.
+pub fn Actor.arms_down(a: Actor) -> Pose { a.both(Pose.new().stretch(a.arms.0, 1.0).stretch(a.arms.1, 1.0).stretch(a.elbows.0, 1.0).stretch(a.elbows.1, 1.0), HANGS[0], HANGS[1]) }
+
+@derive(Copy)
+pub struct Raised {
+    /// How much longer the arm gets to clear the head, 0 to 1. A shape key named `reach.L` or `reach.R` comes along.
+    pub reach: f64 = 0.0
+}
+
+/// One arm, by where its upper and its lower half point: x is out from the body, y up, z to the front.
+pub fn Actor.arm_to(a: Actor, side: Side, up: (f64, f64, f64), low: (f64, f64, f64), how: Raised = Raised {}) -> Pose {
+    let long = 1.0 + 0.4 * std.f64.clamp(how.reach, 0.0, 1.0)
+    let (arm, elbow, sleeve): (str, str, str) = match side { .Left => (a.arms.0.clone(), a.elbows.0.clone(), a.sleeves.0.clone()), .Right => (a.arms.1.clone(), a.elbows.1.clone(), a.sleeves.1.clone()) }
+    let p = a.arm(Pose.new(), side, up, low).stretch(arm, long).stretch(elbow, long)
+    if sleeve == "" { p } else { p.show(sleeve, how.reach) }
+}
+
+/// A hand up beside the head.
+pub fn Actor.hand_up(a: Actor, side: Side) -> Pose { a.arm_to(side, (1.0, 0.42, 0.20), (0.62, 1.0, 0.30), reach: 1.0) }
+
+/// Both arms thrown up, one a little higher.
+pub fn Actor.arms_up(a: Actor) -> Pose { a.arm_to(.Left, (1.0, 0.62, 0.10), (0.50, 1.0, 0.10), reach: 0.8).with(a.arm_to(.Right, (1.0, 0.50, 0.16), (0.62, 1.0, 0.16), reach: 0.8)) }
+
+/// Arms wound up behind for a jump.
+pub fn Actor.arms_back(a: Actor) -> Pose { a.arm_to(.Left, (0.55, -0.90, -0.62), (0.42, -0.90, -0.42)).with(a.arm_to(.Right, (0.55, -0.90, -0.56), (0.42, -0.90, -0.36))) }
+
+/// Arms out for balance, one up and one down: the same on both sides is a scarecrow.
+pub fn Actor.arms_out(a: Actor) -> Pose { a.arm_to(.Left, (1.0, 0.16, 0.10), (0.80, 0.72, 0.30), reach: 0.4).with(a.arm_to(.Right, (0.95, -0.62, 0.22), (1.0, -0.22, 0.40), reach: 0.2)) }
+
+/// The eyes, -1 to 1 each way: the viewer's right, and up.
+pub fn Actor.eyes_to(a: Actor, right: f64, up: f64) -> Pose {
+    if a.eyes.0 == "" { return Pose.new() }
+    let far = std.f64.max(std.f64.hypot(right, up), 1.0)
+    let (x, y) = (-up / far * a.dart, right / far * a.dart)
+    Pose.new().turn(a.eyes.0, x: x, y: y).turn(a.eyes.1, x: x, y: y)
+}
+
+// --- what he does ---------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct Moving {
+    pub ease: Ease = .Quick
+    /// How far the parts are apart in time: 1 as a body is, 0 all at once.
+    pub late: f64 = 1.0
+}
+
+/// Takes every part that `pose` names to it, from one second to another. Turns are the whole turn, not one on top.
+pub fn Role.move_(mut r: Role, from: f64, to: f64, pose: Pose, how: Moving = Moving {}) { r.moves.push(Going2 { from, to, pose: pose.clone(), ease: how.ease, late: how.late }) }
+
+priv fn Role.also(mut r: Role, from: f64, to: f64, pose: Pose, how: Moving = Moving {}) { r.under.push(Going2 { from, to, pose: pose.clone(), ease: how.ease, late: how.late }) }
+
+@derive(Copy)
+pub struct Seeing {
+    /// Degrees up from straight ahead.
+    pub up: f64 = 0.0
+    /// The head tipped to the viewer's left, in degrees.
+    pub tip: f64 = 0.0
+    /// How long the head takes.
+    pub over: f64 = 0.40
+    /// A turn is easier with the eyes shut on the way.
+    pub blink: bool = true
+}
+
+/// Looks somewhere, in degrees to the viewer's right of where his body faces: the eyes are there at once, the head
+/// comes after them in a low arc, and the chest a little.
+pub fn Role.look(mut r: Role, at: f64, right: f64, how: Seeing = Seeing {}) {
+    let a = r.who.clone()
+    let was = r.now(at).holds(a.head).turn.y.to_f64()
+    let far = right - was
+    let sharp = std.f64.clamp(far / 20.0, -1.0, 1.0)
+    r.move_(at, at + 0.07, a.eyes_to(sharp, how.up / 14.0), ease: .Soft, late: 0.0)
+    let go = at + 0.07
+    // Not straight across: the chin goes down on the way
+    let mid = Pose.new().turn(a.head, x: -how.up * 0.4 + 0.14 * std.f64.abs(far), y: was + far * 0.45, z: how.tip * 0.4)
+    r.move_(go, go + how.over * 0.62, mid, ease: .Soft, late: 0.0)
+    r.move_(go + how.over * 0.26, go + how.over, Pose.new().turn(a.head, x: -how.up * 0.8, y: right * 0.8, z: how.tip), ease: .Soft, late: 0.0)
+    r.move_(go + 0.07, go + how.over + 0.13, Pose.new().turn(a.chest, x: -how.up * 0.15, y: right * 0.2, z: -how.tip * 0.25), ease: .Soft, late: 0.0)
+    r.move_(go + how.over * 0.45, go + how.over, a.eyes_to(sharp * 0.25, how.up / 40.0), ease: .Soft, late: 0.0)
+    if how.blink && std.f64.abs(far) > 14.0 { r.shut.push(go + 0.03) }
+}
+
+@derive(Copy)
+pub struct Leaning {
+    /// Down toward it from the hips, in degrees; below 0 is back, away from it.
+    pub bow: f64 = 0.0
+    pub over: f64 = 0.45
+}
+
+/// Puts his weight on one foot: `k` 1 is all of it on the foot to the viewer's right, -1 to the left, 0 on both.
+/// Nobody stands evenly for more than a thought or two.
+pub fn Role.lean(mut r: Role, at: f64, k: f64, how: Leaning = Leaning {}) {
+    let a = r.who.clone()
+    let x = std.f64.clamp(k, -1.0, 1.0) * r.half * 0.6 * a.tall / a.stands
+    r.also(at, at + how.over, Pose.new().shift(a.hips, x: x, y: -0.006 * a.tall * std.f64.abs(k)).turn(a.hips, z: 3.0 * k).turn(a.chest, x: how.bow, z: -6.5 * k).turn(a.head, x: -how.bow * 0.5, z: 3.5 * k), ease: .Past)
+}
+
+/// Shuts his eyes for a moment.
+pub fn Role.blink(mut r: Role, at: f64) { r.shut.push(at) }
+
+@derive(Copy)
+pub struct Stepping {
+    pub x: f64 = 0.0
+    pub z: f64 = 0.0
+    /// Which way the foot points, in degrees to the viewer's right.
+    pub yaw: f64 = 0.0
+    pub high: f64 = 0.028
+}
+
+/// Puts a foot down somewhere else, off the ground from one second to another. The body goes along by itself.
+/// (x, z) is where his middle would be over that foot and its pair.
+pub fn Role.step(mut r: Role, side: Side, from: f64, to: f64, how: Stepping = Stepping {}) {
+    let (i, s) = match side { .Left => (0u64, 1.0f64), .Right => (1u64, -1.0f64) }
+    // What a jump turned him stays, so it is not said twice
+    let yaw = how.yaw - r.spun(from)
+    let q = turned2((s * r.half, 0.0), yaw)
+    r.steps[i].push(Stepped { from, to, x: how.x + q.0, z: how.z + q.1, yaw, high: how.high })
+}
+
+@derive(Copy)
+pub struct Walking {
+    pub x: f64 = 0.0
+    pub z: f64 = 0.0
+    /// Which way he faces when he is there.
+    pub yaw: f64 = 0.0
+    pub steps: u64 = 4
+}
+
+/// Walks to (x, z) from one second to another and ends up facing `yaw`. On the way he faces where he goes.
+pub fn Role.walk(mut r: Role, from: f64, to: f64, how: Walking = Walking {}) {
+    let (x, z, yaw, steps) = (how.x, how.z, how.yaw, how.steps)
+    let here = r.stands_at(from)
+    let ahead = std.f64.atan2(x - here.0, z - here.1) * 180.0 / std.f64.PI
+    // Never quite away from the lens
+    let way = std.f64.clamp(ahead, -68.0, 68.0)
+    let each = (to - from) / (steps.to_f64() + 0.6)
+    // A head that was turned that way comes back as the body gets there, and stays a little on the lens's side
+    r.move_(from + each * 0.4, from + each * 2.2, Pose.new().turn(r.who.head, x: 2.0, y: -0.22 * way), ease: .Soft, late: 0.0)
+    // The foot on the side he goes to is first
+    let first = x >= here.0
+    for i in 0..steps {
+        let left = (i % 2 == 0) == first
+        let side: Side = if left { .Left } else { .Right }
+        let k = std.f64.min((i.to_f64() + 1.0) / (steps.to_f64() - 1.0), 1.0)
+        let end = i + 2 >= steps
+        let faces = if end { yaw } else { way }
+        r.step(side, from + each * i.to_f64(), from + each * (i.to_f64() + 0.94), x: mix(here.0, x, k), z: mix(here.1, z, k), yaw: faces)
+    }
+}
+
+@derive(Copy)
+pub struct Jumping {
+    pub x: f64 = 0.0
+    /// How high the thing is that he lands on.
+    pub y: f64 = 0.0
+    pub z: f64 = 0.0
+    /// How high he goes, from where he leaves.
+    pub high: f64 = 0.06
+    /// How far he turns on the way, in degrees to the viewer's right. 360 is a spin.
+    pub turn: f64 = 0.0
+    /// How long he winds up. 0 is for one who is thrown: it hits his knees as he leaves.
+    pub load: f64 = 0.34
+}
+
+/// Jumps: off the ground at one second and down at another, on something `y` metres high if that is where he goes.
+/// He winds up before and lands in his knees after; the arms are his own to say.
+pub fn Role.jump(mut r: Role, leaves: f64, lands: f64, how: Jumping = Jumping {}) {
+    let (x, y, z, high, load) = (how.x, how.y, how.z, how.high, how.load)
+    let a = r.who.clone()
+    let was = r.lifted(leaves)
+    let up = y - was.1
+    let top = std.f64.max(high, up + 0.012)
+    let u = 2.0 * top * (1.0 + std.f64.sqrt(std.f64.max(1.0 - up / top, 0.0)))
+    let long = lands - leaves
+    let here = r.stands_at(leaves)
+    r.jumps.push(Jumped { from: leaves, to: lands, x: x - here.0, y: up, z: z - here.1, v: u / long, g: u * u / (2.0 * top * long * long), high: top, turn: how.turn })
+    // How hard it is, against a good jump
+    let hard = std.f64.clamp(std.f64.sqrt(top / 0.06), 0.45, 1.25)
+    let start = leaves - load
+    if load <= 0.0 {
+        r.also(leaves, leaves + 0.07, a.sunk(0.75 * hard, 5.0 * hard), ease: .Quick, late: 0.0)
+        r.also(leaves + 0.01, leaves + 0.09, Pose.new().turn(a.head, x: 9.0 * hard), ease: .Quick, late: 0.0)
+        r.presses.push(Pressed { from: leaves - 0.01, to: leaves + 0.06, k: 1.0 - 0.07 * hard, ease: .Quick })
+        r.also(leaves + 0.09, leaves + 0.30, a.sunk(-0.05 * hard, -5.0 * hard), ease: .Soft, late: 0.5)
+        r.also(leaves + 0.12, leaves + 0.36, Pose.new().turn(a.head, x: 0.0), ease: .Soft, late: 0.0)
+        r.presses.push(Pressed { from: leaves + 0.07, to: leaves + 0.22, k: 1.0 + 0.04 * hard, ease: .Soft })
+        r.presses.push(Pressed { from: leaves + 0.24, to: mix(leaves, lands, 0.7), k: 1.0, ease: .Soft })
+    } else {
+        r.also(start, leaves - 0.15, a.sunk(1.0 * hard, 14.0 * hard), ease: .Soft, late: 0.3)
+        r.also(start + 0.04, leaves - 0.12, Pose.new().turn(a.head, x: -7.0 * hard), ease: .Soft, late: 0.0)
+        r.presses.push(Pressed { from: start, to: leaves - 0.15, k: 1.0 - 0.05 * hard, ease: .Soft })
+        // The push gets faster until the ground is gone
+        r.also(leaves - 0.145, leaves + 0.035, a.sunk(-0.12 * hard, -7.0 * hard), ease: .Heavy, late: 0.0)
+        r.also(leaves - 0.09, leaves + 0.10, Pose.new().turn(a.head, x: 5.0 * hard), ease: .Quick, late: 0.0)
+        r.presses.push(Pressed { from: leaves - 0.13, to: leaves + 0.045, k: 1.0 + 0.06 * hard, ease: .Heavy })
+        r.presses.push(Pressed { from: leaves + 0.06, to: mix(leaves, lands, 0.6), k: 1.0, ease: .Soft })
+    }
+    r.also(mix(leaves, lands, 0.35), lands, Pose.new().shift(a.hips).turn(a.hips, x: 3.0).turn(a.chest, x: 5.0), ease: .Soft, late: 0.0)
+    r.also(mix(leaves, lands, 0.35), lands, Pose.new().turn(a.head, x: 2.0), ease: .Soft, late: 0.0)
+    // The deepest of it is a few frames after the ground, and the head is later still
+    r.also(lands - 0.015, lands + 0.10, a.sunk(1.15 * hard, 13.0 * hard), ease: .Quick, late: 0.0)
+    r.also(lands + 0.02, lands + 0.16, Pose.new().turn(a.head, x: 9.0 * hard), ease: .Quick, late: 0.0)
+    r.presses.push(Pressed { from: lands - 0.01, to: lands + 0.09, k: 1.0 - 0.07 * hard, ease: .Quick })
+    r.also(lands + 0.12, lands + 0.52, a.sunk(0.0 * hard, 0.0 * hard), ease: .Past, late: 0.0)
+    r.also(lands + 0.19, lands + 0.62, Pose.new().turn(a.head), ease: .Past, late: 0.0)
+    r.presses.push(Pressed { from: lands + 0.10, to: lands + 0.46, k: 1.0, ease: .Past })
+}
+
+/// Down in the knees by a share of a deep crouch, leaning.
+priv fn Actor.sunk(a: Actor, k: f64, lean: f64) -> Pose { Pose.new().shift(a.hips, y: -0.052 * k * a.tall).turn(a.hips, x: lean * 0.45).turn(a.chest, x: lean) }
+
+@derive(Copy)
+pub struct Waving { pub times: f64 = 3.0, pub every: f64 = 0.48, pub side: Side = .Left, pub down: bool = true }
+
+/// Says hello: the hand goes up, to and fro from the elbow, and down again. The wrist is late and the head answers.
+pub fn Role.wave(mut r: Role, at: f64, how: Waving = Waving {}) {
+    let a = r.who.clone()
+    let end = at + 0.42 + how.times * how.every
+    let s = match how.side { .Left => 1.0, .Right => -1.0 }
+    r.move_(at, at + 0.45, a.hand_up(how.side), ease: .Past)
+    r.also(at + 0.02, at + 0.45, Pose.new().turn(a.chest, z: 6.5 * s, y: 4.0 * s).turn(a.head, z: -9.0 * s).turn(a.hips, z: -3.0 * s).shift(a.hips, x: -0.015 * s * a.tall), ease: .Past)
+    // The other arm goes out to balance it, a little after
+    let other: Side = match how.side { .Left => .Right, .Right => .Left }
+    r.move_(at + 0.08, at + 0.62, a.arm_to(other, (0.92, -1.0, -0.05), (0.84, -1.0, 0.30)), ease: .Past)
+    r.waves.push(Waved { side: how.side, from: at + 0.30, to: end, wide: 22.0, every: how.every })
+    if how.down {
+        r.move_(end - 0.04, end + 0.5, a.arm_to(how.side, HANGS[0], HANGS[1]), ease: .Soft)
+        r.also(end, end + 0.5, Pose.new().turn(a.chest).turn(a.head).turn(a.hips).shift(a.hips), ease: .Soft)
+        r.move_(end + 0.06, end + 0.62, a.arm_to(other, HANGS[0], HANGS[1]), ease: .Soft)
+    }
+}
+
+// --- working it out -------------------------------------------------------------------------
+
+/// (x, z) turned with a body that faces `yaw`.
+priv fn turned2(p: (f64, f64), yaw: f64) -> (f64, f64) {
+    let (s, c) = (std.f64.sin(yaw * std.f64.PI / 180.0), std.f64.cos(yaw * std.f64.PI / 180.0))
+    (p.0 * c + p.1 * s, p.1 * c - p.0 * s)
+}
+
+/// How late a part is, in seconds, behind the hips. The two arms are never in step.
+priv fn Actor.lag(a: Actor, bone: str) -> f64 {
+    let frames = if bone == a.hips { 0.0 } else if bone == a.chest { 1.5 } else if bone == a.head { 3.5 } else if bone == a.arms.1 { 2.0 } else if bone == a.arms.0 { 4.0 } else if bone == a.elbows.1 { 4.5 } else if bone == a.elbows.0 { 6.5 } else if bone == a.hands.1 { 7.0 } else if bone == a.hands.0 { 9.0 } else { 0.0 }
+    frames / 60.0
+}
+
+/// Every part, where it is told to be at a second.
+fn Role.now(r: Role, t: f64) -> Pose { r.who.gone(r.start.clone(), r.moves, t) }
+
+/// How far a part is on its way.
+priv fn Going2.part(m: Going2, a: Actor, bone: str, t: f64) -> f64 { m.ease.of((t - m.from - a.lag(bone) * m.late) / std.f64.max(m.to - m.from, 1e-3)) }
+
+/// Every part, where the moves have it at a second.
+priv fn Actor.gone(a_: Actor, move p: Pose, moves: [Going2], t: f64) -> Pose {
+    for m in moves {
+        if t <= m.from { continue }
+        for (bone, h) in m.pose.held {
+            let e = m.part(a_, bone, t).to_f32()
+            if e == 0.0 { continue }
+            let w = p.holds(bone)
+            p.hold(bone, Held { turn: h.turn.sub(w.turn).scale(e), shift: h.shift.sub(w.shift).scale(e), grown: h.grown.sub(w.grown).scale(e) })
+        }
+        for (bone, a) in m.pose.aimed {
+            let e = m.part(a_, bone, t)
+            if e == 0.0 { continue }
+            let was = if found(p.aimed, bone) is .Some(i) { p.aimed[i].1 } else { Aimed { to: a.to, k: 0.0 } }
+            p = p.aim(bone, xyz((math.Quat {}).slerp(arc(was.to, a.to), e.to_f32()).mul_vec3(was.to)), std.f64.clamp(was.k + (a.k - was.k) * e, 0.0, 1.0))
+        }
+        for (bone, k) in m.pose.longer {
+            let e = m.part(a_, bone, t)
+            if found(p.longer, bone) is .Some(i) { p.longer[i].1 += (k - p.longer[i].1) * e } else { p = p.stretch(bone, 1.0 + (k - 1.0) * e) }
+        }
+        for (key, by) in m.pose.keys {
+            let e = std.f64.clamp(m.ease.of((t - m.from) / std.f64.max(m.to - m.from, 1e-3)), 0.0, 1.0)
+            let was = if found(p.keys, key) is .Some(i) { p.keys[i].1 } else { 0.0 }
+            p = p.show(key, (by - was) * e)
+        }
+        for (bone, b) in m.pose.reached {
+            let e = m.part(a_, bone, t)
+            if e == 0.0 { continue }
+            let was = if found(p.reached, bone) is .Some(i) { p.reached[i].1 } else { Reached { k: 0.0, ..b } }
+            // A hand that lets go stays on its way back from where it was
+            let on = if b.k <= 0.0 { was.by } else if was.k <= 0.0 { b.by } else { was.by.lerp(b.by, e.to_f32()) }
+            p = p.goes(bone, Reached { by: on, knee: was.knee.lerp(b.knee, e.to_f32()), flat: b.flat, k: std.f64.clamp(was.k + (b.k - was.k) * e, 0.0, 1.0) })
+        }
+    }
+    p
+}
+
+/// How far the jumps have taken him: x, y and z.
+fn Role.lifted(r: Role, t: f64) -> (f64, f64, f64) {
+    let o: (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for j in r.jumps {
+        let s = t - j.from
+        if s <= 0.0 { continue }
+        let long = j.to - j.from
+        if s >= long { o = (o.0 + j.x, o.1 + j.y, o.2 + j.z) } else { let u = s / long; o = (o.0 + j.x * u, o.1 + j.v * s - 0.5 * j.g * s * s, o.2 + j.z * u) }
+    }
+    o
+}
+
+/// How far the jumps have turned him, in degrees.
+fn Role.spun(r: Role, t: f64) -> f64 {
+    let o = 0.0
+    for j in r.jumps { let u = std.f64.clamp((t - j.from) / (j.to - j.from), 0.0, 1.0); o += j.turn * u * u * (3.0 - 2.0 * u) }
+    o
+}
+
+/// A foot on the ground without the jumps: x, how high, z, its heading, and how its toes tip.
+priv fn Role.foot(r: Role, i: u64, t: f64) -> (f64, f64, f64, f64, f64) {
+    let at_ = turned2((if i == 0 { r.half } else { -r.half }, 0.0), r.yaw)
+    let (x, z, yaw, y, toe) = (r.x + at_.0, r.z + at_.1, r.yaw, 0.0f64, 0.0f64)
+    for s in r.steps[i] {
+        if t <= s.from { break }
+        let u = std.f64.min((t - s.from) / (s.to - s.from), 1.0)
+        // Off slowly, down on its heel at some speed
+        let e = gently(std.f64.pow(u, 1.12))
+        x = mix(x, s.x, e); z = mix(z, s.z, e); yaw = mix(yaw, s.yaw, gently(u * 1.15))
+        if u < 1.0 {
+            y = s.high * std.f64.pow(std.f64.sin(std.f64.PI * std.f64.pow(u, 0.85)), 1.2)
+            toe = 620.0 * s.high * std.f64.sin(std.f64.TAU * u) * (1.0 - 0.4 * u)
+        } else { y = 0.0; toe = 0.0 }
+    }
+    let spun = r.spun(t)
+    if spun == 0.0 { return (x, y, z, yaw, toe) }
+    let side = if i == 0 { r.half } else { -r.half }
+    let (was, is_) = (turned2((side, 0.0), yaw), turned2((side, 0.0), yaw + spun))
+    (x + is_.0 - was.0, y, z + is_.1 - was.1, yaw + spun, toe)
+}
+
+/// Where his middle is over his feet at a second, jumps and all: x and z.
+fn Role.stands_at(r: Role, t: f64) -> (f64, f64) {
+    let (a, b, up) = (r.foot(0, t), r.foot(1, t), r.lifted(t))
+    ((a.0 + b.0) * 0.5 + up.0, (a.2 + b.2) * 0.5 + up.2)
+}
+
+/// Works the part out from one second to another, once, for [[Alive.at]] to look up. `model` is the file he is drawn
+/// from: his hands and elbows go round the body it has, whatever he is told.
+pub fn Role.play(r: Role, model: str, from: f64, to: f64) -> Alive needs { World } { r.played(from, to, World.build(model, r.who)) }
+
+fn Role.played(r: Role, from: f64, to: f64, build: Option<ActBuild>) -> Alive {
+    let a = r.who
+    let start = from - 0.5
+    let n = std.f64.ceil((to - start + 0.1) * FINE).to_u64() + 2
+    let units = a.tall / a.stands
+    let secs = [start + i.to_f64() / FINE for i in 0..n]
+    // The body is over its feet, not on every step of theirs: a smooth line through where they are
+    let feet = [(r.foot(0, t), r.foot(1, t)) for t in secs]
+    let reach = (0.20 * FINE).to_u64()
+    let bell = [std.f64.exp(-0.5 * std.f64.pow((k.to_f64() - reach.to_f64()) / (0.075 * FINE), 2.0)) for k in 0..(2 * reach + 1)]
+    let all = 0.0f64
+    for w in bell { all += w }
+    let out = Vec.with_capacity<Pose>(n)
+    for i in 0..n {
+        let t = secs[i]
+        let (cx, cz, yaw) = (0.0f64, 0.0f64, 0.0f64)
+        for k in 0..bell.len() {
+            // It looks ahead a little: he leans into a walk before the first foot is down
+            let j = std.num.min(std.num.max(i + k + 6, reach) - reach, n - 1)
+            let (l, q) = feet[j]
+            let m = ((l.0 + q.0) * 0.5, (l.2 + q.2) * 0.5, (l.3 + q.3) * 0.5)
+            let w = bell[k] / all
+            cx += m.0 * w; cz += m.1 * w; yaw += m.2 * w
+        }
+        let up = r.lifted(t)
+        let p = r.now(t)
+        for (bone, h) in a.gone(Pose.new(), r.under, t).held { p.hold(bone, h) }
+        // Weight: over the foot that stands before the other is up
+        let (side, bob, roll, swing) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+        for f in 0..2u64 {
+            let s = if f == 0 { 1.0 } else { -1.0 }
+            for q in r.steps[f] {
+                let on = gently((t - q.from + 0.12) / 0.14) * (1.0 - gently((t - q.to + 0.06) / 0.16))
+                side -= s * on * r.half * 0.62
+                roll += s * on
+                let long = q.to - q.from
+                // Down as a foot takes him, up as he goes over it
+                bob += 0.012 * swell(t, q.from + long * 0.25, q.to) - 0.016 * swell(t, q.to - 0.05, q.to + 0.16)
+                swing += s * swell(t, q.from - long * 0.3, q.to + long * 0.5) * std.f64.min(std.f64.hypot(q.x - cx, q.z - cz) / 0.05, 1.0)
+            }
+        }
+        let shift_ = turned2((side, 0.0), yaw)
+        let k = 1.0
+        for q in r.presses { if t > q.from { k += (q.k - k) * q.ease.of((t - q.from) / (q.to - q.from)) } }
+        // The whole of him is squashed from the ground up, so where he is must not be
+        let wide = std.f64.sqrt(k)
+        // Breath, and never quite still
+        let breath = std.f64.sin(t * std.f64.TAU / 3.3)
+        let late = std.f64.sin((t - 0.18) * std.f64.TAU / 3.3)
+        let slow = std.f64.sin(t * std.f64.TAU / 5.7)
+        p.hold(a.hips, Held {
+            shift: v3((cx + up.0 + shift_.0 + 0.0022 * slow) * units * wide, up.1 * units / k + (bob + 0.0008 * breath) * a.tall, (cz + up.2 + shift_.1) * units * wide)
+            turn: v3(0.0, yaw + 6.0 * swing, -2.4 * roll - 0.5 * slow)
+        })
+        p.hold(a.chest, Held { turn: v3(1.5 * std.f64.abs(swing) - 0.8 * breath, -11.0 * swing, 3.0 * roll + 0.7 * slow) })
+        p.hold(a.head, Held { turn: v3(0.7 * late + 90.0 * bob, 5.0 * swing, -1.6 * roll - 0.5 * slow) })
+        for (bone, s) in [(a.arms.0.clone(), 1.0f64), (a.arms.1.clone(), -1.0f64), (a.elbows.0.clone(), 1.2f64), (a.elbows.1.clone(), -1.2f64)] {
+            // An arm goes with the other side's leg, less if it is busy
+            if found(p.aimed, bone) is .Some(j) { let hangs = std.f64.clamp(-p.aimed[j].1.to.y.to_f64(), 0.0, 1.0); p.aimed[j].1.to = by_degrees(v3((20.0 * s * swing + -7.0 * std.f64.abs(swing)) * hangs, 0.0, 0.0)).mul_vec3(p.aimed[j].1.to) }
+        }
+        for w in r.waves {
+            let on = gently((t - w.from) / 0.18) * (1.0 - gently((t - w.to + 0.12) / 0.24))
+            if on <= 0.0 { continue }
+            let (s, elbow, hand) = match w.side { .Left => (1.0f64, a.elbows.0.clone(), a.hands.0.clone()), .Right => (-1.0f64, a.elbows.1.clone(), a.hands.1.clone()) }
+            if found(p.aimed, elbow) is .Some(j) { p.aimed[j].1.to = by_degrees(v3(0.0, 0.0, s * w.wide * w.go(t, 0.0, on))).mul_vec3(p.aimed[j].1.to) }
+            p.hold(hand, Held { turn: v3(0.0, 0.0, s * 0.75 * w.wide * w.go(t, 0.085, on)) })
+            p.hold(a.head, Held { turn: v3(0.0, 0.0, 2.2 * s * w.go(t, 0.07, on)) })
+            p.hold(a.chest, Held { turn: v3(0.0, 1.4 * s * w.go(t, 0.0, on), 1.7 * s * w.go(t, 0.0, on)) })
+            p.hold(a.hips, Held { shift: v3(-0.007 * a.tall * s * w.go(t, -0.03, on), 0.0, 0.0), turn: v3(0.0, 0.0, -1.2 * s * w.go(t, -0.03, on)) })
+        }
+        let lids = 0.0
+        for b in r.shut { let s = t - b; if s > 0.0 && s < 0.19 { lids = std.f64.max(lids, if s < 0.07 { soft2(s / 0.07) } else { soft2((0.19 - s) / 0.12) }) } }
+        if lids > 0.0 { p = p.show("blink", lids) }
+        // No farther than such a body goes
+        for (bone, most) in [(a.head.clone(), v3(17.0, 36.0, 17.0)), (a.chest.clone(), v3(19.0, 20.0, 14.0))] {
+            if found(p.held, bone) is .Some(j) { let h = p.held[j].1.turn; p.held[j].1.turn = v3(within2(h.x.to_f64(), most.x.to_f64()), within2(h.y.to_f64(), most.y.to_f64()), within2(h.z.to_f64(), most.z.to_f64())) }
+        }
+        p = p.plush().squash(k)
+        for f in 0..2u64 {
+            let q = if f == 0 { feet[i].0 } else { feet[i].1 }
+            let home = if f == 0 { r.half } else { -r.half }
+            let foot = if f == 0 { a.feet.0.clone() } else { a.feet.1.clone() }
+            let (hang, tuck) = r.dangling(t, f)
+            p = p.stand(foot, x: (q.0 + up.0 - home) * units * wide, y: (q.1 + up.1 + tuck) * units / k, z: (q.2 + up.2) * units * wide).turn(foot, x: q.4 + hang, y: q.3)
+        }
+        out.push(move p)
+    }
+    for l in a.loose { swing_loose(mut out, a, l) }
+    a.swing_arms(mut out)
+    if build is .Some(b) { a.arms_clear(mut out, b) }
+    // A back is more than one joint
+    for p in mut out { a.along_the_back(mut p) }
+    Alive { from: start, first: from, last: to, poses: [out[i * 2].clone() for i in 0..(n / 2)], arms: a.arms.clone(), chest: a.chest.clone(), head: a.head.clone(), hips: a.hips.clone() }
+}
+
+/// Where a shoulder is, in metres, near enough to know how the arm on it is carried.
+priv fn Actor.shoulder(a: Actor, p: Pose, side: f64) -> math.Vec3 {
+    let (hips, chest) = (p.holds(a.hips), p.holds(a.chest))
+    let deg = std.f64.PI / 180.0
+    let lean = (hips.turn.z.to_f64() + chest.turn.z.to_f64()) * deg
+    let bow = (hips.turn.x.to_f64() + chest.turn.x.to_f64()) * deg
+    let round = (hips.turn.y.to_f64() + chest.turn.y.to_f64()) * deg
+    let (x, z) = (side * 0.13 * std.f64.cos(round), -side * 0.13 * std.f64.sin(round))
+    v3(hips.shift.x.to_f64() / a.tall + x - 0.32 * lean, p.tall * (0.5 + hips.shift.y.to_f64() / a.tall + side * 0.13 * lean), hips.shift.z.to_f64() / a.tall + z + 0.32 * bow).scale(a.stands.to_f32())
+}
+
+/// An arm is never quite still while the body moves. It hangs from the shoulder like a rope with some will of its
+/// own: it stays behind when the body goes, hangs down when the body leans, swings past and settles, the lower half
+/// after the upper and the hand last. An arm that is busy does it less.
+priv fn Actor.swing_arms(a: Actor, mut out: Vec<Pose>) {
+    let n = out.len()
+    let step = 3u64
+    let over = (step.to_f64() / FINE) * (step.to_f64() / FINE)
+    let deg = std.f64.PI / 180.0
+    for w in 0..2u64 {
+        let side = if w == 0 { 1.0f64 } else { -1.0f64 }
+        let (arm, elbow, hand) = if w == 0 { (a.arms.0.clone(), a.elbows.0.clone(), a.hands.0.clone()) } else { (a.arms.1.clone(), a.elbows.1.clone(), a.hands.1.clone()) }
+        // Not the same on both sides, or they swing like one thing
+        let own = if w == 0 { 1.0f64 } else { 1.09f64 }
+        let (q, q2) = (spring3(1.75 * own, 0.30, 1.0 / FINE), spring3(2.3 * own, 0.30, 1.0 / FINE))
+        let at_ = [a.shoulder(p, side) for p in out]
+        let rest: (f64, f64) = (0.0, 0.0)
+        let (ux, uz, lx, lz) = (rest, rest, rest, rest)
+        for i in 0..n {
+            let j = std.num.min(std.num.max(i, step), n - 1 - step)
+            let push = xyz(at_[j + step].add(at_[j - step]).sub(at_[j].scale(2.0)))
+            let (hips, chest) = (out[i].holds(a.hips), out[i].holds(a.chest))
+            let round = (hips.turn.y + chest.turn.y).to_f64()
+            let g = turned2((std.f64.clamp(push.0 / over, -14.0, 14.0), std.f64.clamp(push.2 / over, -14.0, 14.0)), -round)
+            // Left behind by a push, and down is down however he leans
+            let to = (g.1 / 9.81 / deg * 1.3 - 0.6 * (hips.turn.x + chest.turn.x).to_f64(), -g.0 / 9.81 / deg * 1.3 - 0.75 * (hips.turn.z + chest.turn.z).to_f64())
+            ux = q.on(ux, to.0); uz = q.on(uz, to.1)
+            lx = q2.on(lx, ux.0); lz = q2.on(lz, uz.0)
+            let .Some(k) = found(out[i].aimed, arm) else { continue }
+            let hangs = 0.25 + 0.75 * std.f64.clamp(-out[i].aimed[k].1.to.y.to_f64(), 0.0, 1.0)
+            // Out as far as it likes, but there is a belly on the other side
+            out[i].aimed[k].1.to = by_degrees(v3(26.0 * std.f64.tanh(ux.0 * hangs / 26.0), 0.0, aside(uz.0 * hangs, side))).mul_vec3(out[i].aimed[k].1.to)
+            if found(out[i].aimed, elbow) is .Some(e) { out[i].aimed[e].1.to = by_degrees(v3(34.0 * std.f64.tanh((2.0 * lx.0 - ux.0) * hangs / 34.0), 0.0, aside((2.0 * lz.0 - uz.0) * hangs, side))).mul_vec3(out[i].aimed[e].1.to) }
+            out[i].hold(hand, Held { turn: v3(20.0 * std.f64.tanh((lx.0 - ux.0) * 1.4 * hangs / 20.0), 0.0, 20.0 * std.f64.tanh((lz.0 - uz.0) * 1.4 * hangs / 20.0)) })
+        }
+    }
+}
+
+/// The body and the two arms of a pose, as [[strike]] will put them.
+fn Actor.carried(a: Actor, poses: [Pose], b: ActBuild) -> (ActTrunk, [ActArm; 2]) {
+    let t = ActTrunk { b, neck: [], chest: [], skull: [], belly: [] }
+    let arms = [ActArm { from: [], mid: [], tip: [] }, ActArm { from: [], mid: [], tip: [] }]
+    for p in poses {
+        let (h, c) = (p.holds(a.hips), p.holds(a.chest))
+        let hips = by_degrees(h.turn)
+        let chest = hips.mul(by_degrees(c.turn))
+        t.put(b.hips.add(h.shift), hips, chest, chest.mul(by_degrees(p.holds(a.head).turn)))
+        let neck = t.neck[t.neck.len() - 1]
+        for s in 0..2u64 {
+            let (arm, elbow) = if s == 0 { (a.arms.0.clone(), a.elbows.0.clone()) } else { (a.arms.1.clone(), a.elbows.1.clone()) }
+            let from = neck.add(chest.mul_vec3(b.shoulder[s].sub(b.chest)))
+            let mid = from.add(chest.mul_vec3(p.way(arm, b.elbow[s].sub(b.shoulder[s]))))
+            arms[s].tip.push(mid.add(chest.mul_vec3(p.way(elbow, b.wrist[s].sub(b.elbow[s])))))
+            arms[s].from.push(from); arms[s].mid.push(mid)
+        }
+    }
+    (move t, move arms)
+}
+/// A limb's bone as the pose has it, for the body that carries it; `rest` is how it lies in the file.
+priv fn Pose.way(p: Pose, bone: str, rest: math.Vec3) -> math.Vec3 {
+    let long = rest.length().to_f64() * (if found(p.longer, bone) is .Some(i) { p.longer[i].1 } else { 1.0 })
+    (if found(p.aimed, bone) is .Some(i) { p.aimed[i].1.to } else { rest }).normalize_or_zero().scale(long.to_f32())
+}
+
+/// Takes hands and elbows round the head and the belly where they would go through.
+priv fn Actor.arms_clear(a: Actor, mut out: Vec<Pose>, b: ActBuild) {
+    let every = (FINE / PLAYED_FPS).to_u64()
+    let some = [out[i * every].clone() for i in 0..((out.len() - 1) / every + 1)]
+    let (t, arms) = a.carried(some, b)
+    for s in 0..2u64 {
+        let clear = arms[s].around(t)
+        let (arm, elbow) = if s == 0 { (a.arms.0.clone(), a.elbows.0.clone()) } else { (a.arms.1.clone(), a.elbows.1.clone()) }
+        let by: [Vec<math.Vec3>; 2] = [[], []]
+        for i in 0..some.len() {
+            let back = t.chest[i].conjugate()
+            by[0].push(back.mul_vec3(clear.mid[i].sub(clear.from[i]).normalize_or_zero().sub(arms[s].mid[i].sub(arms[s].from[i]).normalize_or_zero())))
+            by[1].push(back.mul_vec3(clear.tip[i].sub(clear.mid[i]).normalize_or_zero().sub(arms[s].tip[i].sub(arms[s].mid[i]).normalize_or_zero())))
+        }
+        for i in 0..out.len() {
+            let u = i.to_f64() / every.to_f64()
+            for (k, bone) in [(0u64, arm.clone()), (1u64, elbow.clone())] {
+                if found(out[i].aimed, bone) is .Some(j) { out[i].aimed[j].1.to = out[i].aimed[j].1.to.normalize_or_zero().add(sampled(by[k], 0, u)).normalize_or_zero() }
+            }
+        }
+    }
+}
+/// A swing to the side: freely away from the body, hardly into it.
+priv fn aside(deg: f64, side: f64) -> f64 { let most = if deg * side < 0.0 { 7.0 } else { 30.0 }; most * std.f64.tanh(deg / most) }
+
+/// Feet in the air: how far the toes hang, and how far a foot is drawn up. One is ahead of the other.
+priv fn Role.dangling(r: Role, t: f64, f: u64) -> (f64, f64) {
+    for j in r.jumps {
+        if t <= j.from || t >= j.to { continue }
+        let u = (t - j.from) / (j.to - j.from)
+        let s = std.f64.pow(std.f64.sin(std.f64.PI * std.f64.pow(u, if f == 0 { 0.8 } else { 0.95 })), 1.4)
+        return (28.0 * s, (if f == 0 { 0.22 } else { 0.34 }) * std.f64.min(j.high, 0.06) * s)
+    }
+    (0.0, 0.0)
+}
+
+/// Shares the chest's turn with the spine under it, and the head's with the neck.
+priv fn Actor.along_the_back(a: Actor, mut p: Pose) {
+    for (bone, below, part) in [(a.chest.clone(), a.spine.clone(), 0.4f32), (a.head.clone(), a.neck.clone(), 0.25f32)] {
+        if below == "" { continue }
+        if found(p.held, bone) is .Some(i) {
+            let h = p.held[i].1.turn
+            p.held[i].1.turn = h.scale(1.0 - part)
+            p.hold(below, Held { turn: h.scale(part) })
+        }
+    }
+}
+
+priv fn soft2(x: f64) -> f64 { let u = std.f64.clamp(x, 0.0, 1.0); u * u * (3.0 - 2.0 * u) }
+/// Free for most of the way to `most`, then harder and harder.
+priv fn within2(x: f64, most: f64) -> f64 {
+    let free = most * 0.7
+    let over = std.f64.abs(x) - free
+    if over <= 0.0 { x } else { (free + (most - free) * std.f64.tanh(over / (most - free))) * (if x < 0.0 { -1.0 } else { 1.0 }) }
+}

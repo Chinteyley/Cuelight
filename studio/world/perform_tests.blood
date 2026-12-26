@@ -1,0 +1,110 @@
+/// What has to hold for a character that acts, whatever it is told.
+namespace world
+
+fn cub() -> Actor { Actor { tall: 2.0, room: 1.1, stands: 0.44, loose: [flap("ear.L", .Left), flap("ear.R", .Right)] } }
+
+/// Where the sole of a foot is told to be, in metres.
+fn sole(p: Pose, a: Actor, foot: str) -> math.Vec3 {
+    for (bone, r) in p.reached { if bone == foot { return r.by.scale((a.stands / a.tall).to_f32()) } }
+    math.Vec3.new(0.0, 0.0, 0.0)
+}
+fn turn_of(p: Pose, bone: str) -> math.Vec3 { p.holds(bone).turn }
+
+test "in a walk one foot always stands, and a foot that stands does not slide" {
+    let a = cub()
+    let r = a.role(x: -0.25)
+    r.walk(1.0, 2.2, x: 0.05, steps: 4)
+    let show = r.played(0.0, 3.0, .None)
+    let t = 0.5f64
+    while t < 2.8 {
+        let (p, q) = (show.at(t), show.at(t + 1.0 / 60.0))
+        let still = 0u64
+        for foot in ["foot.L", "foot.R"] {
+            let (was, is_) = (sole(p, a, foot), sole(q, a, foot))
+            if was.y < 0.0005 && is_.y < 0.0005 {
+                assert std.f64.hypot((is_.x - was.x).to_f64(), (is_.z - was.z).to_f64()) < 0.004
+                still += 1
+            }
+        }
+        assert still >= 1
+        t += 1.0 / 60.0
+    }
+    // Both end up where he was sent
+    let end = show.at(2.9)
+    assert std.f64.abs((sole(end, a, "foot.L").x + sole(end, a, "foot.R").x).to_f64() * 0.5 - 0.05) < 0.003
+}
+
+test "a jump leaves and lands at its seconds, on what it is told to land on" {
+    let a = cub()
+    for load in [0.34f64, 0.0] {
+        let r = a.role()
+        r.jump(1.0, 1.5, x: 0.2, y: 0.09, high: 0.2, load: load)
+        let show = r.played(0.0, 3.0, .None)
+        assert std.f64.abs(sole(show.at(0.97), a, "foot.L").y.to_f64()) < 0.002
+        assert sole(show.at(1.05), a, "foot.L").y > 0.02
+        let top = 0.0f64
+        for i in 0..30u64 { top = std.f64.max(top, sole(show.at(1.0 + i.to_f64() / 60.0), a, "foot.L").y.to_f64()) }
+        assert top > 0.19 && top < 0.25
+        let on = sole(show.at(2.6), a, "foot.L")
+        assert std.f64.abs(on.y.to_f64() - 0.09) < 0.002 && std.f64.abs(on.x.to_f64() - 0.2) < 0.002
+    }
+}
+
+test "the eyes go before the head, and no joint goes farther than such a body does" {
+    let a = Actor { dart: 3.0, ..cub() }
+    let r = a.role()
+    r.look(1.0, 90.0)
+    r.look(2.0, -90.0, up: 60.0, tip: 60.0)
+    r.wave(1.2)
+    let show = r.played(0.0, 4.0, .None)
+    let early = show.at(1.08)
+    assert turn_of(early, a.eyes.0).y > 1.5 && turn_of(early, a.head).y < 2.0
+    let t = 0.0f64
+    while t < 4.0 {
+        let p = show.at(t)
+        let (h, c) = (turn_of(p, a.head), turn_of(p, a.chest))
+        assert h.x.abs() < 17.1 && h.y.abs() < 36.1 && h.z.abs() < 17.1
+        assert c.x.abs() < 19.1 && c.y.abs() < 20.1 && c.z.abs() < 14.1
+        t += 1.0 / 60.0
+    }
+}
+
+test "the arm he doesn't wave with is alive too, and comes to rest" {
+    let a = cub()
+    let r = a.role()
+    r.wave(1.0, times: 3.0, side: .Left)
+    let show = r.played(0.0, 7.0, .None)
+    assert to_and_fro(show, a.elbows.1, 1.6, 2.6) > 0.12
+    assert to_and_fro(show, a.elbows.1, 5.5, 6.5) < 0.05
+}
+
+test "hands and elbows go round the head and the belly, whatever he is told" {
+    let a = teddy()
+    let b = round_one(mascot(0.2, 0.2)?)?
+    let r = a.role()
+    // Across the belly, into the head, and a jump and a lean on top
+    r.move_(0.5, 0.9, a.arm_to(.Left, (-0.2, -1.0, 0.1), (-0.8, -0.6, 0.1)))
+    r.move_(1.2, 1.6, a.arm_to(.Left, (0.3, 1.0, 0.1), (-0.8, 0.6, 0.0)))
+    r.lean(1.5, 1.0, bow: 12.0)
+    r.jump(2.4, 2.9, high: 0.2)
+    r.wave(3.2, side: .Right)
+    let deepest = [0.0f64, 0.0]
+    for k in 0..2u64 {
+        let show = r.played(0.0, 6.0, if k == 0 { Option.None } else { Option.Some(b) })
+        let (t, arms) = a.carried(show.poses, b)
+        for i in 0..show.poses.len() { for m in arms { deepest[k] = std.f64.min(deepest[k], std.f64.min(t.clear(i, m.palm(b, i), b.grip).0, t.clear(i, m.mid[i], b.grip * 0.45).0)) } }
+    }
+    assert deepest[0] < -0.1
+    assert deepest[1] > -0.02
+}
+
+/// How far to the side a limb goes to and fro between two seconds, as a share of its length.
+fn to_and_fro(show: Alive, bone: str, from: f64, to: f64) -> f64 {
+    let (low, high) = (9.0f64, -9.0f64)
+    let t = from
+    while t < to {
+        for (b, x) in show.at(t).aimed { if b == bone { low = std.f64.min(low, x.to.x.to_f64()); high = std.f64.max(high, x.to.x.to_f64()) } }
+        t += 1.0 / 60.0
+    }
+    high - low
+}
