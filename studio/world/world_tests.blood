@@ -800,28 +800,3 @@ test "what is small and bright is seen as often as the samples meet it" {
         } }
     }
 }
-
-/// How opaque each pixel is where thin black posts and their shadow stand on nothing.
-priv fn posts_on_nothing(samples: u32) -> Vec<f64> needs { std.sys.Fs, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
-    let seen = pixels("posts-$samples") { t, mut c =>
-        let p = shot("posts", t, 64.0, 64.0, samples: samples) { _ =>
-            let s = Scene.new(Camera { at: (0.0, 0.5, 0.9), to: (0.0, 0.05, 0.0), lens: 70.0 }, Sky { level: 0.2 })
-            s.shadow_floor()
-            s.softbox(0.2, 0.2, (-0.5, 0.5, 0.2), (0.0, 0.0, 0.0))
-            for i in 0..5 { s.add(block(0.004, 0.2, 0.004, 0.0), light(0.0), at(i.to_f64() * 0.05 - 0.1, 0.1, 0.0)) }
-            s
-        }
-        c.image(p, draw.rect(0.0, 0.0, 64.0, 64.0))
-    }?
-    [seen[i * 4 + 3].to_f64() for i in 0u64..4096]
-}
-
-test "outlines and shadows on nothing are as smooth as their samples allow" {
-    provide { std.sys.Host, draw.Live, Live } {
-        let many = posts_on_nothing(1024)?
-        let few = posts_on_nothing(64)?
-        let off = 0.0
-        for i in 0u64..4096 { off += (few[i] - many[i]) * (few[i] - many[i]) / 4096.0 }
-        assert off < 12.0
-    }
-}

@@ -42,18 +42,14 @@ static const char shader_denoise[] = {
 static const char shader_lens[] = {
 #embed "lens.metal"
     , 0};
-static const char shader_more[] = {
-#embed "more.metal"
-    , 0};
 
 typedef struct { uint64_t vertices, triangles, slots; } MeshRef;
 typedef struct { MTLResourceID color, slope, extra, coat; } RecipeRef;
-typedef struct { float samples, lit, exposure, sure, light, shade; uint32_t foggy, catches, hdr; } More;
 typedef struct { MTLResourceID accel; uint64_t items, bodies, meshes, lamps, eyes, pics, recipes, frame, glows, picks, dials, cells; MTLResourceID around, ahead, clouds; } WorldRef;
-typedef struct { uint32_t step; float samples, strength; uint32_t which; float lit; uint32_t evened; } Pass;
+typedef struct { uint32_t step; float samples, strength; uint32_t which; float lit; } Pass;
 
 // `seen` is the last render that wanted it; `kept` ones can't be made again, so they stay.
-@interface Mesh3 : NSObject { @public Print print; id<MTLBuffer> v, t, slots; id<MTLAccelerationStructure> accel; double area; simd_float3 low, high; uint32_t seen; bool kept, borrowed; }
+@interface Mesh3 : NSObject { @public Print print; id<MTLBuffer> v, t, slots; id<MTLAccelerationStructure> accel; double area; uint32_t seen; bool kept, borrowed; }
 @end
 @implementation Mesh3
 @end
@@ -148,7 +144,7 @@ static NSString *film_source(NSIndexSet *ids) {
 }
 
 static id<MTLLibrary> compile(NSIndexSet *ids) {
-    return library_of([NSString stringWithFormat:@"%@\n#line 1 \"trace.metal\"\n%s\n#line 1 \"change.metal\"\n%s\n#line 1 \"denoise.metal\"\n%s\n#line 1 \"lens.metal\"\n%s\n#line 1 \"more.metal\"\n%s\n", film_source(ids), shader_trace, shader_change, shader_denoise, shader_lens, shader_more], @"3D shader: ");
+    return library_of([NSString stringWithFormat:@"%@\n#line 1 \"trace.metal\"\n%s\n#line 1 \"change.metal\"\n%s\n#line 1 \"denoise.metal\"\n%s\n#line 1 \"lens.metal\"\n%s\n", film_source(ids), shader_trace, shader_change, shader_denoise, shader_lens], @"3D shader: ");
 }
 
 // A film's shaders and surroundings may have been edited since the last render.
@@ -215,7 +211,7 @@ static id<MTLTexture> plane(NSString *name, MTLPixelFormat format, NSUInteger w,
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:w height:h mipmapped:NO];
     d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     d.storageMode = MTLStorageModePrivate;
-    if ([@[ @"doubts", @"given", @"got" ] containsObject:name]) d.mipmapLevelCount = MIN(5, (NSUInteger)log2(MAX(w, h)) + 1); // down to tiles of 16 pixels
+    if ([@[ @"given", @"got" ] containsObject:name]) d.mipmapLevelCount = MIN(5, (NSUInteger)log2(MAX(w, h)) + 1); // down to tiles of 16 pixels
     if ([name isEqual:@"sums"]) { d.textureType = MTLTextureType2DArray; d.arrayLength = 8; }
     return scratch[name] = [device newTextureWithDescriptor:d];
 }
@@ -390,11 +386,6 @@ static void weigh(Mesh3 *m) {
     m->slots = [device newBufferWithLength:n * sizeof(struct Slot) options:MTLResourceStorageModeShared];
     struct Slot *s = m->slots.contents;
     m->area = 0;
-    m->low = 1e9f; m->high = -1e9f;
-    for (size_t i = 0; i < n * 3; i++) {
-        simd_float3 p = {v[t[i]].px, v[t[i]].py, v[t[i]].pz};
-        m->low = simd_min(m->low, p); m->high = simd_max(m->high, p);
-    }
     for (size_t i = 0; i < n; i++) {
         const struct Vertex *a = v + t[i * 3], *b = v + t[i * 3 + 1], *c = v + t[i * 3 + 2];
         simd_float3 e = {b->px - a->px, b->py - a->py, b->pz - a->pz}, f = {c->px - a->px, c->py - a->py, c->pz - a->pz};
@@ -581,25 +572,6 @@ static void run_buffers(id<MTLCommandBuffer> cb, NSString *name, NSArray<id<MTLT
     [e endEncoding];
 }
 
-// Finds the pixels that need more (`more.metal`): two lists, and how long each is.
-static id<MTLBuffer> lists; // the frames take turns with it
-static void ask_for_more(const More *more, id<MTLTexture> sums, id<MTLTexture> fog, id<MTLTexture> catcher, id<MTLBuffer> lights, id<MTLBuffer> *counts, id<MTLTexture> *had) {
-    NSUInteger w = sums.width, h = sums.height;
-    id<MTLTexture> doubts = plane(@"doubts", MTLPixelFormatRGBA16Float, w, h);
-    *had = plane(@"had", MTLPixelFormatR16Float, w, h);
-    uint32_t tw = (uint32_t)(w + 1) / 2, th = (uint32_t)(h + 1) / 2;
-    if (lists.length < (NSUInteger)tw * th * 8) lists = [device newBufferWithLength:(NSUInteger)tw * th * 8 options:MTLResourceStorageModePrivate];
-    *counts = [device newBufferWithLength:32 options:MTLResourceStorageModeShared]; // starts at 0
-    id<MTLCommandBuffer> cb = [queue commandBuffer];
-    run(cb, @"doubt", @[ sums, fog, catcher, doubts ], more, sizeof *more, NULL, 0, w, h);
-    id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
-    [b generateMipmapsForTexture:doubts];
-    [b endEncoding];
-    run_buffers(cb, @"ask_more", @[ doubts, *had ], @[ *counts, lists, lights ], more, sizeof *more, tw, th);
-    run_buffers(cb, @"count_more", @[], @[ *counts ], NULL, 0, 2, 1);
-    [cb commit];
-}
-
 static float at_time(const float *steps, size_t stride, uint32_t keys, float t) {
     float k = t * (float)(keys - 1);
     uint32_t a = MIN((uint32_t)k, keys - 1), b = MIN(a + 1, keys - 1);
@@ -734,85 +706,6 @@ static size_t glowing(const struct Item *items, const struct Body *bodies, size_
     return n;
 }
 
-// Marks the pixels that something small shows in: a box around `at` with the edges `edge`, seen by the camera
-// as it stands at the start and the end of a moment (`eye`). A first few samples may all miss it. What is wide they find
-// by themselves.
-static void mark(id<MTLBuffer> marks, const struct Frame *f, const float eye[2][16], simd_float3 at, simd_float3 edge[3]) {
-    int w = (int)f->size.x, h = (int)f->size.y, longest = 0;
-    for (int k = 1; k < 3; k++) if (simd_length(edge[k]) > simd_length(edge[longest])) longest = k;
-    simd_float2 end[2];
-    float wide = 0, blur = 0;
-    for (int k = 0; k < 2; k++) {
-        simd_float2 was = 0;
-        for (int j = 0; j < 2; j++) {
-            const float *v = eye[j];
-            simd_float3 right = {v[4], v[5], v[6]}, up = {v[8], v[9], v[10]}, back = {v[12], v[13], v[14]};
-            simd_float3 a = at - edge[longest] * 0.5f - (simd_float3){v[0], v[1], v[2]}, b = a + edge[longest];
-            float za = -simd_dot(a, back), zb = -simd_dot(b, back), least = 1e-3f;
-            if (za < least && zb < least) return;
-            // The part behind the camera is left out
-            simd_float3 p = k ? b : a, q = k ? a : b;
-            float z = k ? zb : za, other = k ? za : zb;
-            if (z < least) { p = q + (p - q) * ((other - least) / (other - z)); z = least; }
-            float scale = h * 0.5f / v[3] / z;
-            simd_float2 on = {w * 0.5f + simd_dot(p, right) * scale, h * 0.5f - simd_dot(p, up) * scale};
-            float side = 0;
-            for (int i = 0; i < 3; i++) if (i != longest) side += simd_length((simd_float2){simd_dot(edge[i], right), simd_dot(edge[i], up)}) * scale * 0.5f;
-            wide = MAX(wide, side);
-            blur = MAX(blur, v[7] * fabsf(z - v[11]) / v[11] * scale); // out of focus
-            if (j) blur = MAX(blur, simd_length(on - was) * 0.5f);
-            was = j ? (on + was) * 0.5f : on;
-        }
-        end[k] = was;
-    }
-    if (wide > MAX(2, blur)) return;
-    float r = MIN(wide + blur + 2, 4.f * (w + h));
-    simd_float2 step = end[1] - end[0];
-    // Only the stretch within the picture
-    float from = 0, upto = 1;
-    for (int c = 0; c < 2; c++) {
-        float low = -r, high = (c ? h : w) + r;
-        if (fabsf(step[c]) < 1e-6f) { if (end[0][c] < low || end[0][c] > high) return; continue; }
-        float a = (low - end[0][c]) / step[c], b = (high - end[0][c]) / step[c];
-        from = MAX(from, MIN(a, b)); upto = MIN(upto, MAX(a, b));
-    }
-    if (from > upto) return;
-    int n = (int)ceilf(simd_length(step) * (upto - from) / MAX(r, 1)) + 1;
-    for (int i = 0; i <= n; i++) {
-        simd_float2 p = end[0] + step * (from + (upto - from) * i / n);
-        int x0 = MAX((int)(p.x - r), 0), x1 = MIN((int)(p.x + r), w - 1);
-        if (x0 <= x1) for (int y = MAX((int)(p.y - r), 0), last_ = MIN((int)(p.y + r), h - 1); y <= last_; y++) memset((uint8_t *)marks.contents + (size_t)y * w + x0, 1, x1 - x0 + 1);
-    }
-}
-
-// Where the camera sees something small that gives off light, at any moment of the shutter.
-static id<MTLBuffer> small_lights(const struct Frame *f, const struct Eye *eyes, const struct Item *items, const struct Body *bodies, size_t nb, const uint32_t *shapes, const float *moves, const struct Lamp *lamps, size_t nl, uint32_t keys, uint32_t moments) {
-    id<MTLBuffer> marks = [device newBufferWithLength:(NSUInteger)(f->size.x * f->size.y) options:MTLResourceStorageModeShared];
-    for (uint32_t k = 0; k < moments; k++) {
-        float t = (k + 0.5f) / moments, eye[2][16];
-        for (int j = 0; j < 2; j++) for (int c = 0; c < 16; c++) eye[j][c] = at_time((const float *)eyes + c, sizeof *eyes / 4, keys, (float)(k + j) / moments);
-        for (size_t i = 0; i < nb; i++) {
-            const struct Item *it = items + bodies[i].item;
-            if (simd_reduce_max(it->matter.glow.xyz) <= 0 || it->matter.more.z || !(it->refs.z & SEE_CAMERA)) continue;
-            Mesh3 *m = meshes[@(shapes[bodies[i].item * keys + (uint32_t)(t * (keys - 1) + 0.5f)])];
-            weigh(m);
-            float at[12];
-            for (int c = 0; c < 12; c++) at[c] = at_time(moves + i * keys * 12 + c, 12, keys, t);
-            simd_float3 x = {at[0], at[1], at[2]}, y = {at[3], at[4], at[5]}, z = {at[6], at[7], at[8]}, o = {at[9], at[10], at[11]};
-            simd_float3 mid = (m->low + m->high) * 0.5f, size = m->high - m->low;
-            mark(marks, f, eye, o + x * mid.x + y * mid.y + z * mid.z, (simd_float3[3]){x * size.x, y * size.y, z * size.z});
-        }
-        const struct Lamp *l = between(lamps, nl, keys, t).contents;
-        for (size_t i = 0; i < nl; i++) {
-            if (l[i].at.w == LAMP_SUN || !(l[i].more.y || l[i].more.z)) continue;
-            bool flat = l[i].at.w == LAMP_RECT;
-            float r = l[i].ex.w * 2;
-            mark(marks, f, eye, l[i].at.xyz, (simd_float3[3]){flat ? l[i].ex.xyz * 2 : (simd_float3){r, 0, 0}, flat ? l[i].ey.xyz * 2 : (simd_float3){0, r, 0}, flat ? 0 : (simd_float3){0, 0, r}});
-        }
-    }
-    return marks;
-}
-
 // `finish`, seen through a lens (`lens.metal`).
 static void through_lens(id<MTLCommandBuffer> cb, const struct Frame *f, const Pass *p, id<MTLTexture> lit, id<MTLTexture> clean, id<MTLTexture> shade, id<MTLTexture> sums, id<MTLTexture> out) {
     enum { MOST = 12 };
@@ -904,17 +797,10 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         }
         for (size_t i = 0; i < nl; i++) if (lamps[i].at.w == LAMP_SPOT) extra |= WITH_SPOT;
         uint32_t with = extra | (glows ? WITH_GLOW : 0) | (aim ? WITH_AIM : 0) | (shading.count ? WITH_SHADER : 0);
-        // The first samples may not settle every pixel, so everyone gets a quarter of them (a round, see `round_of`) and the
-        // unsure as many again or all the rest, unless they are to stay as they are. Each share must be fair by itself: some
-        // from every moment of the shutter, and as many of either kind of gathering ones. Only multiples of 64 allow that.
-        bool twice = strength > 0 && f->count.z % 64 == 0;
-        const uint32_t rounds[3] = {1, 4, 14};
-        uint32_t samples = f->count.z, total = twice ? samples / 4 : samples;
         bool dry = studio_dry();
-        id<MTLComputePipelineState> trace = dry ? nil : pipeline_with(twice ? @"trace_first" : @"trace", with, shading), look_ahead = trace, puff = trace, trace_more = trace;
+        id<MTLComputePipelineState> trace = dry ? nil : pipeline_with(@"trace", with, shading), look_ahead = trace, puff = trace;
         if (trace && f->fog.w > 0) { look_ahead = pipeline(@"fog_ahead"); puff = pipeline(@"fog_clouds"); }
-        if (trace && twice) trace_more = pipeline_with(@"trace_more", with, shading);
-        if (!dry && (!trace || !look_ahead || !puff || !trace_more)) return;
+        if (!dry && (!trace || !look_ahead || !puff)) return;
         [last waitUntilCompleted]; // the sums are shared between frames, and so is this Mac
 
         // --- shapes: the ones this shot uses, each in one place in the list
@@ -1018,49 +904,28 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         NSUInteger fine = MIN(MAX((NSUInteger)ceilf(12 * f->around.z * f->cloud.w), 16), 160);
         id<MTLTexture> clouds = uneven ? volume(@"clouds", MTLPixelFormatR8Unorm, fine, fine, fine) : nil;
 
-        // How far off a pixel may be on screen (0 to 1) before it is gone back to: the more samples a shot asks
-        // for, the less. Noise in the light counts for a seventh and in a shadow on nothing for a third, since the
-        // denoiser takes most of it away.
-        More more = {total, (total + f->pace.x - 1) / f->pace.x, f->size.w, 0.036f / sqrtf(samples), 0.15f, 0.3f, foggy, catches, f->seed.w & FRAME_HDR};
-        id<MTLTexture> had = nil;
-        id<MTLBuffer> counts = nil;
         // While the shutter is open a moving scene is drawn at up to 16 moments, one per dispatch,
         // or more when there would be over 32 samples in each: `trace` marks them in 32 bits.
-        // Then once more in the same way for the pixels that need it: one that gets every round has had the very
-        // samples it would have had at once.
-        uint32_t turns = moving ? MAX(MIN(samples, 16), (samples + 31) / 32) : MAX((samples + f->seed.z - 1) / f->seed.z, 1);
+        uint32_t total = f->count.z, turns = moving ? MAX(MIN(total, 16), (total + 31) / 32) : MAX((total + f->seed.z - 1) / f->seed.z, 1);
         // Everything is put in place again for each, in the same room, so a build never overlaps with tracing
         // (that slows the tracing down several times).
         id<MTLAccelerationStructure> top = nil;
-        // Unless it is small and no shape changes: then each moment's is kept for the second time.
-        NSMutableDictionary<NSNumber *, id<MTLAccelerationStructure>> *tops = [NSMutableDictionary new];
-        bool keeps = false;
         id<MTLBuffer> room = nil;
-        bool start = true;
-        for (uint32_t go = 0; go < (twice ? 2 * turns : turns); go++) {
-            bool second = go >= turns;
-            uint32_t turn = go % turns, from = samples * turn / turns, upto = samples * (turn + 1) / turns;
-            if (go == turns) {
-                bool still = !moving && memcmp(eyes, eyes + ne - 1, sizeof *eyes) == 0;
-                ask_for_more(&more, sums, fog, catcher, small_lights(f, eyes, items, bodies, nb, shapes, moves, lamps, nl, keys, still ? 1 : 16), &counts, &had);
-            }
+        for (uint32_t turn = 0; turn < turns; turn++) {
             // One submission each, so the display and other apps get their time on the GPU.
             id<MTLCommandBuffer> cb = [queue commandBuffer];
-            if (second && tops[@(turn)]) top = tops[@(turn)];
-            else if (moving || start) {
+            if (moving || turn == 0) {
                 float t = moving ? (turn + 0.5f) / turns : 0;
                 MTLInstanceAccelerationStructureDescriptor *d = placed(parts, which, items, bodies, nb, moves, keys, t);
-                if (!top || keeps) {
+                if (!top) {
                     MTLAccelerationStructureSizes size = [device accelerationStructureSizesWithDescriptor:d];
                     top = [device newAccelerationStructureWithSize:size.accelerationStructureSize];
-                    if (!room) room = [device newBufferWithLength:MAX(size.buildScratchBufferSize, 16) options:MTLResourceStorageModePrivate];
-                    keeps = twice && moving && changing.count == 0 && top.size * turns < 64 << 20;
-                    if (keeps) tops[@(turn)] = top;
+                    room = [device newBufferWithLength:MAX(size.buildScratchBufferSize, 16) options:MTLResourceStorageModePrivate];
                 }
                 for (Limb3 *l in changing) shape_at(cb, l, t);
                 id<MTLAccelerationStructureCommandEncoder> e = [cb accelerationStructureCommandEncoder];
                 for (Limb3 *l in changing) {
-                    if (start) [e buildAccelerationStructure:l->accel descriptor:l->how scratchBuffer:l->room scratchBufferOffset:0];
+                    if (turn == 0) [e buildAccelerationStructure:l->accel descriptor:l->how scratchBuffer:l->room scratchBufferOffset:0];
                     else [e refitAccelerationStructure:l->accel descriptor:l->how destination:nil scratchBuffer:l->room scratchBufferOffset:0];
                 }
                 [e endEncoding];
@@ -1079,63 +944,41 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
             g.pace.w = aim;
             if (around) g.around.y = f->around.y / around->mean;
             if (moving) g.around.x = at_time((const float *)&eyes[0].back + 3, sizeof *eyes / 4, keys, (turn + 0.5f) / turns);
+            g.seed.y = total * turn / turns;
+            g.seed.z = total * (turn + 1) / turns - g.seed.y;
             g.ground.w = moving ? (float)turn / turns : 0;
             g.back.w = moving ? 1.0f / turns : 1;
-            g.count.z = samples;
-            g.pace.y = (samples + g.pace.x - 1) / g.pace.x;
-            g.seed.y = from;
-            g.seed.z = upto - from;
-            NSMutableArray<id<MTLBuffer>> *frames = [NSMutableArray new];
-            // All at once: each dispatch has pixels of its own.
-            id<MTLComputeCommandEncoder> e = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
-            for (id<MTLResource> x in used) [e useResource:x usage:MTLResourceUsageRead];
-            for (id<MTLResource> x in @[ top, b_lamps, now_glows, now_picks, b_dials ]) [e useResource:x usage:MTLResourceUsageRead];
-            if (keeps && !second) [e useResource:room usage:MTLResourceUsageRead]; // so the next build waits for this
-            bool led = false; // the fog ahead of the camera has been added up
-            for (uint32_t k = second; k <= (second ? 2 : 0); k++) {
-                g.place.w = rounds[k] | (start ? ROUND_START : 0);
-                id<MTLBuffer> b_frame = shared_bytes(&g, sizeof g);
-                [frames addObject:b_frame];
-                WorldRef r = {top.gpuResourceID, b_items.gpuAddress, b_bodies.gpuAddress, b_meshes.gpuAddress, b_lamps.gpuAddress, b_eyes.gpuAddress, b_pics.gpuAddress, b_recipes.gpuAddress, b_frame.gpuAddress, now_glows.gpuAddress, now_picks.gpuAddress, b_dials.gpuAddress, around ? around->cells.gpuAddress : 0, around ? around->picture.gpuResourceID : (MTLResourceID){0}, ahead.gpuResourceID, clouds.gpuResourceID};
-                [e useResource:b_frame usage:MTLResourceUsageRead];
-                [e setBytes:&r length:sizeof r atIndex:0];
-                if (uneven && !led) {
-                    led = true;
-                    [e useResource:b_eyes usage:MTLResourceUsageRead];
-                    if (start && f->mist.w > 0) {
-                        [e setComputePipelineState:puff];
-                        [e setTexture:clouds atIndex:0];
-                        [e dispatchThreads:MTLSizeMake(fine, fine, fine) threadsPerThreadgroup:MTLSizeMake(8, 8, 8)];
-                        [e memoryBarrierWithScope:MTLBarrierScopeTextures];
-                    }
-                    [e setComputePipelineState:look_ahead];
-                    [e setTexture:ahead atIndex:0];
-                    [e dispatchThreads:MTLSizeMake(ahead.width, ahead.height, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-                    [e memoryBarrierWithScope:MTLBarrierScopeTextures];
-                    for (id<MTLResource> x in @[ ahead, clouds ]) [e useResource:x usage:MTLResourceUsageRead];
+            id<MTLBuffer> b_frame = shared_bytes(&g, sizeof g);
+            WorldRef r = {top.gpuResourceID, b_items.gpuAddress, b_bodies.gpuAddress, b_meshes.gpuAddress, b_lamps.gpuAddress, b_eyes.gpuAddress, b_pics.gpuAddress, b_recipes.gpuAddress, b_frame.gpuAddress, now_glows.gpuAddress, now_picks.gpuAddress, b_dials.gpuAddress, around ? around->cells.gpuAddress : 0, around ? around->picture.gpuResourceID : (MTLResourceID){0}, ahead.gpuResourceID, clouds.gpuResourceID};
+            id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+            [e setBytes:&r length:sizeof r atIndex:0];
+            if (uneven) {
+                for (id<MTLResource> x in @[ b_frame, b_eyes ]) [e useResource:x usage:MTLResourceUsageRead];
+                if (turn == 0 && f->mist.w > 0) {
+                    [e setComputePipelineState:puff];
+                    [e setTexture:clouds atIndex:0];
+                    [e dispatchThreads:MTLSizeMake(fine, fine, fine) threadsPerThreadgroup:MTLSizeMake(8, 8, 8)];
                 }
-                [e setComputePipelineState:second ? trace_more : trace];
-                [e setTexture:sums atIndex:0];
-                [e setTexture:catcher atIndex:1];
-                [e setTexture:fog atIndex:2];
-                if (!second) { [e dispatchThreads:twice ? MTLSizeMake((w + 1) / 2, (h + 1) / 2, 1) : MTLSizeMake(w, h, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)]; break; }
-                [e setBuffer:lists offset:(NSUInteger)((w + 1) / 2) * ((h + 1) / 2) * 4 * (k - 1) atIndex:1];
-                [e setBuffer:counts offset:16 * (k - 1) + 12 atIndex:2];
-                [e dispatchThreadgroupsWithIndirectBuffer:counts indirectBufferOffset:16 * (k - 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+                [e setComputePipelineState:look_ahead];
+                [e setTexture:ahead atIndex:0];
+                [e dispatchThreads:MTLSizeMake(ahead.width, ahead.height, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                [e memoryBarrierWithScope:MTLBarrierScopeTextures];
+                for (id<MTLResource> x in @[ ahead, clouds ]) [e useResource:x usage:MTLResourceUsageRead];
             }
+            [e setComputePipelineState:trace];
+            [e setTexture:sums atIndex:0];
+            [e setTexture:catcher atIndex:1];
+            [e setTexture:fog atIndex:2];
+            for (id<MTLResource> x in used) [e useResource:x usage:MTLResourceUsageRead];
+            for (id<MTLResource> x in @[ top, b_frame, b_lamps, now_glows, now_picks, b_dials ]) [e useResource:x usage:MTLResourceUsageRead];
+            [e dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
             [e endEncoding];
             [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
-                (void)used; (void)frames; (void)top; (void)b_lamps; (void)now_glows; (void)now_picks; (void)b_dials;
+                (void)used; (void)b_frame; (void)top; (void)b_lamps; (void)now_glows; (void)now_picks; (void)b_dials;
                 atomic_fetch_add(&gpu_seconds, done.GPUEndTime - done.GPUStartTime);
                 atomic_fetch_add(&spent_tracing, done.GPUEndTime - done.GPUStartTime);
                 if (done.error) fail([NSString stringWithFormat:@"3D: %@", done.error.localizedDescription]);
             }];
-            [cb commit];
-            start = false;
-        }
-        if (twice) {
-            id<MTLCommandBuffer> cb = [queue commandBuffer];
-            run(cb, @"even_out", @[ sums, catcher, fog, had ], &more, sizeof more, NULL, 0, w, h);
             [cb commit];
         }
 
@@ -1145,7 +988,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         id<MTLTexture> guide = plane(@"guide", half, w, h), depth = plane(@"depth", MTLPixelFormatRG32Float, w, h);
         id<MTLTexture> dp[2] = {plane(@"d0", half, w, h), plane(@"d1", half, w, h)}, sp[2] = {plane(@"s0", half, w, h), plane(@"s1", half, w, h)};
         id<MTLTexture> cp[2] = {catcher, catcher}, spare = nil;
-        Pass p = {1, total, strength, foggy, more.lit, twice};
+        Pass p = {1, total, strength, foggy, f->pace.y};
         id<MTLTexture> lit = plane(@"lit", half, w, h);
         run(cb, @"prepare", @[ diff, spec, lit_albedo, lit_gloss, normal, dp[0], sp[0], guide, depth, gloss, clean, albedo, gloss ], &p, sizeof p, NULL, 0, w, h);
         if (catches) {
