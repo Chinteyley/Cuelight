@@ -624,6 +624,30 @@ test "a glowing thing throws a shadow on the shadow floor" {
     }
 }
 
+test "two clear things that overlap both colour the light that goes through them" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let seen: Vec<f64> = []
+        // Apart, and one half inside the other
+        for up in [0.45f64, 0.35] {
+            let got = pixels("overlap") { t, mut c =>
+                let p = shot("overlap", t, 64.0, 64.0, samples: 32, denoise: 0.0) { _ =>
+                    let s = Scene.new(Camera { at: (0.0, 0.15, 0.6), to: (0.0, 0.0, 0.0), lens: 50.0 }, Sky { level: 0.0 })
+                    s.add(floor(4.0, 4.0), Material { color: draw.WHITE, rough: 1.0, shine: 0.0 })
+                    s.add(block(0.8, 0.12, 0.8, 0.0), gummy(draw.hex(0xFF4040), 0.12), at(0.0, 0.3, 0.0))
+                    s.add(block(0.8, 0.12, 0.8, 0.0), gummy(draw.hex(0xFF4040), 0.12), at(0.0, up, 0.0))
+                    s.sun(0.0, 90.0, Light { level: 3.0 }, 0.5)
+                    s
+                }
+                c.image(p, draw.rect(0.0, 0.0, 64.0, 64.0))
+            }?
+            let (red, green): (f64, f64) = (0.0, 0.0)
+            for y in 28u64..36 { for x in 28u64..36 { red += got[(y * 64 + x) * 4].to_f64(); green += got[(y * 64 + x) * 4 + 1].to_f64() } }
+            seen.push(green / red)
+        }
+        assert seen[0] < 0.6 && std.f64.abs(seen[1] / seen[0] - 1.0) < 0.1
+    }
+}
+
 test "a shader's light has the colour of the picture it is seen with" {
     provide { std.sys.Host, draw.Live, Live } {
         let file = "/tmp/studio-world-test-lit.metal"

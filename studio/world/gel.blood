@@ -45,7 +45,8 @@ fn Wobbling.sign(w: Wobbling, mut d: Digest) {
     }
     for x in [w.how.wobble, w.how.rings, w.how.grip, w.tall, w.floor, if w.how.held { 1.0 } else { 0.0 }] { d.num(x) }
     d.word(w.when.len())
-    for all in w.when { for m in all { m.sign(mut d) } }
+    // How many there are belongs to it: the same ball a moment later is another film
+    for all in w.when { d.word(all.len()); for m in all { m.sign(mut d) } }
 }
 fn Mover.sign(m: Mover, mut d: Digest) {
     match m.solid {
@@ -131,7 +132,8 @@ fn Gel.run(g: Gel, w: Wobbling, stiff: f64) -> Bake {
         for _ in 0..(1.2 / b.h).to_u64() { b.step(g, down, calm); b.touch(g, w.when[0], w.when[0], w) }
         b.v = Vec.filled(b.x.len(), D0)
     }
-    let all: Vec<D3> = [p for p in b.x]
+    let all = Bake { n: b.x.len(), rate: GEL_RATE, data: [] }
+    all.add(b.x)
     let was = w.when[0].clone()
     for k in 1..=((w.when.len() - 1) / GEL_LOOKS * steps) {
         let now = w.at(k.to_f64() / steps.to_f64() * GEL_LOOKS.to_f64())
@@ -139,19 +141,21 @@ fn Gel.run(g: Gel, w: Wobbling, stiff: f64) -> Bake {
         b.touch(g, was, now, w)
         b.slow(keep, w.how.held)
         was = move now
-        if k % steps == 0 { for p in b.x { all.push(p) } }
+        if k % steps == 0 { all.add(b.x) }
     }
-    Bake.of(all, g.points.len(), GEL_RATE)
+    all
 }
 
-/// The movers `look` looks in, between two of them on a straight line.
+/// The movers `look` looks in, between two of them on a straight line. When one comes or goes there is no
+/// telling which is which, so they stay put until the next look.
 priv fn Wobbling.at(w: Wobbling, look: f64) -> Vec<Mover> {
     let i = std.num.min(look.to_u64(), w.when.len() - 1)
     let (a, b): (view Vec<Mover>, view Vec<Mover>) = (w.when[i], w.when[std.num.min(i + 1, w.when.len() - 1)])
+    if a.len() != b.len() { return w.when[i].clone() }
     let k = (look - i.to_f64()).to_f32()
     let out: Vec<Mover> = []
     for j in 0..a.len() {
-        let (p, q) = (a[j].m, b[std.num.min(j, b.len() - 1)].m)
+        let (p, q) = (a[j].m, b[j].m)
         out.push(Mover { solid: a[j].solid, m: math.Transform { x_axis: p.x_axis.lerp(q.x_axis, k), y_axis: p.y_axis.lerp(q.y_axis, k), z_axis: p.z_axis.lerp(q.z_axis, k), translation: p.translation.lerp(q.translation, k) } })
     }
     out
@@ -268,7 +272,8 @@ priv fn Pudding.touch(mut b: Pudding, g: Gel, before: [Mover], now: [Mover], w: 
             if deep >= 0.0 { continue }
             let skin = here.add(out.scale(-deep))
             let to = D3.of(now[i].m.transform_point3(skin))
-            let gone = D3.of(before[std.num.min(i, before.len() - 1)].m.transform_point3(skin))
+            // One that has just come wasn't anywhere before
+            let gone = if before.len() == now.len() { D3.of(before[i].m.transform_point3(skin)) } else { to }
             p = to.plus(dragged(gone.minus(was), to.minus(p), w.how.grip))
         }
         if p.y < w.floor {
@@ -292,6 +297,9 @@ priv fn dragged(slid: D3, pushed_: D3, grip: f64) -> D3 {
     let far = side.len()
     if far < 1e-15 { D0 } else { side.times(-std.f64.min(1.0, grip * hard / far)) }
 }
+
+/// Which way a surface faces once it is stretched and turned, not yet of length 1: `back` undoes that.
+fn outward(back: math.Transform, n: math.Vec3) -> math.Vec3 { math.Vec3.new(back.x_axis.dot(n), back.y_axis.dot(n), back.z_axis.dot(n)) }
 
 /// How far from its middle a mover reaches.
 fn Mover.reach(m: Mover) -> f64 {

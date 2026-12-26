@@ -5,7 +5,7 @@
 namespace world
 
 /// Change this when a solver changes what it answers, so that no film shows an old record.
-priv const SOLVER: u64 = 8
+priv const SOLVER: u64 = 9
 
 /// A point in metres, as fine as adding up thousands of tiny steps asks for.
 @derive(Copy)
@@ -24,13 +24,21 @@ fn D3.cross(a: D3, b: D3) -> D3 { D3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - 
 fn D3.len(a: D3) -> f64 { std.f64.sqrt(a.dot(a)) }
 fn D3.unit(a: D3) -> D3 { let l = a.len(); if l < 1e-30 { D0 } else { a.times(1.0 / l) } }
 
-/// `n` points at every step, 21 bits to a number: under a micrometre for anything a film shows.
-struct Bake { n: u64, rate: f64, low: D3, unit: f64, data: Vec<u64> }
+/// `n` points at every step, 21 bits to a number: under a micrometre for anything a film shows. Each step is
+/// packed as soon as it is known: the corner of the box its points are in and how fine they are in it, as
+/// four numbers, and then the points.
+struct Bake { n: u64, rate: f64, data: Vec<u64> }
 
 priv const FINEST: f64 = 2097151.0
+priv const BOX: u64 = 4
 
-/// `all` holds the points of every step, one step after the other.
-fn Bake.of(all: [D3], n: u64, rate: f64) -> Bake {
+/// The most points a record may have over all its steps: a gigabyte of them.
+priv const MOST: f64 = 1.2e8
+/// Whether something with so many points can be worked out for so many steps. A short one has to fit too while
+/// it is worked on.
+fn too_many(points: f64, steps: f64) -> bool { !(points * std.f64.max(steps, 120.0) <= MOST) }
+
+fn Bake.add(mut b: Bake, all: [D3]) {
     let (low, high) = (d3(1e30, 1e30, 1e30), d3(-1e30, -1e30, -1e30))
     for p in all {
         low = d3(std.f64.min(low.x, p.x), std.f64.min(low.y, p.y), std.f64.min(low.z, p.z))
@@ -38,31 +46,36 @@ fn Bake.of(all: [D3], n: u64, rate: f64) -> Bake {
     }
     let size = high.minus(low)
     let unit = std.f64.max(std.f64.max(size.x, std.f64.max(size.y, size.z)), 1e-9) / FINEST
-    let data = Vec.with_capacity<u64>(all.len())
+    for x in [low.x, low.y, low.z, unit] { b.data.push(x.to_bits()) }
     for p in all {
         let q = p.minus(low).times(1.0 / unit)
-        data.push(std.f64.round(q.x).to_u64() | (std.f64.round(q.y).to_u64() << 21) | (std.f64.round(q.z).to_u64() << 42))
+        b.data.push(std.f64.round(q.x).to_u64() | (std.f64.round(q.y).to_u64() << 21) | (std.f64.round(q.z).to_u64() << 42))
     }
-    Bake { n, rate, low, unit, data: move data }
 }
 
-priv fn Bake.point(b: Bake, i: u64) -> D3 {
-    let w = b.data[i]
-    d3(b.low.x + (w & 0x1FFFFF).to_f64() * b.unit, b.low.y + ((w >> 21) & 0x1FFFFF).to_f64() * b.unit, b.low.z + ((w >> 42) & 0x1FFFFF).to_f64() * b.unit)
+fn Bake.steps(b: Bake) -> u64 { b.data.len() / (b.n + BOX) }
+
+/// Adds `k` of every point at step `step` to `out`.
+priv fn Bake.mix_in(b: Bake, step: u64, k: f64, mut out: Vec<D3>) {
+    let from = step * (b.n + BOX)
+    let unit = std.f64.from_bits(b.data[from + 3])
+    let low = d3(std.f64.from_bits(b.data[from]), std.f64.from_bits(b.data[from + 1]), std.f64.from_bits(b.data[from + 2]))
+    for i in 0..b.n {
+        let w = b.data[from + BOX + i]
+        out[i] = out[i].with(d3(low.x + (w & 0x1FFFFF).to_f64() * unit, low.y + ((w >> 21) & 0x1FFFFF).to_f64() * unit, low.z + ((w >> 42) & 0x1FFFFF).to_f64() * unit), k)
+    }
 }
 
 /// Every point at `seconds`: a smooth curve through the steps. Before the first it is the first, after
 /// the last the last.
 fn Bake.at(b: Bake, seconds: f64) -> Vec<D3> {
-    let last = b.data.len() / b.n - 1
+    let last = b.steps() - 1
     let t = std.f64.clamp(seconds * b.rate, 0.0, last.to_f64())
     let k = std.num.min(t.to_u64(), last)
     let w = spline(t - k.to_f64())
     let (k0, k2, k3) = (if k == 0 { 0 } else { k - 1 }, std.num.min(k + 1, last), std.num.min(k + 2, last))
-    let out = Vec.with_capacity<D3>(b.n)
-    for i in 0..b.n {
-        out.push(b.point(k0 * b.n + i).times(w.0).with(b.point(k * b.n + i), w.1).with(b.point(k2 * b.n + i), w.2).with(b.point(k3 * b.n + i), w.3))
-    }
+    let out = Vec.filled<D3>(b.n, D0)
+    b.mix_in(k0, w.0, mut out); b.mix_in(k, w.1, mut out); b.mix_in(k2, w.2, mut out); b.mix_in(k3, w.3, mut out)
     out
 }
 
@@ -70,7 +83,7 @@ fn Bake.at(b: Bake, seconds: f64) -> Vec<D3> {
 fn pack(all: [Bake]) -> Vec<u64> {
     let out: Vec<u64> = [SOLVER, all.len()]
     for b in all {
-        for w in [b.n, b.data.len(), b.rate.to_bits(), b.low.x.to_bits(), b.low.y.to_bits(), b.low.z.to_bits(), b.unit.to_bits()] { out.push(w) }
+        for w in [b.n, b.data.len(), b.rate.to_bits()] { out.push(w) }
         for w in b.data { out.push(w) }
     }
     out
@@ -81,29 +94,45 @@ fn unpack(w: [u64]) -> Option<Vec<Bake>> {
     let out: Vec<Bake> = []
     let i: u64 = 2
     for _ in 0..w[1] {
-        if i + 7 > w.len() { return .None }
+        if i + 3 > w.len() { return .None }
         let (n, len) = (w[i], w[i + 1])
-        if n == 0 || len < n || len > w.len() - i - 7 { return .None }
-        out.push(Bake {
-            n, rate: std.f64.from_bits(w[i + 2]), low: d3(std.f64.from_bits(w[i + 3]), std.f64.from_bits(w[i + 4]), std.f64.from_bits(w[i + 5]))
-            unit: std.f64.from_bits(w[i + 6]), data: w[i + 7..i + 7 + len].to_vec()
-        })
-        i += 7 + len
+        if len > w.len() - i - 3 { return .None }
+        out.push(Bake { n, rate: std.f64.from_bits(w[i + 2]), data: w[i + 3..i + 3 + len].to_vec() })
+        i += 3 + len
     }
-    .Some(out)
+    if i == w.len() { .Some(out) } else { .None }
 }
 
-/// Something to work out: a jelly, a balloon, a cloth. [[World.settle]] looks for its record first.
-enum Job { Jelly { it: Wobbling }, Balloon { it: Filling }, Drape { it: Draped } }
+/// Something to work out: a jelly, a balloon, a cloth. [[World.settle]] looks for its record first. `TooBig`
+/// is one that no Mac has the memory for: the film stops and says so.
+enum Job { Jelly { it: Wobbling }, Balloon { it: Filling }, Drape { it: Draped }, TooBig { why: str } }
 
 fn Job.key(j: Job) -> u64 {
     let d = Digest {}
     d.word(SOLVER)
-    match j { .Jelly { it } => { d.word(1); it.sign(mut d) }, .Balloon { it } => { d.word(2); it.sign(mut d) }, .Drape { it } => { d.word(3); it.sign(mut d) } }
+    match j { .Jelly { it } => { d.word(1); it.sign(mut d) }, .Balloon { it } => { d.word(2); it.sign(mut d) }, .Drape { it } => { d.word(3); it.sign(mut d) }, .TooBig { why } => { d.word(4); d.word(why.len()) } }
     d.h
 }
 
 /// Works it out, one part to a core. Parts don't touch, so the answer never depends on which is first.
 fn Job.solve(j: Job) -> Vec<Bake> needs { std.tasks.Tasks } {
-    match j { .Jelly { it } => it.solve(), .Balloon { it } => it.solve(), .Drape { it } => it.solve() }
+    match j { .Jelly { it } => it.solve(), .Balloon { it } => it.solve(), .Drape { it } => it.solve(), .TooBig { .. } => [] }
+}
+
+/// Whether a record from the disk can be this one's: as many parts, points and steps as it asks for. A balloon
+/// stops early once it is full and still.
+fn Job.fits(j: Job, all: [Bake]) -> bool {
+    let (sizes, rate, steps): (Vec<u64>, f64, u64) = match j {
+        .Jelly { it } => ([g.points.len() for g in it.gels], GEL_RATE, (it.when.len() - 1) / GEL_LOOKS + 1)
+        .Balloon { it } => ([f.points.len() for f in it.foils], AIR_RATE, if it.fill.is_empty() { 0 } else { it.fill[0].len() })
+        .Drape { it } => ([it.nx * it.nz], WEAVE_RATE, it.tugs.len())
+        .TooBig { .. } => ([], 0.0, 0)
+    }
+    if all.len() != sizes.len() { return false }
+    for i in 0..all.len() {
+        let b: view Bake = all[i]
+        if b.n != sizes[i] || b.rate != rate || b.data.len() % (b.n + BOX) != 0 || b.steps() == 0 { return false }
+        if if j is .Balloon { .. } { b.steps() > steps } else { b.steps() != steps } { return false }
+    }
+    true
 }

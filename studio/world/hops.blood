@@ -26,7 +26,8 @@ pub struct Hopping {
     /// and be thrown out again. The harder it lands, the deeper it goes: see [[Hops.depth]].
     pub give: f64 = 0.0
     /// Seconds it falls before the first landing. Until then it waits where it falls from: half a second
-    /// is 1.2 metres up.
+    /// is 1.2 metres up. It hits as hard as that makes it, so a longer fall also makes its first ring higher
+    /// and its first squash flatter.
     pub fall: f64 = 0.5
 }
 
@@ -89,15 +90,18 @@ pub fn Hops.at(h: Hops, t: f64) -> (f64, f64, f64) {
     (a.to.0 + (b.to.0 - a.to.0) * k, a.to.1 + (b.to.1 - a.to.1) * k + 0.5 * h.g * s * (all - s), a.to.2 + (b.to.2 - a.to.2) * k)
 }
 
-/// `s` seconds into landing `i`: in at the speed it came with, out at the speed the next hop needs.
+/// `s` seconds into landing `i`: in at the speed it came with, out at the speed the next hop needs. One that
+/// comes from below on its way up, or leaves for below, doesn't sink in: it is never above the landing.
 priv fn Hops.sunk(h: Hops, i: u64, s: f64) -> (f64, f64, f64) {
     let to = h.marks[i].to
     let hold = h.held(i)
     if hold <= 0.0 { return to }
     let come: (f64, f64, f64) = if h.first(i) == 0 { (0.0, -h.g * h.fall, 0.0) } else { h.leap(h.first(i) - 1).1 }
+    come.1 = std.f64.min(come.1, 0.0)
     // The last one stays: it goes in and is lifted back, but for the dent it lies in
     if h.past(i) == h.marks.len() { let lies = 1.0 - std.f64.exp(-s / hold); let k = s * std.f64.exp(-s / (hold * 0.4)) + 0.07 * hold * lies * lies; return (to.0, to.1 + come.1 * k, to.2) }
     let go = h.leap(i).0
+    go.1 = std.f64.max(go.1, 0.0)
     let u = s / hold
     let (p, q) = (s * (1.0 - u) * (1.0 - u), -s * u * (1.0 - u))
     (to.0 + come.0 * p + go.0 * q, to.1 + come.1 * p + go.1 * q, to.2 + come.2 * p + go.2 * q)

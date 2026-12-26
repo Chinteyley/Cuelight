@@ -38,6 +38,13 @@ test "a chord sinks in as one landing" {
     assert same(one.depth(1), three.depth(1)) && same(one.force(1), three.force(3)) && same(one.force(2), three.force(5))
 }
 
+test "a landing reached on the way up, or left for below, is never risen above" {
+    let up = hops([landing(1.0, (0.0, 0.0, 0.0)), landing(1.25, (0.3, 0.3, 0.0))], give: 0.1)
+    for i in 0..200u64 { assert up.at(1.25 + i.to_f64() * 0.01).1 <= 0.3 }
+    let down = hops([landing(1.0, (0.0, 0.0, 0.0)), landing(1.25, (0.3, 0.3, 0.0)), landing(1.5, (0.6, -0.4, 0.0))], give: 0.1)
+    for i in 0..10u64 { assert down.at(1.25 + i.to_f64() * 0.01).1 <= 0.3 }
+}
+
 test "a hop knows the last landing and how hard it was" {
     let h = run3()
     assert h.last(0.5) is .None
