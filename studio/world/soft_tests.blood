@@ -107,3 +107,13 @@ test "a foil balloon is full on time, keeps its threads their length and its let
         for v in part.posed(1.2).verts { assert std.f64.hypot(v.p.x.to_f64(), v.p.y.to_f64() - 0.15) > 0.015 }
     }
 }
+
+test "a W of foil stays open once it is full" {
+    provide { std.tasks.PoolTasks } {
+        let w: Vec<(f64, f64)> = [(0.0, 0.34), (0.1, 0.34), (0.145, 0.12), (0.185, 0.34), (0.255, 0.34), (0.295, 0.12), (0.34, 0.34), (0.44, 0.34), (0.35, 0.0), (0.25, 0.0), (0.22, 0.17), (0.19, 0.0), (0.09, 0.0)]
+        let (flat, job) = foiled(stand_logo(Outline { loops: [move w] }), 1.2, 30) { _, t => std.f64.smoothstep(0.0, 0.3, t) }
+        let (lo, hi) = ends_of(flat.moving(job.solve()).parts[0].posed(1.2))
+        // Gas alone folds it to 0.35 across
+        assert hi.x - lo.x > 0.42 && hi.x - lo.x < 0.48
+    }
+}

@@ -5,14 +5,16 @@ namespace world
 
 /// Moments a second the record keeps.
 const AIR_RATE: f64 = 60.0
+/// How hard a letter is held open, per second squared.
+const HOLDS: f64 = 400.0
 
 /// Two points and how far apart they were cut.
 @derive(Copy)
 struct Tie { a: u32, b: u32, long: f64 }
 
 /// One balloon lying flat. `ties` are its threads, `folds` span two triangles and keep it from creasing
-/// like silk.
-struct Foil { points: Vec<D3>, tris: Vec<[u32; 3]>, ties: Vec<Tie>, folds: Vec<Tie>, fine: f64 }
+/// like silk. `out` is the way it faces.
+struct Foil { out: D3, points: Vec<D3>, tris: Vec<[u32; 3]>, ties: Vec<Tie>, folds: Vec<Tie>, fine: f64 }
 
 /// Everything the filling of a word depends on. `fill` is how full each letter is meant to be, moment by
 /// moment.
@@ -202,7 +204,7 @@ fn Foil.cut(o: Outline, step: f64, place: Place) -> (Foil, Mesh, Vec<u32>) {
             if tied.lookup(key) is .None { tied.insert(key, true); ties.push(Tie { a, b, long: where_[a.to_u64()].minus(where_[b.to_u64()]).len() }) }
         } }
     }
-    (Foil { points: move points, tris: move tris, ties: move ties, folds: move folds, fine: step }, move skin, move of)
+    (Foil { out, points: move points, tris: move tris, ties: move ties, folds: move folds, fine: step }, move skin, move of)
 }
 priv fn pair(a: u32, b: u32) -> u64 { std.num.min(a, b).to_u64() * 0x100000000 + std.num.max(a, b).to_u64() }
 
@@ -282,6 +284,9 @@ priv fn Pouch.step(mut b: Pouch, f: Foil, ties: [Tie], h: f64, volume: f64, pres
         holds += p.dot(qr)
         b.push_[i] = b.push_[i].plus(qr); b.push_[j] = b.push_[j].plus(r.cross(p)); b.push_[k] = b.push_[k].plus(p.cross(q))
     }
+    // A W is free to fold up at its elbows, and gas likes it to. A little pull to where each point was drawn
+    // holds the letter open: it cancels out across a stroke, so that only the stroke as a whole feels it.
+    for i in 0..b.x.len() { let off = f.points[i].minus(b.x[i]); b.x[i] = b.x[i].with(off.with(f.out, -off.dot(f.out)), HOLDS * h * h) }
     let ease_ = 0.0
     for i in 0..b.x.len() { ease_ += b.light[i] * b.push_[i].dot(b.push_[i]) }
     let by = std.f64.clamp((volume - holds / 6.0) / std.f64.max(ease_ / 36.0, 1e-30), -0.2 * press, press) / 6.0
