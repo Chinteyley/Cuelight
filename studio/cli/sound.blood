@@ -111,6 +111,12 @@ pub fn make_soundtrack(dir: str, library: str) needs { std.sys.Fs, std.sys.Proce
     }
 }
 
+/// Why the sheet's sounds can't be made (a name no library has, a kit its palette can't play), or "".
+/// Whether its files are there is another matter.
+fn unplayable(sheet: cues.Sheet) -> str {
+    try { let _ = studio.audio.Film.from_sheet(sheet)?.recordings()?; "" } catch { studio.audio.Error { at, message } => "$at: $message" }
+}
+
 /// Makes the soundtrack unless it is newer than everything it's made from.
 pub fn fresh_soundtrack(dir: str, library: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
     if !is_soundtrack_fresh(dir)? { make_soundtrack(dir, library)? }

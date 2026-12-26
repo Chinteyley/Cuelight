@@ -28,7 +28,7 @@ pub fn Moves.Meter.see(mut m: Moves.Meter, gray: [u8]) requires gray.len() == m.
                 let pan = Camera.new(60.0)
                 pan.see(Plane.sampled(m.was, m.w, m.h, m.w))
                 pan.see(Plane.sampled(gray, m.w, m.h, m.w))
-                if !pan.carried[0] { m.still += 1 }
+                if !pan.carried(0) { m.still += 1 }
             }
         }
     }

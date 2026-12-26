@@ -17,6 +17,7 @@ priv fn rendered(film: Film, mean: Vec<f64>, colour: [u8; 3]) -> Picture {
     let p = Picture.new(Layout.new(320, 400), film, 60.0, Watch { frames: 600, tiles: [] })
     p.seen = 600
     p.mean = mean.clone()
+    p.meter.mean = mean.clone()
     let frame: Vec<u8> = []
     for i in 0..LOOK_W * LOOK_H { for k in 0..3 { frame.push(if i % 2 == 0 { colour[k] } else { 255 }) } }
     for _ in 0..16 { p.looks.push(frame.clone()) }
@@ -71,7 +72,30 @@ test "a camera is what carries the whole frame, not something large that passes"
         let c = Camera.new(60.0)
         c.see(frame(whole, 0))
         c.see(frame(whole, 2))
-        assert c.carried[0] == whole
+        assert c.carried(0) == whole
+    }
+}
+
+test "a nudge is the whole frame jogging, not something that moves in it" {
+    let film = Film.parse("{ \"fps\": 60, \"totalFrames\": 600, \"direction\": { \"camera\": \"nudge\" } }")?
+    let .Some(d) = film.direction else { std.r#test.fail_msg("no direction"); return }
+    for whole in [true, false] {
+        // At 30 fps too: a jog is a distance, not a speed
+        let c = Camera.new(30.0)
+        for i in 0..12u64 { c.see(frame(whole, i % 2)) }
+        let p = rendered(film, changes(1), [0, 0, 0])
+        p.pan = .Some(c)
+        assert [f.check.clone() for f in Direction.check(d, p).findings] == (if whole { [] } else { ["direction.camera"] })
+    }
+}
+
+test "a cell of a pitch and a finished film hear the same about their holds" {
+    let hits = ["{\"id\": \"e$i\", \"frame\": ${i * 10}}" for i in 0..18]
+    for (gap, said) in [(10u64, 0u64), (7, 1)] {
+        let film = Film.parse("{ \"fps\": 60, \"totalFrames\": 180, \"events\": [${std.text.join(hits, ",")}], \"direction\": { \"hold\": 12 } }")?
+        let m = Moves.Meter.new(16, 9)
+        for i in 0..180u64 { m.see(Vec.filled<u8>(144, (i / gap * 9).to_u8())) }
+        assert Direction.cadence(film, m).findings.len() == said
     }
 }
 

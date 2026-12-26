@@ -29,9 +29,9 @@ test "a new colour on the same space, camera and movement is the same film" {
 }
 
 test "a cell may bring its own sounds but not its own times" {
-    let c = pitched([cell("Paper", 5, "pose", "table", "locked", "card", ", \"sounds\": { \"hit\": { \"sfx\": \"foley.knock\" } }")])?
-    assert c[0].text.contains("foley.knock") && c[0].text.contains("ui.pop") && !c[0].text.contains("facts")
-    for (more, why) in [(", \"events\": []", "belong to all six"), (", \"sounds\": { \"nope\": {} }", "no event \"nope\"")] {
+    let c = pitched([cell("Paper", 5, "pose", "table", "locked", "card", ", \"sounds\": { \"hit\": { \"sfx\": \"wood.knock\" } }")])?
+    assert c[0].text.contains("wood.knock") && c[0].text.contains("ui.pop") && !c[0].text.contains("facts")
+    for (more, why) in [(", \"events\": []", "belong to all six"), (", \"sounds\": { \"nope\": {} }", "no event \"nope\""), (", \"sounds\": { \"hit\": { \"sfx\": \"foley.knock\" } }", "unknown sound \"foley.knock\"")] {
         match try pitched([cell("Paper", 5, "pose", "table", "locked", "card", more)]) {
             .Ok(_) => std.r#test.fail_msg("took $more"),
             .Err(e) => assert e.why.contains(why),
@@ -69,17 +69,58 @@ priv const OWN: str = """
 test "an answer changes the direction and the chosen sound, and no other byte" {
     let c = pitched([
         cell("Paper", 5, "pose", "table", "locked", "card")
-        cell("Wood", 1, "roll", "hill", "rail", "oak", ", \"score\": { \"style\": \"organic\", \"arrange\": { \"key\": \"A minor\" }, \"sections\": [] }, \"sounds\": { \"hit\": { \"sfx\": \"foley.knock\", \"gain\": 0.5 } }"),
+        cell("Wood", 1, "roll", "hill", "rail", "oak", ", \"score\": { \"style\": \"organic\", \"arrange\": { \"key\": \"A minor\" }, \"sections\": [] }, \"sounds\": { \"hit\": { \"sfx\": \"wood.knock\", \"gain\": 0.5 } }"),
     ])?
-    let (now, left) = taken(OWN, json(c[0].text, "0")?, json(c[1].text, "1")?)?
+    let t = taken(OWN, json(c[0].text, "0")?, json(c[1].text, "1")?)?
     let with = with_value("{}", ["direction"], c[0].sheet.direction.raw)?
-    let want = OWN.replace("cinematic", "organic").replace("{\"sfx\":\"ui.pop\",\"hit\":\"stab\"}", "{\"sfx\":\"foley.knock\",\"hit\":\"stab\", \"gain\": 0.5}").replace("} ]\n}", "} ],${with[1..with.len() - 1]}\n}")
-    std.r#test.assert_eq("sheet", now, want)
+    let knock = json_text(json("{\"sfx\":\"wood.knock\",\"gain\":0.5}", "knock")?).trim().replace("\n", "\n  ")
+    let want = OWN.replace("cinematic", "organic").replace("{\"sfx\":\"ui.pop\",\"hit\":\"stab\"}", knock).replace("} ]\n}", "} ],${with[1..with.len() - 1]}\n}")
+    std.r#test.assert_eq("sheet", t.sheet, want)
     // "ask" isn't in this film, and its author has written the chords
-    assert left.len() == 3 && left[0].starts_with("score.arrange") && left[1].starts_with("score.sections") && left[2].contains("no event \"ask\"")
+    assert t.left.len() == 3 && t.left[0].starts_with("score.arrange") && t.left[1].starts_with("score.sections") && t.left[2].contains("no event \"ask\"")
+    assert t.replaced.len() == 1 && t.replaced[0].contains("stab")
     // Taken again, it finds the direction it wrote
-    assert taken(now, json(c[0].text, "0")?, json(c[1].text, "1")?)?.0 == now
+    let again = taken(t.sheet, json(c[0].text, "0")?, json(c[1].text, "1")?)?
+    assert again.sheet == t.sheet && again.replaced == []
     assert (try taken("[$OWN]", json(c[0].text, "0")?, json(c[1].text, "1")?)) is .Err(_)
+}
+
+test "a second answer's sound keeps nothing of the first's" {
+    let c = pitched([
+        cell("Quiet", 5, "pose", "table", "locked", "card", ", \"sounds\": { \"hit\": { \"file\": \"assets/sfx/knock.wav\", \"gain\": 0.05 } }")
+        cell("Loud", 1, "roll", "hill", "rail", "oak", ", \"sounds\": { \"hit\": { \"sfx\": \"wood.knock\" } }")
+        cell("Silent", 1, "roll", "hill", "rail", "oak"),
+    ])?
+    let film = OWN
+    let heard: Vec<str> = []
+    for x in c {
+        let v = json(x.text, "cell")?
+        let t = taken(film, v, v)?
+        film = t.sheet.clone()
+        if event_named(json(film, "film")?, "hit") is .Some(e) { if at(e.1, "audio") is .Some(a) { heard.push(std.json.encode(a)) } }
+        assert t.files == (if x.sheet.direction.name == "Quiet" { ["assets/sfx/knock.wav"] } else { [] })
+        // A cell without a sound there doesn't say what should become of the film's
+        assert t.left.any({ l => l.contains("silence of \"hit\"") }) == (x.sheet.direction.name == "Silent")
+    }
+    assert heard == ["{\"file\":\"assets/sfx/knock.wav\",\"gain\":0.05}", "{\"sfx\":\"wood.knock\"}", "{\"sfx\":\"wood.knock\"}"]
+}
+
+test "a sheet that says a key twice is not guessed at" {
+    let c = pitched([cell("Paper", 5, "pose", "table", "locked", "card")])?
+    let v = json(c[0].text, "0")?
+    for film in [OWN.replace("\"sfx\":\"ui.pop\"", "\"sfx\":\"ui.pop\",\"sfx\":\"ui.tick\""), OWN.replace("\"mute\"", "\"style\": \"organic\", \"mute\"")] {
+        match try taken(film, v, v) {
+            .Ok(_) => std.r#test.fail_msg("took it"),
+            .Err(e) => assert e.why.contains("twice"),
+        }
+    }
+}
+
+test "a caption counts the pictures at the film's own rate" {
+    for (fps, line) in [("30", "15 pictures"), ("60", "30 pictures")] {
+        let raw = json("{\"title\": \"T\", \"width\": 1280, \"height\": 720, \"fps\": $fps, \"bpm\": 120, \"durationSec\": 3, \"cells\": [${cell("Paper", 2, "pose", "table", "locked", "card")}]}", "test")?
+        assert board_of(raw, read_cells(raw)?, [0])?.cells[0].line.contains("$line a second")
+    }
 }
 
 /// Runs `cue pitch` on `dir` and says why it stopped, or "".
@@ -114,8 +155,23 @@ test "an answer that can't be placed leaves the film and the pitch as they were"
         let broken = c[0].text.replace("\"hold\": 5", "\"hold\": 5, \"break\": { \"event\": \"ask\", \"rule\": \"hold\", \"to\": 1 }")
         remember_board("$dir/pitch", "mp4", [broken, c[1].text.clone()])?
         assert pitch_stop(dir, ["--take", "1"]).contains("no such event")
+        // A name no library has, and the pitch's own file under a name that means the film's
+        let hit = "[{ \"id\": \"hit\", \"at\": \"1:4\", \"audio\": "
+        let named = json_text(put(json(c[1].text, "1")?, "events", json("$hit{ \"sfx\": \"foley.knock\" } }]", "named")?))
+        let played = json_text(put(json(c[1].text, "1")?, "events", json("$hit{ \"file\": \"assets/knock.wav\" } }]", "played")?))
+        remember_board("$dir/pitch", "mp4", [named, played, c[1].text.clone()])?
+        assert pitch_stop(dir, ["--take", "1"]).contains("unknown sound \"foley.knock\"")
+        std.sys.Fs.make_dir_all("$dir/pitch/assets")?
+        std.sys.Fs.make_dir_all("$dir/assets")?
+        std.sys.write_text("$dir/pitch/assets/knock.wav", "the pitch's")?
+        assert pitch_stop(dir, ["--take", "2"]).contains("the film doesn't have")
+        std.sys.write_text("$dir/assets/knock.wav", "the film's")?
+        assert pitch_stop(dir, ["--take", "2"]).contains("is another sound")
+        assert std.sys.Fs.read_text("$dir/assets/knock.wav")? == "the film's"
         assert std.sys.Fs.read_text("$dir/cues.json")? == OWN
+        std.sys.write_text("$dir/assets/knock.wav", "the pitch's")?
         assert pitch_stop(dir, ["--take", "2"]) == ""
+        assert pitch_stop(dir, ["--take", "3"]) == ""
         assert text_at(json(std.sys.Fs.read_text("$dir/cues.json")?, "now")?, "direction.name") == "Wood"
     }
 }

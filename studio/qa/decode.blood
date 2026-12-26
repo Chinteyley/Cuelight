@@ -157,9 +157,11 @@ priv fn moves_copy(mp4: str) -> (u64, str) needs { std.sys.Process } fails { Pro
 }
 
 /// How a render moves.
-priv fn moves(mp4: str) -> studio.qa.Moves needs { std.sys.Process } fails { Problem } {
+priv fn moves(mp4: str) -> studio.qa.Moves needs { std.sys.Process } fails { Problem } { meter_of(mp4)?.read() }
+
+priv fn meter_of(mp4: str) -> studio.qa.Moves.Meter needs { std.sys.Process } fails { Problem } {
     let (h, copy) = moves_copy(mp4)?
-    metered(["-v", "error", "-i", mp4.clone(), "-an", "-vf", copy, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"], h, mp4)?.read()
+    metered(["-v", "error", "-i", mp4.clone(), "-an", "-vf", copy, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"], h, mp4)?
 }
 
 /// The same, with frames `want` at 96 by 120 as RGB bytes, in one decode. They pass through `file`.

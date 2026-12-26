@@ -39,23 +39,49 @@ priv fn take_cell(dir: str, here: str, n: f64, sound: Option<f64>) needs { std.s
     let path = "$dir/cues.json"
     if !std.sys.Fs.exists(path)? { fail Stop { why: "$dir has no cues.json yet; cue new makes it" } }
     let was = read_text(path)?
-    let (now, left) = taken(was, picture, heard)?
+    let t = taken(was, picture, heard)?
+    for f in t.files { same_sound(here, dir, f)? }
     // What is wrong already is the film's own; the answer must not add to it
     let before = rules_of(dir, script_of(dir, was)?)?
-    let script = script_of(dir, now) catch { Stop { why, .. } => fail Stop { why: "cell ${plain(n)} doesn't fit this film, so nothing was changed.\n$why" }, e => fail e }
+    let script = script_of(dir, t.sheet) catch { Stop { why, .. } => fail Stop { why: "cell ${plain(n)} doesn't fit this film, so nothing was changed.\n$why" }, e => fail e }
     let worse = [l.clone() for l in rules_of(dir, script)?.lines if l.starts_with("LINT FAIL") && !one_of(before.lines, l)]
     if !worse.is_empty() { fail Stop { why: "cell ${plain(n)} would break cue lint, so nothing was changed.\n${std.text.join(worse, "\n")}" } }
-    std.sys.Fs.write_atomic(path, std.bytes.of_str(now))?
+    let mute = unplayable(script.sheet)
+    if mute != "" && mute != unplayable(script_of(dir, was)?.sheet) { fail Stop { why: "the film could not make its sound with that, so nothing was changed.\n$mute" } }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(t.sheet))?
     say("$path now has the direction \"${text_at(picture, "direction.name")}\"${if sound.is_some() { ", with the sound of \"${text_at(heard, "direction.name")}\"" } else { "" }}")?
-    for l in left { say("not taken: $l")? }
+    for r in t.replaced { say("replaced: $r")? }
+    for l in t.left { say("not taken: $l")? }
 }
 
-/// The film's sheet `film` with the look of `picture` and the sound of `heard`, and what of that sound
-/// has no place in it.
-fn taken(film: str, picture: std.json.Value, heard: std.json.Value) -> (str, Vec<str>) fails { Stop } {
+/// A path in a cell's sheet means the pitch's file, and the same path in the film means the film's.
+/// They have to be one sound before the film can name it; which to keep is not ours to say.
+priv fn same_sound(here: str, dir: str, file: str) needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    if file.starts_with("/") { return }
+    let (from, to) = ("$here/$file", "$dir/$file")
+    if !std.sys.Fs.exists(from)? { fail Stop { why: "that cell plays $from, which is gone; nothing was changed" } }
+    if !std.sys.Fs.exists(to)? { fail Stop { why: "that cell plays $from, which the film doesn't have, so nothing was changed. Copy it to $to and take again" } }
+    if std.sys.Fs.read(from)? != std.sys.Fs.read(to)? { fail Stop { why: "that cell plays $from, but $to is another sound, so nothing was changed. Give the pitch's file a name of its own, draw the pitch again, and copy it to the film" } }
+}
+
+/// The film's sheet with an answer in it.
+struct Taken {
+    sheet: str
+    /// The sounds the film had where the answer's are now.
+    replaced: Vec<str>
+    /// What of the answer's sound has no place in the film.
+    left: Vec<str>
+    /// The sound files it plays now, by their paths in the pitch.
+    files: Vec<str>
+}
+
+/// The film's sheet `film` with the look of `picture` and the sound of `heard`.
+fn taken(film: str, picture: std.json.Value, heard: std.json.Value) -> Taken fails { Stop } {
     let raw = json(film, "cues.json")?
+    // Of a key written twice one is read and the other might be changed
+    if twice(raw) is .Some(k) { fail Stop { why: "cues.json says \"$k\" twice in one place, so nothing was changed; keep one" } }
     if !(raw is .Object { .. }) { fail Stop { why: "cues.json isn't one sheet in { }, so there is nowhere to write a direction" } }
-    let left: Vec<str> = []
+    let (replaced, left, files): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
     let .Some(own) = at(picture, "direction") else { fail Stop { why: "that cell has no direction" } }
     let direction = if at(heard, "direction.sound") is .Some(s) { put(own.to_owned(), "sound", s.to_owned()) } else { without(own, "sound") }
     let out = with_value(film, ["direction"], direction)?
@@ -81,18 +107,42 @@ fn taken(film: str, picture: std.json.Value, heard: std.json.Value) -> (str, Vec
     }
     if at(heard, "events") is .Some(events) { for i in 0..events.len() {
         let .Some(e) = events.at_view(i) else { continue }
-        let .Some(audio) = at(e, "audio") else { continue }
         let id = text_at(e, "id")
-        let what = "the sound of \"$id\" (${text_at(audio, "sfx")})"
+        let .Some(audio) = at(e, "audio") else {
+            if event_named(raw, id) is .Some(o) { if at(o.1, "audio") is .Some(_) { left.push("the silence of \"$id\": the film's own sound stays there") } }
+            continue
+        }
+        let what = "the sound of \"$id\" (${if text_at(audio, "file") != "" { text_at(audio, "file") } else { text_at(audio, "sfx") }})"
         let .Some((j, own)) = event_named(raw, id) else { left.push("$what, because the film has no event \"$id\""); continue }
-        let place = ["events", "$j", "audio"]
-        let .Some(has) = at(own, "audio") else { out = with_value(out, place, audio)?; continue }
-        if at(has, "voice").is_some() || at(has, "file").is_some() { left.push("$what, because the film's \"$id\" already plays a voice or a file"); continue }
-        if audio is .Object { keys, values } { for k in 0..keys.len() { out = with_value(out, ["events", "$j", "audio", keys[k].clone()], values[k])? } }
+        if speaks(audio) { left.push("the line \"$id\" speaks in the pitch: words are the film's own"); continue }
+        if text_at(audio, "file") != "" { files.push(text_at(audio, "file")) }
+        // The whole sound: a gain or a pan kept from the last one would play this one wrong
+        if at(own, "audio") is .Some(has) {
+            if speaks(has) { left.push("$what, because the film speaks there"); continue }
+            if has == audio { continue }
+            replaced.push("the sound of \"$id\", which was ${std.json.encode(has)}")
+        }
+        out = with_value(out, ["events", "$j", "audio"], audio)?
     } }
-    // A key written twice would keep its other value
-    if json_text(at(json(out, "cues.json")?, "direction") ?? raw) != json_text(direction) { fail Stop { why: "cues.json says \"direction\" more than once; keep one" } }
-    (out, left)
+    Taken { sheet: out, replaced, left, files }
+}
+
+/// Whether a sound is somebody speaking.
+priv fn speaks(audio: std.json.Value) -> bool { at(audio, "voice").is_some() || text_at(audio, "bus") == "voice" }
+
+/// A key that some object in `v` has more than once.
+priv fn twice(v: std.json.Value) -> Option<str> {
+    match v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                for j in i + 1..keys.len() { if keys[i] == keys[j] { return .Some(keys[i].clone()) } }
+                if twice(values[i]) is .Some(k) { return .Some(k) }
+            }
+        }
+        .List { items } => { for i in 0..items.len() { if twice(items[i]) is .Some(k) { return .Some(k) } } }
+        _ => {}
+    }
+    .None
 }
 
 priv fn event_named(raw: std.json.Value, id: str) -> Option<(u64, std.json.Value)> {
