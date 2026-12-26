@@ -84,6 +84,8 @@ pub layer World.Metal: World needs { Native, std.tasks.Tasks } {
     fn trace(verbs: [u8], points: [f32], even_odd: bool, tolerance: f64) -> Outline { native_trace(verbs, points, even_odd, tolerance) }
     fn model(path: str, t: f64, play: Option<Play>) -> Model { native_model(path, t, play) }
     fn settle(job: SoftJob) -> Vec<SoftBake> { native_settle(job) }
+    fn performance(path: str) -> Act { native_performance(path) }
+    fn build(path: str, who: Actor) -> Option<ActBuild> { native_build(path, who) }
 }
 
 priv fn native_settle(job: SoftJob) -> Vec<SoftBake> needs { Native, std.tasks.Tasks } {

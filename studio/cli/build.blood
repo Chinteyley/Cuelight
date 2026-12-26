@@ -201,9 +201,9 @@ pub fn render(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proc
 }
 
 /// Whether two names lead to one file. A disk may not tell `OUT.mp4` from `out.mp4`.
-priv fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
     if a == b { return true }
-    try { std.sys.Fs.stat(a)?.file_id() == std.sys.Fs.stat(b)?.file_id() } catch { _ => false }
+    try { std.sys.Fs.stat(std.sys.Fs.resolve(a)?)?.file_id() == std.sys.Fs.stat(std.sys.Fs.resolve(b)?)?.file_id() } catch { _ => false }
 }
 
 /// A task of its own can only fail in one way.

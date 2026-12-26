@@ -38,6 +38,29 @@ This sits in a scene file with `namespace world`; elsewhere every name starts wi
 - **Clips too:** `puppet(path, p, t, clip: "Walk")` plays a clip and puts the pose on top.
 - **Many of them:** build the `puppet` once a pose, then place it as often as you like; copies cost little, new poses cost some.
 
+## A real dance
+
+A recorded performance has the weight and the small delays nobody poses by hand. One command makes it a file, one line in the setup puts it on the character:
+
+```bash
+cue act dance.bvh --from 4.5 --to 9.9 -o assets/kicks.act   # a motion library's clip
+cue act dance.mov --from 2 --to 8 -o assets/dance.act       # somebody dancing in a video
+```
+
+```blood
+let steps = bear().play(act("assets/kicks.act"), "assets/bear.glb", 6.0, bpm: f.cue.bpm, big: 1.3)
+let show = bear().alive(6.0, 10.0) { t => steps.pose(t).with(bear().looks(t, [glance(6.9, 10.0, -8.0)])).show("big_smile", 1.0) }
+```
+
+- **It fits the body it gets.** Short legs take short steps, feet stay where they stand and come off the floor where they go, also when the dancer shuffles, hands and kicks go round the head and the belly. `test "nothing goes through him" { assert steps.faults() == "" }` names hands and feet that are inside, any foot that slides on the floor, and one that stands while the dancer holds it up.
+- **On the beat:** with a `bpm`, the moments the dancer stops land on the half-beats, by stretching it a little here and there. Begin on a bar. `snap: 0.0` keeps the dancer's own time, which a fall or a slip needs.
+- **Bigger than life:** `big` 1.15 unless you say, 1.3 for a cartoon. `snappy` is how much it draws back before a move and swings on after it: 0.3, and rubber near 1.
+- **The face is yours.** A recording has none. Give it a mouth, eyes that `looks`, and something on the hits: `steps.hits` has their seconds. `face` (0.6) keeps the head up and to the lens, because dancers watch their feet; nods and turns stay in.
+- **`alive` leaves a dance as it was danced** and only swings the ears. A pose that goes `toward` one, or away, is eased over.
+- **Choosing clips:** pick by the silhouette. Big arms, knees and stops read on a small round body; hand gestures and close footwork don't. Two to four seconds of the best part, cut on the bar, beat the whole take. Leave out partner turns with an arm over the head: a big head is in the way, and `faults` says so.
+- **From a video:** one person, head to feet the whole time, facing a camera that stands still, close clothes, good light. It uses what macOS has built in and needs Apple's command line tools; each second takes about six. It says how much it saw, and writes `dance.check.mp4` with the skeleton drawn on it: watch that first. Fingers and the turn of the head aren't tracked, and depth is a guess, so spins and crossed legs go wrong first. Film people who said yes; a dance somebody made up is theirs.
+- **Free to use in a client's film:** the CMU Graphics Lab library (mocap.cs.cmu.edu; the `.bvh` versions) allows commercial work but not selling the motions themselves, also converted, so keep the clips and `.act` files out of anything you publish. Quaternius and Mesh2Motion are CC0. Many research sets are not for commercial work: read the licence first.
+
 ## Not stiff
 
 Stiff means that every part starts and stops on the same frame. These undo it:
