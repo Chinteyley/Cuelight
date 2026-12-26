@@ -52,6 +52,8 @@ pub service World {
     fn denoiser() -> str;
     /// Reads and checks a film's own material shader; 0 if it is wrong.
     fn shader(path: str) -> u32;
+    /// Reads a picture of the surroundings; 0 if it can't.
+    fn around(path: str) -> u32;
     fn letters(text: str, face: draw.Type) -> Outline;
     fn trace(verbs: [u8], points: [f32], even_odd: bool, tolerance: f64) -> Outline;
     fn model(path: str) -> Model;
@@ -139,6 +141,10 @@ priv const NO_DIALS: [f32; 33] = [
     0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
     0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
 ]
+
+/// Surroundings from a panorama twice as wide as high (`.hdr`, `.exr`, or a plain picture), for
+/// [[Sky.around]]. `path` starts at the film's folder. Its middle is what the camera sees looking along -z.
+pub fn environment(path: str) -> Environment needs { World } { Environment { id: World.around(path) } }
 
 /// Letters as a flat outline to extrude: `slab(letters("studio", face).tall(0.04), 0.012, 0.0008)`.
 /// The type's size only sets the units; most callers rescale with [[Outline.tall]].

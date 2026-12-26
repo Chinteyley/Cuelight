@@ -59,6 +59,42 @@ pub struct Sky {
     pub ground: draw.Color = draw.Color { r: 0.52, g: 0.51, b: 0.50, a: 1.0 }
     /// How high the horizon's colour reaches, 0 to 1.
     pub band: f64 = 0.7
+    /// A picture of the surroundings instead of the gradient: [[STUDIO]], [[WINDOW]], [[DUSK]] or
+    /// [[environment]]. It lights the scene and shows in reflections; `behind: .Sky` shows it to the
+    /// camera too. `level` is how bright it is on average.
+    pub around: Option<Environment> = .None
+    /// Turns that picture, in degrees; positive moves it to the right.
+    pub turn: f64 = 0.0
+}
+
+/// A picture of everything far away, all the way round.
+@derive(Copy)
+pub struct Environment { id: u32 }
+/// A dark studio: a big soft light high on the left, a tall strip behind on the right. For products.
+pub const STUDIO: Environment = Environment { id: 1 }
+/// A pale room by day, with a tall window on the left.
+pub const WINDOW: Environment = Environment { id: 2 }
+/// Outdoors just after sunset, warmest behind on the right.
+pub const DUSK: Environment = Environment { id: 3 }
+
+/// Air that light shows up in. Quiet by default; a room a few metres deep wants 0.05 to 0.2, a desk
+/// top 0.5 to 2. A [[Scene.spot]], a small lamp or a sun through a gap draws beams in it.
+@derive(Copy)
+pub struct Fog {
+    /// How much of the light is caught per metre.
+    pub density: f64 = 0.1
+    pub color: draw.Color = draw.Color { r: 0.96, g: 0.96, b: 0.97, a: 1.0 }
+    /// Full up to this height, and thinning out above it by `thins` per metre; 0 is even everywhere.
+    pub top: f64 = 0.0
+    pub thins: f64 = 0.0
+    /// How much light keeps going the way it went: 0 is even, 0.8 glows around a lamp behind it.
+    pub forward: f64 = 0.4
+    /// Uneven like smoke, 0 to 1, in clumps of about `size` metres that `drift` moves along.
+    pub clouds: f64 = 0.0
+    pub size: f64 = 0.3
+    pub drift: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Where it ends, in metres from the camera.
+    pub reach: f64 = 10.0
 }
 
 /// What shows where there is nothing.
@@ -83,7 +119,7 @@ pub struct Light {
 }
 
 @derive(Copy)
-struct Lamp { kind: u32, at: math.Vec3, ex: math.Vec3, ey: math.Vec3, extra: f64, color: math.Vec3, screen: Option<draw.Image>, level: f64, thing: u32, seen: bool }
+struct Lamp { kind: u32, at: math.Vec3, ex: math.Vec3, ey: math.Vec3, extra: f64, color: math.Vec3, screen: Option<draw.Image>, level: f64, thing: u32, seen: bool, edge: f64 = 0.0 }
 
 struct Thing { shape: Shape, matter: Material, m: math.Transform, catcher: bool = false, lamp: u32 = 0, casts: bool = true }
 
@@ -91,6 +127,7 @@ pub struct Scene {
     pub camera: Camera
     pub sky: Sky = Sky {}
     pub behind: Behind = .Clear
+    pub fog: Option<Fog> = .None
     things: Vec<Thing>
     lamps: Vec<Lamp>
     pen: Place
@@ -173,6 +210,15 @@ pub fn Scene.bulb(mut s: Scene, r: f64, from: (f64, f64, f64), to: (f64, f64, f6
     let p = s.pen.m.transform_point3(p3(from))
     let d = p.distance(s.pen.m.transform_point3(p3(to))).to_f64()
     s.lamps.push(Lamp { kind: 2, at: p, ex: math.Vec3.ZERO, ey: math.Vec3.ZERO, extra: r, color: tint(how.color, how.level * d * d / (r * r)), screen: .None, level: 0.0, thing: 0, seen: how.seen })
+}
+
+/// A lamp that throws a cone `degrees` wide from `from` to `to`, fading over its outer third. `r` is
+/// the radius of the lamp itself: smaller makes harder shadows. In [[Fog]] its beam shows.
+pub fn Scene.spot(mut s: Scene, degrees: f64, from: (f64, f64, f64), to: (f64, f64, f64), how: Light = Light {}, r: f64 = 0.02) {
+    let p = s.pen.m.transform_point3(p3(from))
+    let q = s.pen.m.transform_point3(p3(to))
+    let d = p.distance(q).to_f64()
+    s.lamps.push(Lamp { kind: 3, at: p, ex: math.Vec3.ZERO, ey: q.sub(p).normalize_or_zero(), extra: r, edge: std.f64.cos(degrees * std.f64.PI / 360.0), color: tint(how.color, how.level * d * d / (r * r)), screen: .None, level: 0.0, thing: 0, seen: how.seen })
 }
 
 priv fn off(p: (f64, f64, f64), k: f64, x: f64, y: f64, z: f64) -> (f64, f64, f64) { (p.0 + x * k, p.1 + y * k, p.2 + z * k) }
