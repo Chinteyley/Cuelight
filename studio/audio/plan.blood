@@ -324,13 +324,7 @@ priv fn Plan.hit(mut p: Plan, e: Event, hit: str) fails { Error } {
 
 fn Plan.sfx(mut p: Plan, film: Film, e: Event, name: str, mut rng: Rng) fails { Error } {
     let gain = e.gain ?? 0.65
-    let pitch = e.pitch
-    if e.tune_pc is .Some(pc) && (if in_library(.Sfx, name) { sound_hz(name) } else { tonal_hz(name) }) is .Some(hz) {
-        // The nearest octave of the chord tone to where the sound already sits
-        let base = 69.0 + 12.0 * std.f64.log2(hz / 440.0)
-        let target = pc + 12.0 * std.f64.ceil((base - 6.0 - pc) / 12.0)
-        pitch *= std.f64.exp2((target - base) / 12.0)
-    }
+    let pitch = e.pitch_of(name)
     let .Some(natural) = foley_sec(name) else {
         let .Some(sec) = sound_sec(name) else {
             fail Error { at: "events.${e.id}.audio.sfx", message: "unknown sound \"$name\". Library: ${library_names(.Sfx)}. Recorded: ${names(PROPS)}. Studio kit: see references/av-lock.md" }
@@ -392,6 +386,19 @@ fn Plan.sfx(mut p: Plan, film: Film, e: Event, name: str, mut rng: Rng) fails { 
             p.panned(.Foley, e.sample, id, gain, e.pan)
         }
     }
+}
+
+/// What effect `name` is pitched by: the sheet's own `pitch`, on top of what brings it to the chord
+/// tone the sheet asks for (`audio.tune`).
+fn Event.pitch_of(e: Event, name: str) -> f64 {
+    let pitch = e.pitch
+    if e.tune_pc is .Some(pc) && (if in_library(.Sfx, name) { sound_hz(name) } else { tonal_hz(name) }) is .Some(hz) {
+        // The nearest octave of the chord tone to where the sound already sits
+        let base = 69.0 + 12.0 * std.f64.log2(hz / 440.0)
+        let target = pc + 12.0 * std.f64.ceil((base - 6.0 - pc) / 12.0)
+        pitch *= std.f64.exp2((target - base) / 12.0)
+    }
+    pitch
 }
 
 /// A key's noise depends on where it falls, so typing never repeats one click.

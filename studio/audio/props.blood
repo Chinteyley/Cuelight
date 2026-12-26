@@ -30,7 +30,7 @@ fn Plan.prop(mut p: Plan, film: Film, e: Event, name: str) -> bool {
             p.strike("pop", at, force, Touch { gain: g * 0.62, bend: n.bend + 2.0, ..n })
             p.strike("tick", at, force, Touch { gain: g * 0.16, bend: n.bend + 3.0, ..n })
             // A soft wooden note under it, on the chord, so a row of pops sounds like a tune
-            p.strike("marimba", at, 0.5, Touch { midi: p.under(film, e.sample, 76.0 + bend), gain: g * 0.3, bend: 0.0, ..n })
+            p.strike("marimba", at, 0.5, Touch { midi: p.note(film, e, 76.0 + bend), gain: g * 0.3, bend: 0.0, ..n })
         }
         "ui.click" | "tick" => {
             p.strike("click", at, force, Touch { gain: g * 0.65, ..n })
@@ -71,18 +71,18 @@ fn Plan.prop(mut p: Plan, film: Film, e: Event, name: str) -> bool {
             p.panned(.Foley, e.sample - nearest((sec - 0.045) * SR), low, g * 0.12, e.pan)
         }
         "impact.boom" | "cinema.hit" => {
-            p.strike("tom-low", at, 0.95, Touch { gain: g * 0.85, bend: bend - 5.0, hold: 0.3, release: .Some(1.4), room: n.room * 2.0, ..n })
+            p.strike("tom-low", at, 0.95, Touch { gain: g * 0.85, bend: e.drum_bend(bend - 5.0), hold: 0.3, release: .Some(1.4), room: n.room * 2.0, ..n })
             p.strike("kick-air", at, 0.95, Touch { gain: g * 1.6, bend: bend - 2.0, room: n.room * 2.5, ..n })
             p.strike("thud", at, force, Touch { gain: g * 0.3, bend: bend - 6.0, room: n.room * 2.0, ..n })
             // A foot lands a little after it is first heard, and its weight belongs with the drums
             p.strike("stomp", at - 0.02 * SR, 0.9, Touch { gain: g * 0.35, bend: bend - 4.0, ..n })
             // The octave under the drums that no small drum has
-            let low = p.patch(Patch.Foley { name: "impact.boom", pitch: e.pitch, sec: foley_sec("impact.boom") ?? 0.8, pan: 0.0, salt: 0 })
+            let low = p.patch(Patch.Foley { name: "impact.boom", pitch: e.pitch_of("impact.boom"), sec: foley_sec("impact.boom") ?? 0.8, pan: 0.0, salt: 0 })
             p.centred(.Foley, e.sample, low, g * 0.22)
         }
         "sub.drop" => {
-            p.strike("tom-low", at, 0.8, Touch { gain: g * 0.5, bend: bend - 9.0, hold: 0.3, release: .Some(1.2), ..n })
-            let low = p.patch(Patch.Foley { name: "sub.drop", pitch: e.pitch, sec: foley_sec("sub.drop") ?? 0.8, pan: 0.0, salt: 0 })
+            p.strike("tom-low", at, 0.8, Touch { gain: g * 0.5, bend: e.drum_bend(bend - 9.0), hold: 0.3, release: .Some(1.2), ..n })
+            let low = p.patch(Patch.Foley { name: "sub.drop", pitch: e.pitch_of("sub.drop"), sec: foley_sec("sub.drop") ?? 0.8, pan: 0.0, salt: 0 })
             p.centred(.Foley, e.sample, low, g * 0.6)
         }
         "confirm.chime" | "chimes" => {
@@ -114,10 +114,10 @@ fn Plan.prop(mut p: Plan, film: Film, e: Event, name: str) -> bool {
         "stomp" => { p.strike("stomp", at, 0.9, Touch { gain: g * 1.2, reach: 0.012, ..n }) }
         "slap" => { p.strike("slapstick", at, force, Touch { gain: g * 0.6, ..n }) }
         "swell" => { p.strike("swell", at + 0.012 * SR, 0.8, Touch { gain: g, hold: 0.01, release: .Some(0.6), reach: e.stretched(1.6), swell: 0.0, ..n }) }
-        "boing" => { p.strike("flexatone", at - 0.035 * SR, force, Touch { gain: g * 0.6, glide: 5.0, hold: 0.45, release: .Some(0.35), bend: n.bend - 5.0, ..n }) }
+        "boing" => { p.strike("flexatone", at, force, Touch { gain: g * 0.6, glide: 5.0, hold: 0.45, release: .Some(0.35), bend: n.bend - 5.0, ..n }) }
         // A soft jump: a mallet and a plucked string that both slide up into the note
         "bounce" => {
-            let note = p.under(film, e.sample, 72.0 + bend)
+            let note = p.note(film, e, 72.0 + bend)
             p.strike("marimba", at, 0.8, Touch { midi: note, gain: g * 0.9, glide: 7.0, bend: 0.0, ..n })
             p.strike("violas-pizz", at, 0.8, Touch { midi: note - 12.0, gain: g * 0.7, glide: 7.0, bend: 0.0, ..n })
             p.strike("pop", at + 0.02 * SR, force, Touch { gain: g * 0.3, bend: n.bend + 4.0, ..n })
@@ -129,6 +129,15 @@ fn Plan.prop(mut p: Plan, film: Film, e: Event, name: str) -> bool {
 
 /// `near`, or the chord tone closest to it when the sheet asks for one (`audio.tune`).
 fn Event.tuned(e: Event, near: f64) -> f64 { if e.tune_pc is .Some(pc) { pc + 12.0 * std.f64.floor((near - pc) / 12.0 + 0.5) } else { near } }
+
+/// The note the low tom sounds.
+priv const TOM: f64 = 45.5
+
+/// `bend`, or the one closest to it that puts the low tom on the sheet's chord tone.
+priv fn Event.drum_bend(e: Event, bend: f64) -> f64 { e.tuned(TOM + bend) - TOM }
+
+/// The note an effect that sings along plays near `near`: the sheet's chord tone, or the chord's nearest.
+priv fn Plan.note(p: Plan, film: Film, e: Event, near: f64) -> f64 { if e.tune_pc.is_some() { e.tuned(near) } else { p.under(film, e.sample, near) } }
 
 /// How much of the band is playing at `sample`, `0..1`.
 fn Film.fullness(film: Film, sample: i64) -> f64 {

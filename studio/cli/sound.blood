@@ -148,7 +148,7 @@ priv fn read_sounds(dir: str, library: str, film: studio.audio.Film) -> Vec<stud
     for file in recordings {
         let path = "$library/$file"
         if !std.sys.Fs.exists(path)? { fail Stop { why: NO_INSTRUMENTS } }
-        out.push(studio.audio.File { path: file.clone(), bytes: std.sys.Fs.read(path)? })
+        out.push(studio.audio.File { path: file.clone(), bytes: std.sys.Fs.read(path)?, recorded: true })
     }
     for file in film.files() {
         let path = sound_path(dir, file)?

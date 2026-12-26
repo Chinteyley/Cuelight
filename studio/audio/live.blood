@@ -85,9 +85,13 @@ fn Plan.perform(mut p: Plan, film: Film, who: Ensemble) fails { Error } {
             p.beat(t, parts[i], before, next, i + 1 == parts.len(), who)
         }
     }
+    // A player told `gain` 0 doesn't play: the least a hand can do is still a sound
+    let chords = film.chords.filter { c => c.gain > 0.0 && !c.midi.is_empty() }
+    let bassline = film.bassline.filter { b => b.gain > 0.0 }
+    let melody = film.melody.filter { m => m.gain > 0.0 }
     if !film.is_muted("chords") {
-        for i in 0..film.chords.len() {
-            let c = film.chords[i]
+        for i in 0..chords.len() {
+            let c = chords[i]
             let from = c.from * film.samples_per_frame.to_i64()
             if c.instrument is .Some(name) {
                 if !is_recorded(name) { p.chord(from, (c.to - c.from).to_f64() / film.fps.to_f64(), c.midi, c.gain, name)?; continue }
@@ -101,19 +105,19 @@ fn Plan.perform(mut p: Plan, film: Film, who: Ensemble) fails { Error } {
                 continue
             }
             // The last chord of a film whose drums have stopped is where it lands
-            let lands = i + 1 == film.chords.len() && i > 0 && at is .Some(x) && x.level == 0
-            if lands { p.land(t, h, who) } else { p.comp(t, h, at ?? Part { first: start, last: end, level: 1, gain: 0.8, fill: false, breath: end }, next_level(parts, end), who) }
+            let lands = i + 1 == chords.len() && i > 0 && at is .Some(x) && x.level == 0
+            if lands { p.land(t, h, who, !film.is_muted("sections"), !film.is_muted("bassline")) } else { p.comp(t, h, at ?? Part { first: start, last: end, level: 1, gain: 0.8, fill: false, breath: end }, next_level(parts, end), who) }
         }
     }
     if !film.is_muted("bassline") {
-        for i in 0..film.bassline.len() {
-            let b = film.bassline[i]
+        for i in 0..bassline.len() {
+            let b = bassline[i]
             if b.instrument is .Some(name) { if !is_recorded(name) { p.bass(b.sample, b.dur_sec, midi_hz(b.midi), b.midi, b.gain, name)?; continue } }
             let beat = t.of(b.sample.to_f64())
             let level = level_at(parts, beat)
             let force = std.f64.clamp(b.gain / 0.26 * (0.5 + 0.1 * level.to_f64()), 0.1, 1.0)
             let name = b.instrument ?? (if who == .Playful { "upright" } else { "bass" })
-            p.strike(name, t.at(beat), force, Touch { bus: .Bass, midi: b.midi, hold: b.dur_sec, release: if i + 1 == film.bassline.len() { .Some(1.2) } else { .None }, loose: 5.0 })
+            p.strike(name, t.at(beat), force, Touch { bus: .Bass, midi: b.midi, hold: b.dur_sec, release: if i + 1 == bassline.len() { .Some(1.2) } else { .None }, loose: 5.0 })
             // Under the fullest sections a plain low sine holds what a string can't
             if who == .Band && level >= 4 {
                 let id = p.patch(Patch.SubBass { hz: midi_hz(b.midi), sec: b.dur_sec })
@@ -122,12 +126,12 @@ fn Plan.perform(mut p: Plan, film: Film, who: Ensemble) fails { Error } {
         }
     }
     if !film.is_muted("melody") {
-        for i in 0..film.melody.len() {
-            let m = film.melody[i]
+        for i in 0..melody.len() {
+            let m = melody[i]
             if m.instrument is .Some(name) { if !is_recorded(name) { p.lead(m.sample, m.dur_sec, m.midi, m.gain, m.pan, name)?; continue } }
             let beat = t.of(m.sample.to_f64())
             if m.instrument is .Some(name) {
-                p.tune(t, film.melody, i, name)
+                p.tune(t, melody, i, name)
             } else {
                 p.hook(t, beat, m, level_at(parts, beat), who)
             }
@@ -279,7 +283,7 @@ fn Plan.bar(mut p: Plan, t: Beats, bar: f64, lines: Vec<Line>, first: f64, last:
 
 fn Plan.beat(mut p: Plan, t: Beats, x: Part, before: u64, next: u64, closing: bool, who: Ensemble) {
     let gain = x.gain / 0.9
-    if x.last <= x.first { return }
+    if x.last <= x.first || gain <= 0.0 { return }
     // A section that opens up is marked on its first beat
     if x.level >= 3 && x.level > before && (x.first > 0.5 || x.level >= 4) {
         if who == .Band { p.stroke("crash", t.at(x.first), 0.55 + 0.08 * x.level.to_f64(), gain, 0.0) }
@@ -436,7 +440,7 @@ fn Plan.comp(mut p: Plan, t: Beats, h: Harmony, x: Part, next: Option<u64>, who:
     if level >= 4 {
         let k: u64 = 0
         for (at, force, _) in strokes(h, t, "7.557.557.557.55", until) {
-            p.strike("violins-spic", at, force, Touch { midi: h.midi[h.midi.len() - 1 - k % 2] + 12.0, gain: h.gain, hold: 0.2, reach: 0.045 })
+            p.strike("violins-spic", at, force, Touch { midi: h.midi[h.midi.len() - 1 - std.num.min(k % 2, h.midi.len() - 1)] + 12.0, gain: h.gain, hold: 0.2, reach: 0.045 })
             k += 1
         }
         for (at, force, _) in strokes(h, t, if level >= 5 { "9.....8...7....." } else { "9.....8........." }, until) {
@@ -456,28 +460,31 @@ fn Plan.comp(mut p: Plan, t: Beats, h: Harmony, x: Part, next: Option<u64>, who:
     }
 }
 
-/// The last chord: everyone together on the beat, then the room.
-fn Plan.land(mut p: Plan, t: Beats, h: Harmony, who: Ensemble) {
+/// The last chord: everyone together on the beat, then the room. `kit` and `bass` say whether the
+/// drums and the bass are playing in this film at all.
+fn Plan.land(mut p: Plan, t: Beats, h: Harmony, who: Ensemble, kit: bool, bass: bool) {
     let at = t.at(h.from)
     let low = from_low(h.root, 36.0)
     let sec = t.len / SR
     let ring = lo((h.to - h.from) * sec, 3.2)
-    p.stroke("kick", at, 0.9, 1.0, 0.0)
+    if kit { p.stroke("kick", at, 0.9, 1.0, 0.0) }
     if who == .Playful {
         p.voices("violas-pizz", at, 0.85, h.midi, Touch { gain: h.gain })
         p.strike("violins-pizz", at, 0.8, Touch { midi: h.midi[h.midi.len() - 1] + 12.0, gain: h.gain })
-        p.stroke("claps", at, 0.7, 1.0, 0.0)
+        if kit { p.stroke("claps", at, 0.7, 1.0, 0.0) }
         p.voices("piano", at, 0.6, h.midi, Touch { gain: h.gain, hold: ring, release: .Some(0.5) })
         p.strike("cellos", at, 0.5, Touch { midi: low + 12.0, gain: h.gain, hold: 0.4, release: .Some(ring), reach: 0.1 })
         // One last wink, after everyone has stopped
         p.strike("marimba", t.step(h.from + 3.0, 2), 0.7, Touch { midi: low + 43.0, gain: h.gain })
         p.strike("marimba", t.at(h.from + 4.0), 0.85, Touch { midi: low + 48.0, gain: h.gain })
-        p.strike("upright", t.at(h.from + 4.0), 0.75, Touch { bus: .Bass, midi: low, hold: 0.8 })
-        p.stroke("snap", t.at(h.from + 4.0), 0.8, 1.0, 0.0)
+        if bass { p.strike("upright", t.at(h.from + 4.0), 0.75, Touch { bus: .Bass, midi: low, hold: 0.8 }) }
+        if kit { p.stroke("snap", t.at(h.from + 4.0), 0.8, 1.0, 0.0) }
         return
     }
-    p.stroke("crash", at, 0.75, 0.9, 0.0)
-    p.stroke("tom-low", at, 0.8, 0.8, 0.0)
+    if kit {
+        p.stroke("crash", at, 0.75, 0.9, 0.0)
+        p.stroke("tom-low", at, 0.8, 0.8, 0.0)
+    }
     for m in [low - 12.0, low] { p.strike("piano", at, 0.85, Touch { midi: m, gain: h.gain, hold: ring, release: .Some(0.6) }) }
     p.voices("piano", at, 0.8, h.midi, Touch { gain: h.gain * 1.1, hold: ring, release: .Some(0.6) })
     p.strike("trombone-stab", at, 0.8, Touch { midi: low + 12.0, gain: h.gain, reach: 0.04 })
@@ -557,7 +564,7 @@ fn Plan.tune(mut p: Plan, t: Beats, notes: Vec<Note>, i: u64, name: str) {
     force *= if part < 0.05 { 1.06 } else if std.f64.abs(part - 0.5) < 0.12 { 1.0 } else { 0.93 }
     if i > 0 && notes[i - 1].midi < m.midi { force *= 1.03 }
     // Whoever the sheet names is the soloist: closer than the band, because a room favours some notes over
-    // others and a tune alone shows it. A bar rings until it's struck again. Only a vibraphone has a pedal, so only there `durSec` counts
+    // others and a tune alone shows it. A bar rings until it's struck again. Only a vibraphone has a pedal, so only there its length counts
     let hold = if !is_struck(name) || name.starts_with("vibraphone") { hi(0.1, m.dur_sec) } else { 0.0 }
     let release: Option<f64> = .None
     for k in (i + 1)..notes.len() {

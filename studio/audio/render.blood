@@ -43,7 +43,7 @@ pub fn render(film: Film, move files: Vec<File>) -> Take needs { std.tasks.Tasks
     let reels: Vec<Vec<f32>> = Vec.filled(plan.archive.takes.len(), [])
     let own: Vec<File> = []
     let recorded: Vec<File> = []
-    for f in move files { if f.path.starts_with(ARCHIVE_DIR) { recorded.push(move f) } else { own.push(move f) } }
+    for f in move files { if f.recorded { recorded.push(move f) } else { own.push(move f) } }
     let sounds = decode_all(move own)?
     if !plan.archive.takes.is_empty() { read_reels(mut reels, plan, move recorded)? }
     let pool = noise_pool(film.seed)
@@ -209,7 +209,7 @@ fn Plan.takes(p: Plan) -> Vec<u64> {
 }
 
 /// The recordings the film needs beside its own [[Film.files]]: paths under the cache folder, where
-/// `cue instruments` puts them. Hand them to [[render]] under these names. Empty for a film that
+/// `cue instruments` puts them. Hand them to [[render]] under these names, marked `recorded`. Empty for a film that
 /// synthesizes everything.
 pub fn Film.recordings(f: Film) -> Vec<str> fails { Error } {
     let plan = f.plan()?
