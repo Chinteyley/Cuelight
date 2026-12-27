@@ -58,14 +58,18 @@ fn Spring3.on(q: Spring3, at_: (f64, f64), to: f64) -> (f64, f64) {
 @derive(Copy)
 struct Swing3 { x: (f64, f64), y: (f64, f64), z: (f64, f64) }
 priv fn still3(v: math.Vec3) -> Swing3 { let p = xyz(v); Swing3 { x: (p.0, 0.0), y: (p.1, 0.0), z: (p.2, 0.0) } }
-priv fn Swing3.on(a: Swing3, q: Spring3, to: math.Vec3) -> Swing3 { let p = xyz(to); Swing3 { x: q.on(a.x, p.0), y: q.on(a.y, p.1), z: q.on(a.z, p.2) } }
-priv fn Swing3.now(a: Swing3) -> math.Vec3 { v3(a.x.0, a.y.0, a.z.0) }
+fn Swing3.on(a: Swing3, q: Spring3, to: math.Vec3) -> Swing3 { let p = xyz(to); Swing3 { x: q.on(a.x, p.0), y: q.on(a.y, p.1), z: q.on(a.z, p.2) } }
+fn Swing3.now(a: Swing3) -> math.Vec3 { v3(a.x.0, a.y.0, a.z.0) }
 
 /// Steps in a second while it is worked out; every other one is kept.
 const FINE: f64 = 240.0
 
 /// A performance worked out ahead. See [[Actor.alive]].
-pub struct Alive { from: f64, first: f64, last: f64, poses: Vec<Pose>, arms: (str, str), chest: str, head: str, hips: str }
+pub struct Alive {
+    from: f64, first: f64, last: f64, poses: Vec<Pose>, arms: (str, str), chest: str, head: str, hips: str
+    /// Where each thing he holds is, pose by pose. See [[Alive.held]].
+    things: Vec<Vec<Place>> = []
+}
 
 /// Loosens what `each` poses between two seconds. It is asked for every moment from a second before `from`,
 /// so that nothing starts from rest in view. Outside the two seconds it stands as at the nearer one.
@@ -112,6 +116,16 @@ pub fn Alive.at(a: Alive, t: f64) -> Pose {
     let u = (std.f64.clamp(t, a.first, a.last) - a.from) * FINE * 0.5
     let i = std.num.min(u.to_u64(), a.poses.len() - 2)
     a.poses[i].toward(a.poses[i + 1], u - i.to_f64())
+}
+
+/// Where a thing is that he holds, at a second, for one who is drawn at [[HERE]]; elsewhere it is `there.then(show.held(t))`.
+/// It answers before he has it and after he let go too, with where it would be, so that a thing can go there from
+/// somewhere else: `counter.toward(show.held(t), k)`. `thing` counts the [[Role.hold]]s from 0, as they were said.
+pub fn Alive.held(a: Alive, t: f64, thing: u64 = 0) -> Place {
+    if thing >= a.things.len() { return HERE }
+    let u = (std.f64.clamp(t, a.first, a.last) - a.from) * FINE * 0.5
+    let i = std.num.min(u.to_u64(), a.things[thing].len() - 2)
+    a.things[thing][i].toward(a.things[thing][i + 1], u - i.to_f64())
 }
 
 /// How many steps ahead to look, so that a part arrives `late` after the pose does and not later.
