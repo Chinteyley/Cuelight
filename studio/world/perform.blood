@@ -58,6 +58,8 @@ struct Stepped {
     from: f64, to: f64, x: f64, z: f64, yaw: f64, high: f64
     /// How much of a strut it is.
     proud: f64 = 0.0
+    /// How much of his weight goes over to the foot that stands.
+    sway: f64 = 1.0
 }
 
 /// Both feet off the ground: how far, and how the height goes.
@@ -288,7 +290,8 @@ pub struct Strutting {
 
 /// Struts to (x, z): chest out, head high, arms swinging, a bounce in every step. The first foot comes down at
 /// `first` and one more every `every` seconds, exactly, so it can be put on the beat; the first leaves the ground
-/// `every` before that, and the last closes beside the one before it. In between he goes at one speed.
+/// `every` before that. In between he goes at one speed. The last step only closes beside the one before it, so a
+/// stride is the way divided by `steps - 1`, and as the n-th foot comes down his middle is n - 1/2 strides on.
 pub fn Role.strut(mut r: Role, first: f64, every: f64, how: Strutting = Strutting {}) {
     let a = r.who.clone()
     let n = std.num.max(how.steps, 2)
@@ -309,6 +312,7 @@ pub fn Role.strut(mut r: Role, first: f64, every: f64, how: Strutting = Struttin
         // The seconds are the beat's, the size of a step is his own
         let foot: u64 = if (i % 2 == 0) == left { 0 } else { 1 }
         let on = r.steps[foot].len() - 1
+        r.steps[foot][on].sway = 0.8
         r.steps[foot][on].proud = big * (1.0 + 0.22 * (chance(7, i) - 0.5))
     }
 }
@@ -337,7 +341,11 @@ pub fn Role.turn(mut r: Role, from: f64, to: f64, how: Turning = Turning {}) {
         // The foot on the side he turns to is first: the legs open, and never cross
         let k = std.f64.min((i.to_f64() + 1.0) / (n.to_f64() - 1.0), 1.0)
         let start = from + each * i.to_f64() * 0.95
-        r.step(if (i % 2 == 0) == (s > 0.0) { .Right } else { .Left }, start, std.f64.min(start + each * 0.94, to), x: here.0, z: here.1, yaw: was + far * k, high: 0.022)
+        let right = (i % 2 == 0) == (s > 0.0)
+        r.step(if right { .Right } else { .Left }, start, std.f64.min(start + each * 0.94, to), x: here.0, z: here.1, yaw: was + far * k, high: 0.022)
+        let foot: u64 = if right { 1 } else { 0 }
+        let on = r.steps[foot].len() - 1
+        r.steps[foot][on].sway = 0.4
     }
 }
 
@@ -355,7 +363,7 @@ pub fn Role.contacts(r: Role) -> Vec<f64> {
 /// second, (x, z) in metres. It goes as far as a neck does, lets go when the thing is behind him, and takes it up
 /// again on the other side. `r.follow(9.6, 12.0) { t => (hero_x(t), 0.12) }`
 pub fn Role.follow(mut r: Role, from: f64, to: f64, target: f64 -> (f64, f64)) {
-    let n = std.f64.ceil((to - from) * PLAYED_FPS).to_u64() + 1
+    let n = std.f64.ceil(std.f64.max(to - from, 0.0) * PLAYED_FPS).to_u64() + 1
     r.follows.push(Followed { from, to, spots: [target(from + i.to_f64() / PLAYED_FPS) for i in 0..n] })
 }
 
@@ -419,6 +427,10 @@ pub fn Role.doze(mut r: Role, from: f64, wakes: f64) {
 
 const PARCEL: (f64, f64, f64) = (0.10, 0.12, 0.07)
 
+/// Which hands have it.
+@derive(Copy, Eq)
+pub enum Hands { Both, Left, Right }
+
 /// How something is held. It leans on his belly unless you move it, and the place is said from the joint of his chest, in metres.
 @derive(Copy)
 pub struct Holding {
@@ -433,12 +445,12 @@ pub struct Holding {
     pub tilt: f64 = 0.0
     pub turn: f64 = 0.0
     /// The one hand that has it, or both.
-    pub side: Option<Side> = .None
+    pub side: Hands = .Both
     /// How long the hands are on their way to it and back.
     pub over: f64 = 0.40
 }
 
-/// Holds something in front of him, by its sides with both hands or with one from below. The hands are on it from the
+/// Holds something in front of him, by its sides with both hands or with one, lower down. The hands are on it from the
 /// one second to the other and go there before that; where it is, [[Alive.held]] tells. Answers which thing it is.
 pub fn Role.hold(mut r: Role, from: f64, to: f64, how: Holding = Holding {}) -> u64 {
     r.holds.push(Carried { from, to, how, alone: std.f64.INFINITY, by: .Left })
@@ -686,7 +698,7 @@ fn Role.played(r: Role, from: f64, to: f64, build: Option<ActBuild>) -> Alive {
             let s = if f == 0 { 1.0 } else { -1.0 }
             for q in r.steps[f] {
                 let on = gently((t - q.from + 0.12) / 0.14) * (1.0 - gently((t - q.to + 0.06) / 0.16))
-                side -= s * on * r.half * 0.62
+                side -= s * on * r.half * 0.62 * q.sway
                 roll += s * on
                 let long = q.to - q.from
                 // Down as a foot takes him, up as he goes over it
@@ -821,9 +833,9 @@ priv fn Actor.grips(a: Actor, b: ActBuild, h: Holding, at_: math.Vec3, s: u64, u
     let half = v3(h.size.0, h.size.1, h.size.2).scale((0.5 * u).to_f32())
     let side = if s == 0 { 1.0f64 } else { -1.0 }
     let q = h.lies_turned()
-    // From the side, or from below and the side when it is alone
-    let out = v3(side * (1.0 - 0.45 * under), -0.9 * under, 0.0).normalize_or_zero()
-    let face = v3(side * half.x.to_f64(), -half.y.to_f64() * 0.8 * under, 0.0)
+    // From the side, and from under it too when it is alone
+    let out = v3(side, -0.55 * under, 0.0).normalize_or_zero()
+    let face = v3(side * half.x.to_f64(), -half.y.to_f64() * 0.6 * under, 0.0)
     let (l1, l2) = (b.shoulder[s].distance(b.elbow[s]).to_f64(), b.elbow[s].distance(b.wrist[s]).to_f64())
     let from = b.shoulder[s].sub(b.chest)
     let best = Gripped { palm: math.Vec3.ZERO, along: math.Vec3.Z, out, long: 1.4 }
@@ -850,11 +862,10 @@ priv fn Holding.lies_turned(h: Holding) -> math.Quat { by_degrees(v3(-h.tilt, h.
 /// Puts a thing in his hands on every sample, and says where it is.
 fn Actor.carries(a: Actor, mut out: Vec<Pose>, b: ActBuild, c: Carried, start: f64) -> Vec<Place> {
     let h = c.how
-    let u = a.tall / a.stands
     let k_ = a.stands / std.f64.max((b.high.y - b.low.y).to_f64(), 1e-6)
     let mid_ = b.low.add(b.high).scale(0.5)
-    let one = h.side is .Some(_)
-    let own: u64 = match (h.side ?? c.by) { .Left => 0, .Right => 1 }
+    let one = h.side != .Both
+    let own: u64 = if h.side == .Left || (!one && c.by is .Left) { 0 } else { 1 }
     let tuck = (if own == 0 { 1.0f64 } else { -1.0 }) * 0.028
     // In both hands, and in one
     let at_ = [a.lies(b, h, h.left), a.lies(b, h, h.left + (if one { 0.0 } else { tuck }))]
