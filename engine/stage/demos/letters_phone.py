@@ -1,100 +1,135 @@
-"""A five-second product insert. The screen artwork is made at native resolution."""
+"""Five seconds of product. One idea: the dial on the screen is also the room behind it.
+The screen is an image sequence drawn at native size, so its own animation stays sharp in every angle."""
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
 import subprocess
 import sys
-from math import radians
+from math import cos, pi, sin
+
+FROM, TO, SIZE, SAMPLES = 0, 5, (1080, 1350), 32
+FONT = Path(__file__).resolve().parents[3] / "films/soon-r1/assets/fonts/Quicksand_700Bold.ttf"
+COUNT, FINS = 34, 90
+RED, LILAC, INK, CREAM = "#ff411a", "#c3b0ff", "#1a1322", "#f7f0e4"
 
 
-FROM, TO, SIZE, SAMPLES = 0, 5, (1080, 1350), 24
-
-
-def artwork(path):
+def artwork(folder, font):
     from PIL import Image, ImageDraw, ImageFont
-    from math import cos, sin, pi
-    img = Image.new("RGB", (1420, 3080), "#f5f1e9")
-    d = ImageDraw.Draw(img)
-    ink, red = "#1b1718", "#ff4926"
-    family = "/System/Library/Fonts/Supplemental/Arial Bold.ttf"
 
-    def label(x, y, size, string, color=ink, anchor="lm"):
-        d.text((x,y), string, color, font=ImageFont.truetype(family, size), anchor=anchor)
+    def page(n):
+        k = 1-(1-n/(COUNT-1))**3
+        img = Image.new("RGB", (1420,3080), CREAM)
+        d = ImageDraw.Draw(img)
 
-    label(152,115,52,"9:41")
-    for i in range(4):
-        d.rounded_rectangle((1090+i*20,130-i*10,1103+i*20,145), 4, ink)
-    d.rounded_rectangle((1190,101,1270,144), 12, ink)
-    label(76,373,168,"Pulse")
-    d.ellipse((1190,293,1340,443),ink)
-    label(1266,365,108,"+", "white", "mm")
-    d.rounded_rectangle((70,556,1350,1856),114,red)
-    label(150,688,64,"Daily goal")
-    for i in range(100):
-        a = pi*(.75+1.5*i/99)
-        r = 496 if i%5 else 516
-        d.line([(710+s*cos(a),1320+s*sin(a)) for s in (362,r)],
-               ink if i<84 else "#ff9477", 12)
-    label(704,1260,240,"84%", ink, "mm")
-    label(710,1430,54,"8,420 steps", ink, "mm")
-    for y,title,value,fill in [(1918,"Distance","6.2 km","#d1c5ff"), (2400,"Active","42 min","#fffdf8")]:
-        d.rounded_rectangle((70,y,1350,y+424),94,fill)
-        label(152,y+114,56,title)
-        label(144,y+270,112,value)
-        for i in range(17):
-            h = 100+50*cos(i*.5)+68*sin(i*1.14+y)
-            d.rounded_rectangle((770+i*29,y+314-h,789+i*29,y+315),9,ink)
-    d.rounded_rectangle((470,2998,950,3016),9,ink)
-    img.save(path)
+        def label(x, y, size, string, color=INK, anchor="lm"):
+            d.text((x,y), string, color, font=ImageFont.truetype(font, size), anchor=anchor)
+
+        label(152,115,58,"9:41")
+        for i in range(4):
+            d.rounded_rectangle((1090+i*20,130-i*10,1103+i*20,145), 4, INK)
+        d.rounded_rectangle((1190,101,1270,144), 12, INK)
+        label(76,373,190,"Pulse")
+        d.ellipse((1190,293,1340,443), INK)
+        d.rounded_rectangle((1236,362,1294,374), 6, CREAM)
+        d.rounded_rectangle((1259,339,1271,397), 6, CREAM)
+        d.rounded_rectangle((70,556,1350,1856), 114, RED)
+        label(150,688,72,"Today")
+        label(1270,688,72,"Goal 10,000",anchor="rm")
+        # Drawn at three times the size: Pillow's thick lines have no smooth edge.
+        big = Image.new("L", (3*1100,3*1100))
+        off = Image.new("L", big.size)
+        for i in range(90):
+            a = pi*(.75+1.5*i/89)
+            r = 505 if i%5 else 530
+            ends = [(3*(550+s*cos(a)),3*(550+s*sin(a))) for s in (372,r)]
+            pen = ImageDraw.Draw(big if i < 90*.84*k else off)
+            pen.line(ends, 255, 45)
+            for x,y in ends:
+                pen.ellipse((x-22,y-22,x+22,y+22), 255)
+        for layer, color in ((off,"#ff8e72"),(big,CREAM)):
+            img.paste(color, (160,770), layer.resize((1100,1100), Image.LANCZOS))
+        label(710,1290,300,f"{round(84*k)}%", CREAM, "mm")
+        label(710,1478,72,f"{round(8420*k):,} steps", CREAM, "mm")
+        for q,(y,title,value,fill) in enumerate([(1918,"Distance",f"{6.2*k:.1f} km",LILAC), (2400,"Active",f"{round(42*k)} min",INK)]):
+            ink = CREAM if q else INK
+            d.rounded_rectangle((70,y,1350,y+424), 94, fill)
+            label(152,y+118,66,title,ink)
+            label(146,y+272,132,value,ink)
+            for i in range(13):
+                h = 60+(110+50*cos(i*.5)+58*sin(i*1.14+q*2))*max(0,min(1,k*2-i/13))
+                d.rounded_rectangle((770+i*38,y+330-h,794+i*38,y+330), 12, RED if i == 9 else ink)
+        d.rounded_rectangle((470,2998,950,3016), 9, INK)
+        img.save(f"{folder}/pulse.{n:03d}.png", compress_level=1)
+
+    with ThreadPoolExecutor(6) as pool:
+        list(pool.map(page, range(COUNT)))
 
 
-def light(st, pos, power, size, height, color):
-    data = bpy.data.lights.new("Strip", 'AREA')
-    data.shape, data.size, data.size_y = 'RECTANGLE', size, height
-    data.energy, data.color = power, color
-    ob = st.link(bpy.data.objects.new("Strip", data))
-    ob.location = pos
-    ob.rotation_euler = (-Vector(pos)).to_track_quat('-Z','Y').to_euler()
+def room(st):
+    """A round recess in a lilac wall, and in it the dial: a fin for every line on the screen."""
+    wall = L.finish("Wall", "a98cf5", rough=.62)
+    for i in range(6):
+        r = .235+.05*i
+        ring = [[(r+.6)*c for c in p] for p in ((1,1),(-1,1),(-1,-1),(1,-1))] if i == 5 else \
+               [((r+.05)*cos(2*pi*j/160),(r+.05)*sin(2*pi*j/160)) for j in range(160)]
+        hole = [(r*cos(2*pi*j/160),r*sin(2*pi*j/160)) for j in range(160)]
+        step = L._obj(st, "Step", pos=(0,.165-.028*i,0))
+        L._outline(st, step, [ring,hole], .03, .003, wall)
+    L._plate(st, None, "Back", (0,.2,0), (1,.02,1), 0, wall)
+    paint = L.finish("Fin", "ffffff", rough=.38, coat=.3)
+    info = paint.node_tree.nodes.new("ShaderNodeObjectInfo")
+    paint.node_tree.links.new(info.outputs["Color"], paint.node_tree.nodes["Principled BSDF"].inputs["Base Color"])
+    red, lilac = L._rgb(RED), L._rgb("b9a0ff")
+    for i in range(FINS):
+        a = pi*1.25-pi*1.5*i/(FINS-1)       # as on the screen: from lower left over the top
+        long = .070 if i%5 else .084
+        r = .128+long/2
+        fin = L._plate(st, None, "Fin", (r*cos(a),.13,r*sin(a)), (long,.05,.0056), .0028, paint, .0012)
+        fin.rotation_euler.y = -a
+        on = i < FINS*.84
+        lit = .30+.72*(1-(1-min(1,i/(FINS*.84)))**.45)
+        fin.color = lilac
+        L._key(st, fin, 0, color=lilac)
+        if on:
+            L._key(st, fin, lit, color=lilac)
+            L._key(st, fin, lit+.08, color=red)
+        for f in range(1, 122):
+            t = st.time(f)
+            y = .15-(.045*L._spring(t-lit,.5,8) if on else 0)
+            for beat in (1.5,2.5,3.5,4.25):
+                s = t-beat-.28*i/FINS
+                y -= .034*sin(max(0,s)*2*pi/.55)*L.exp(-5*max(0,s))
+            L._key(st, fin, t, location=(r*cos(a),y,r*sin(a)))
 
 
 def shot(st):
-    path = st.path(".build", "stage", st.name, "pulse.png")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["uv","run","--no-project","--with","pillow","python","-I",__file__,str(path)], check=True)
-    st.scene.view_settings.view_transform = 'Standard'
-    st.scene.world.color = (.115,.094,.11)
-    light(st, (-.17,-.11,.19), .65, .15,.4, (1,.87,.76))
-    light(st, (.14,.12,.08), 1.22,.13,.32, (.82,.86,1))
-    light(st, (-.22,.05,-.12), .6,.056,.45, (1,.29,.13))
-    # Stepped iris behind the phone, milled from one block of lilac.
-    lavender = L.finish("Iris", "9375ec", rough=.65, glow=.18)
-    for i in range(8):
-        r = .34-.034*i
-        L._plate(st, None, "Iris", (-.061,.28-.021*i,.032),
-                 (2*r,.023,2*r),r,lavender,.006)
-    halo = st.link(bpy.data.objects.new("Halo", bpy.data.lights.new("Halo",'POINT')))
-    halo.data.color, halo.data.energy = (.63,.43,1), .27
-    halo.location = (.096,.062,.052)
-    device = L.phone(st, path)
-    cam = st.link(bpy.data.objects.new("Camera", bpy.data.cameras.new("Portrait")))
-    st.scene.camera = cam
-    cam.data.lens, cam.data.clip_start = 74, .001
-    cam.rotation_euler.x = radians(90)
-    for t,x,y,z in [(0,.018,-.142,.038),(.72,0,-.405,.005),(1.18,0,-.443,0),
-                    (1.55,0,-.437,0),(2.4,.019,-.502,.001),(3.12,.019,-.499,.001),
-                    (3.95,0,-.440,0),(4.38,0,-.454,0),(5,0,-.440,0)]:
-        L._key(st,cam,t,location=(x,y,z))
-    for t,angles in [(0,(14,-27,58)),(.36,(10,-19,41)),(.94,(-6,9,-13)),(1.42,(-4,6,-7)),
-                     (1.64,(-3,5,-5)),(2.36,(10,-13,42)),(2.88,(7,-10,37)),
-                     (3.27,(7,-10,37)),(3.94,(-10,22,-32)),(4.43,(-8,16,-23)),(5,(-8,16,-23))]:
-        L._pose(st, device.root, t, (0,0,0), angles)
-    paper = L.finish("Paper", "f5f1e9", glow=1)
-    paper.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0,0,0,1)
-    paper.node_tree.nodes["Principled BSDF"].inputs["Specular IOR Level"].default_value = 0
-    L.lift(st, device, [(70/1420,y/3080,1280/1420,424/3080) for y in (1918,2400)],
-           1.57, 1.48, return_at=3.13, underlay=paper)
+    L.trace(st, SAMPLES, look="Standard")
+    folder = st.path(".build", "stage", st.name)
+    folder.mkdir(parents=True, exist_ok=True)
+    last = folder/f"pulse.{COUNT-1:03d}.png"
+    if not last.exists() or last.stat().st_mtime < os.path.getmtime(__file__):
+        subprocess.run(["uv","run","--no-project","--with","pillow","python","-I",__file__,str(folder),str(FONT)], check=True)
+    L.sky(st, 0, "cdbcff", .30)
+    L.light(st, (-.42,-.5,.5), 3.6, .3,.4, (1,.95,.9))
+    L.light(st, (.55,-.12,.12), 1.5, .07,.6, (1,.86,.8))
+    L.light(st, (-.5,-.05,-.2), .8, .08,.5, (.8,.75,1))
+    L.light(st, (0,-.62,-.5), .8, .5,.2, (1,.8,.75))
+    room(st)
+    device = L.phone(st, folder/"pulse.###.png")
+    for f in range(1, 122):
+        t = st.time(f)
+        pose = L.snap(t, (0,0,0), [(.46,(0,0,360)), (1.44,(0,0,366)), (2.94,(-3,4,364))], swing=.95, stiff=6.3)
+        L._pose(st, device.root, t, (0,0,.002*sin(t*2)), pose)
+    u, v = 1420, 3080
+    L.lift(st, device, [(70/u,556/v,1280/u,1300/v,114/u), (70/u,1918/v,1280/u,424/v,94/u), (70/u,2400/v,1280/u,424/v,94/u)],
+           1.48, kicks=(2.5,4), under=CREAM, to=[(.011,.030,-.011,0,0), (.018,.062,-.017,-4,0), (-.012,.092,-.030,5,0)], stagger=.07)
+    L.fly(st, [(0,(-.055,-.105,-.03),(.004,0,.018),35,"io",-16), (.45,(-.03,-.15,-.01),(0,0,.01),35,"drift",-10),
+               (1.0,(0,-.50,.0),(0,0,0),80,"out",0), (1.42,(0,-.49,.0),(0,0,0),80,"drift",0),
+               (2.05,(-.27,-.33,.11),(.012,-.04,-.012),58,"io",6), (2.92,(-.215,-.355,.075),(.010,-.04,-.012),58,"drift",2),
+               (3.55,(-.118,-.25,-.098),(-.0131,-.0608,-.024),42,"io",-13), (5,(-.082,-.245,-.080),(-.008,-.0601,-.0215),45,"drift",-8)], fstop=14)
 
 
 if __name__ == "__main__":
-    artwork(sys.argv[1])
+    artwork(*sys.argv[1:])
 else:
-    import bpy
-    from mathutils import Vector
     from stage import letters as L
