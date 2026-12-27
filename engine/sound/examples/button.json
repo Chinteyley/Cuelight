@@ -1,0 +1,206 @@
+{
+ "score": [
+  {
+   "from": "find",
+   "prompt": "Sneaky cartoon tiptoe jazz in F major. Solo bassoon and clarinet over pizzicato strings and walking upright bass, soft brushes, vibraphone, playful comic suspense, live studio recording, instrumental film score",
+   "takes": 8
+  },
+  {
+   "from": "boom",
+   "theme": true,
+   "faith": 0.35,
+   "prompt": "Explosive joyful big band swing in F major. Brass section shout chorus, muted trumpets, walking upright bass, swinging live drum kit, clarinet runs, triumphant cartoon finale, live acoustic recording, instrumental, ends on a final button chord",
+   "takes": 9
+  }
+ ],
+ "room": {
+  "surface": "room tone lobby",
+  "gain": 0.011
+ },
+ "room_in_silence": 0.7,
+ "silence": [
+  [
+   5.45,
+   "boom"
+  ]
+ ],
+ "events": {
+  "sees": [
+   {
+    "kind": "cartoon pop",
+    "pitch": 1.18,
+    "gain": 0.26,
+    "pan": -0.22
+   }
+  ],
+  "step1": [
+   {
+    "kind": "step",
+    "gain": 0.24,
+    "pan": -0.25,
+    "length": 0.19
+   }
+  ],
+  "step2": [
+   {
+    "kind": "step",
+    "gain": 0.28,
+    "pan": -0.18,
+    "length": 0.18
+   }
+  ],
+  "step3": [
+   {
+    "kind": "step",
+    "gain": 0.25,
+    "pan": -0.1,
+    "length": 0.18
+   }
+  ],
+  "step4": [
+   {
+    "kind": "step",
+    "gain": 0.32,
+    "pan": -0.04,
+    "length": 0.22
+   }
+  ],
+  "leap": [
+   {
+    "kind": "whoosh",
+    "speed": [
+     0.018,
+     0.034,
+     0.008,
+     0.015,
+     0.034,
+     0.006,
+     0.015,
+     0.082,
+     0.099,
+     0.16,
+     0.251,
+     0.331,
+     0.532,
+     1,
+     0.907,
+     0.758,
+     0.635,
+     0.628,
+     0.518,
+     0.447,
+     0.352,
+     0.323,
+     0.282,
+     0.261,
+     0.301
+    ],
+    "length": 0.4,
+    "gain": 0.36
+   },
+   {
+    "kind": "cartoon boing",
+    "pitch": 1.38,
+    "gain": 0.23,
+    "length": 0.35
+   }
+  ],
+  "press": [
+   {
+    "kind": "heavy soft landing",
+    "gain": 0.7,
+    "pitch": 0.8,
+    "length": 0.31
+   },
+   {
+    "kind": "impact metal heavy",
+    "gain": 0.28,
+    "pitch": 0.7,
+    "length": 0.17
+   }
+  ],
+  "click": [
+   {
+    "kind": "click button mechanical",
+    "gain": 0.57,
+    "length": 0.18
+   }
+  ],
+  "boom": [
+   {
+    "kind": "impact",
+    "gain": 0.8,
+    "length": 0.5
+   }
+  ],
+  "burst": [
+   {
+    "kind": "cartoon pop",
+    "gain": 0.45,
+    "pitch": 0.83
+   },
+   {
+    "kind": "card shuffle",
+    "gain": 0.19,
+    "length": 1.3,
+    "pitch": 0.68,
+    "pan": 0.47
+   }
+  ],
+  "down": [
+   {
+    "kind": "heavy soft landing",
+    "pitch": 1.1,
+    "gain": 0.52
+   },
+   {
+    "kind": "cartoon boing",
+    "gain": 0.2,
+    "pitch": 1.65
+   }
+  ],
+  "n": [
+   {
+    "kind": "impact wood medium",
+    "gain": 0.47,
+    "pitch": 0.88,
+    "pan": 0.32,
+    "length": 0.21
+   }
+  ],
+  "mark": [
+   {
+    "kind": "impact wood light",
+    "gain": 0.3,
+    "pitch": 1.4,
+    "pan": 0.43,
+    "length": 0.18
+   }
+  ],
+  "t": [
+   {
+    "kind": "impact wood medium",
+    "gain": 0.51,
+    "pitch": 1.13,
+    "pan": 0.56,
+    "length": 0.28
+   }
+  ],
+  "glad": [
+   {
+    "kind": "bell",
+    "key": 93,
+    "gain": 0.16,
+    "pan": 0.2
+   }
+  ],
+  "end": [
+   {
+    "kind": "bell",
+    "key": 89,
+    "gain": 0.2,
+    "pan": -0.1
+   }
+  ]
+ }
+}

@@ -1,0 +1,4 @@
+#!/bin/bash
+# review <film.mp4> <out-dir> --hits 21,100,... [--rival <film.mp4> --beats 'opening:0-99:0-99,...']: a folder of pictures for each reviewer.
+here=$(cd "$(dirname "$0")" && pwd)
+exec uv run -q --no-project --with numpy --with opencv-python-headless python "$here/review.py" "$@"

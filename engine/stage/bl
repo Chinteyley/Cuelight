@@ -1,0 +1,40 @@
+#!/bin/bash
+# Runs headless Blender in one of two slots, so that a room full of agents can't fill this Mac's memory.
+# Callers take turns: whoever queues sixteen jobs at once gets one slot, then lets the others by.
+# The second slot opens only while enough memory is free.
+# Left alone, Cycles takes half of the memory it thinks is free, and the whole Mac swaps.
+export CYCLES_CONCURRENT_STATES_MAX="${CYCLES_CONCURRENT_STATES_MAX:-4194304}"
+queue=/tmp/cuelight-blender-turns
+mkdir -p "$queue"
+caller=$(($(ps -o pgid= -p $$)))
+ticket="$(date +%s).$caller.$$"
+: > "$queue/$ticket"
+trap 'rm -f "$queue/$ticket"' EXIT
+trap 'exit 130' INT TERM HUP
+
+next() {  # A job counts as queued when it arrived, or when its caller last had a slot if that is later.
+  touch "$queue.log"
+  ls "$queue" | awk -F'[. ]' 'FILENAME != "-" { had[$2] = $1; next } { print (had[$2] > $1 ? had[$2] : $1), $1, $3, $0 }' \
+    "$queue.log" - | sort -n -k1,1 -k2,2 -k3,3 | awk 'NR == 1 { print $4 }'
+}
+try() {  # The ticket goes once Blender has the slot, so the next in line can look for the other one.
+  lockf -kst 0 "$1" bash -c 'echo "$(date +%s) $1" >> "$0.log"; rm -f "$0/$2"; shift 2; exec blender -b --factory-startup "$@"' \
+    "$queue" "$caller" "$ticket" "${@:2}"
+}
+while :; do
+  first=$(next)
+  if [ "$first" = "$ticket" ]; then
+    try /tmp/mascot-blender.lock "$@"; code=$?
+    [ $code -ne 75 ] && exit $code
+    free=$(memory_pressure -Q | sed -n 's/.*percentage: \([0-9]*\)%/\1/p')
+    if [ "${free:-0}" -gt 38 ]; then
+      try /tmp/cuelight-blender-2.lock "$@"; code=$?
+      [ $code -ne 75 ] && exit $code
+    fi
+    sleep 0.2
+    continue
+  elif [ -n "$first" ] && ! kill -0 "${first##*.}" 2>/dev/null; then
+    rm -f "$queue/$first"
+  fi
+  sleep 1
+done

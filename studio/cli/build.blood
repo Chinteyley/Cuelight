@@ -139,6 +139,7 @@ priv fn native(mut w: Words) -> str needs { std.sys.Fs, std.sys.Env } fails { St
 pub fn check(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
     let w = Words { list: args }
     let dir = native(mut w)?
+    check_stage(dir)?
     fresh_sims(dir, false)?
     film(build(dir)?, dir, ["check", "-"])?
 }
@@ -165,6 +166,7 @@ pub fn render(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proc
     let w = Words { list: args }
     let dir = w.film()?
     let whole = !w.list.any({ x => one_of(["--draft", "--from", "--to"], x) })
+    check_stage(dir)?
     if !is_native(dir)? {
         // Its engine would ignore them and render the whole film over out.mp4
         if !whole { fail Stop { why: "$dir was made for the browser, which has no --draft, --from or --to", code: 2 } }
@@ -186,8 +188,9 @@ pub fn render(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proc
     let broken = broken_rules(dir, true)?
     if broken > 0 { return lint_scene(dir, true, broken)? }
     let library = cache()
+    let played_by = band()?
     let program = scope {
-        let sound = fork { sound_or_stop(dir, library)? }
+        let sound = fork { sound_or_stop(dir, library, played_by)? }
         let built: Result<str, Stop> = try { .Ok(build(dir)?) } catch {
             Stop { why, .. } => { std.sys.Stdio.eprintln(why); .Err(Stop { why: "lint failed (1 issue(s))" }) }
             std.sys.IoError { path, kind } => .Err(Stop { why: "$path: $kind" })
@@ -207,8 +210,8 @@ fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
 }
 
 /// A task of its own can only fail in one way.
-priv fn sound_or_stop(dir: str, library: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop } {
-    fresh_soundtrack(dir, library) catch {
+priv fn sound_or_stop(dir: str, library: str, band: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop } {
+    fresh_soundtrack(dir, library, band) catch {
         std.sys.IoError { path, kind } => fail Stop { why: "$path: $kind" }
         e => fail e
     }

@@ -26,7 +26,9 @@ fn script_of(dir: str, source: str) -> Script needs { std.sys.Fs } fails { Stop,
 fn compile_script(dir: str) -> Script needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
     let s = load_script(dir)?
     std.sys.Fs.make_dir_all("$dir/assets")?
-    std.sys.write_text("$dir/cues.resolved.json", s.sheet.to_json())?
+    // Stage clips use this date. Rebuilding unchanged sound mustn't make them stale.
+    let resolved = s.sheet.to_json()
+    if text_or_empty("$dir/cues.resolved.json")? != resolved { std.sys.write_text("$dir/cues.resolved.json", resolved)? }
     std.sys.write_text("$dir/assets/cues.js", s.sheet.to_js())?
     s
 }
@@ -79,13 +81,13 @@ pub fn audio(move args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Proce
     let w = Words { list: args }
     let dir = w.film()?
     w.done("cue audio <film>")?
-    make_soundtrack(dir, cache())?
+    make_soundtrack(dir, cache(), band()?)?
 }
 
 /// Compiles the sheet, renders the score, effects and voice, and masters them: `soundtrack.wav`,
 /// `telemetry.json` and `telemetry.js` in `assets`, and the stems in `.build`. `library` is the
-/// cache folder, where the recorded instruments are.
-pub fn make_soundtrack(dir: str, library: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+/// cache folder, where the recorded instruments are; `band` is the program that performs a score.
+pub fn make_soundtrack(dir: str, library: str, band: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
     let sheet = compile_script(dir)?.sheet
     sync_html(dir, sheet)?
     std.sys.Fs.make_dir_all("$dir/.build/stems")?
@@ -102,6 +104,11 @@ pub fn make_soundtrack(dir: str, library: str) needs { std.sys.Fs, std.sys.Proce
         std.sys.write_text("$dir/assets/telemetry.js", take.telemetry_js)?
         std.sys.write_text("$dir/assets/telemetry.json", telemetry_json(take.telemetry_js))?
         // Last, because it dates the whole set: see fresh_soundtrack
+        if std.sys.Fs.exists("$dir/$PLAYED")? {
+            std.sys.Fs.write_atomic("$dir/assets/soundtrack.wav", played(dir, sheet, band)?)?
+            say("master: played from $PLAYED at ${plain(film.target_lufs)} LUFS")?
+            return
+        }
         std.sys.Fs.write_atomic("$dir/assets/soundtrack.wav", m.wav)?
         let how = if m.limited { "true-peak limiter" } else { "linear gain only" }
         say("master: raw ${fixed(m.raw_lufs, 2)} LUFS, gain ${fixed(m.gain_db, 2)} dB, $how -> ${fixed(m.lufs, 2)} LUFS, ${fixed(m.true_peak, 2)} dBTP (target ${plain(film.target_lufs)})")?
@@ -111,6 +118,19 @@ pub fn make_soundtrack(dir: str, library: str) needs { std.sys.Fs, std.sys.Proce
     }
 }
 
+/// A film with this file has its score performed by a generated band and its effects layered
+/// (`engine/sound`). The synthesized take still makes the telemetry the scene moves to.
+priv const PLAYED: str = "score.json"
+
+pub fn band() -> str needs { std.sys.Fs, std.sys.Env } fails { Stop, std.sys.IoError } { "${home()?}/engine/sound/sound" }
+
+priv fn played(dir: str, sheet: cues.Sheet, band: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    if sheet.events.any({ e => e.voice.is_some() }) { fail Stop { why: "$dir/$PLAYED: a performed score can't carry voice lines yet. Remove the file or the lines" } }
+    let out = "$dir/.build/score"
+    if !run(band, ["$dir/cues.resolved.json", out.clone(), "--design", "$dir/$PLAYED"])? { fail Stop { why: "$dir/$PLAYED: the performed score failed, see above" } }
+    std.sys.Fs.read("$out/master.wav")?
+}
+
 /// Why the sheet's sounds can't be made (a name no library has, a kit its palette can't play), or "".
 /// Whether its files are there is another matter.
 fn unplayable(sheet: cues.Sheet) -> str {
@@ -118,8 +138,8 @@ fn unplayable(sheet: cues.Sheet) -> str {
 }
 
 /// Makes the soundtrack unless it is newer than everything it's made from.
-pub fn fresh_soundtrack(dir: str, library: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
-    if !is_soundtrack_fresh(dir)? { make_soundtrack(dir, library)? }
+pub fn fresh_soundtrack(dir: str, library: str, band: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    if !is_soundtrack_fresh(dir)? { make_soundtrack(dir, library, band)? }
 }
 
 priv fn is_soundtrack_fresh(dir: str) -> bool needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
@@ -129,7 +149,7 @@ priv fn is_soundtrack_fresh(dir: str) -> bool needs { std.sys.Fs } fails { Stop,
     // A line without its take: mixing again says which one
     if sheet.events.any({ e => if e.voice is .Some(v) { v.take.is_none() } else { false } }) { return false }
     let from: Vec<str> = ["$dir/cues.json"]
-    for path in ["$dir/assets/voice/manifest.json", "$dir/assets/music/track-feel.json"] { if std.sys.Fs.exists(path)? { from.push(path.clone()) } }
+    for path in ["$dir/assets/voice/manifest.json", "$dir/assets/music/track-feel.json", "$dir/$PLAYED"] { if std.sys.Fs.exists(path)? { from.push(path.clone()) } }
     let film = studio.audio.Film.from_sheet(sheet) catch { studio.audio.Error { at, message } => fail Stop { why: "$at: $message" } }
     for file in film.files() { from.push(sound_path(dir, file)?) }
     for path in from { if !is_newer(made, path)? { return false } }
@@ -191,7 +211,7 @@ pub fn qa_audio(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Pr
     let w = Words { list: args }
     let dir = w.film()?
     w.done("cue qa-audio <film>")?
-    make_soundtrack(dir, cache())?
+    make_soundtrack(dir, cache(), band()?)?
     judge(["audio", dir])?
 }
 

@@ -15,3 +15,8 @@ node_modules/
 studio/*/examples/*/.build/
 studio/*/examples/*/assets/cues.js
 studio/*/examples/*/cues.resolved.json
+
+# What the stage draws for its demos, and the libraries it downloads.
+engine/stage/demos/.build/
+engine/stage/demos/assets/
+engine/stage/library/files/
