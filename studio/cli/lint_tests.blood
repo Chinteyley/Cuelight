@@ -41,6 +41,12 @@ test "the treatment has to agree with the sheet" {
     assert says(lines, "LINT WARN voice \"v\": no take")
 }
 
+test "a film with its own finished mix names no track" {
+    let of = "\"treatment\": { \"musicSource\": \"generated: strings\" }"
+    assert says(findings(of)?, "LINT FAIL treatment.musicSource names a track")
+    assert !says(findings("$of, \"score\": { \"mix\": \"assets/mix.wav\" }")?, "treatment.musicSource names a track")
+}
+
 test "a scene that compares t to a number is a failure, except to zero" {
     let r = Report { lines: [], failures: 0 }
     timestamp_rules(mut r, "scene.js", "if (t >= 2.5) go()\nif (t > 0) go()\n// t < 3\nat < 4")?

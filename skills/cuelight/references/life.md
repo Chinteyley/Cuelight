@@ -35,7 +35,7 @@ A film with 68 cuts in 28 seconds and ten projects measured perfectly and lost i
 ## Four things to plan over the whole film
 
 - **Marks.** One list of what each thing carries: dirt, scratches, a torn ear, a crooked word. Born at a frame, worn off at a frame, or never. A pure function of the frame that every scene reads. One mark is already there in frame 0 and is only understood the second time.
-- **Quiet.** A big hit is bought with less, not with nothing. The song keeps playing and moves further away (softer, duller) over about half a second, and comes back as slowly. Cutting it to zero and slamming it back is heard as a mistake (chintey: "too fast to silence then loud"). At most one real silence in a film, reached by letting a last chord ring out, never by a cut. The picture keeps going.
+- **Quiet.** A big hit is bought with less, not with nothing. The song keeps playing and moves further away (softer, duller) over about half a second, and comes back as slowly. Cutting it to zero and slamming it back is heard as a mistake (a client: "too fast to silence then loud"). At most one real silence in a film, reached by letting a last chord ring out, never by a cut. The picture keeps going.
 - **Somebody in the background** with one want and three visits.
 - **The button.** After the name, when the viewer relaxes, one more thing happens, and it runs into frame 0.
 

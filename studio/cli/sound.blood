@@ -88,7 +88,8 @@ pub fn audio(move args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Proce
 /// `telemetry.json` and `telemetry.js` in `assets`, and the stems in `.build`. `library` is the
 /// cache folder, where the recorded instruments are; `band` is the program that performs a score.
 pub fn make_soundtrack(dir: str, library: str, band: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
-    let sheet = compile_script(dir)?.sheet
+    let script = compile_script(dir)?
+    let sheet = script.sheet
     sync_html(dir, sheet)?
     std.sys.Fs.make_dir_all("$dir/.build/stems")?
     try {
@@ -104,6 +105,11 @@ pub fn make_soundtrack(dir: str, library: str, band: str) needs { std.sys.Fs, st
         std.sys.write_text("$dir/assets/telemetry.js", take.telemetry_js)?
         std.sys.write_text("$dir/assets/telemetry.json", telemetry_json(take.telemetry_js))?
         // Last, because it dates the whole set: see fresh_soundtrack
+        if finished_mix(script.raw) is .Some(file) {
+            std.sys.Fs.write_atomic("$dir/assets/soundtrack.wav", std.sys.Fs.read(sound_path(dir, file)?)?)?
+            say("master: $file, as it is")?
+            return
+        }
         if std.sys.Fs.exists("$dir/$PLAYED")? {
             std.sys.Fs.write_atomic("$dir/assets/soundtrack.wav", played(dir, sheet, band)?)?
             say("master: played from $PLAYED at ${plain(film.target_lufs)} LUFS")?
@@ -116,6 +122,13 @@ pub fn make_soundtrack(dir: str, library: str, band: str) needs { std.sys.Fs, st
         studio.audio.Error { at, message } => fail Stop { why: "$at: $message" }
         e => fail e
     }
+}
+
+/// `score.mix`: a WAV mixed and mastered elsewhere, which is the film's whole soundtrack. The
+/// synthesized take still makes the telemetry the scene moves to.
+priv fn finished_mix(raw: std.json.Value) -> Option<str> {
+    let file = text_at(raw, "score.mix")
+    if file == "" { .None } else { .Some(file) }
 }
 
 /// A film with this file has its score performed by a generated band and its effects layered
@@ -145,13 +158,15 @@ pub fn fresh_soundtrack(dir: str, library: str, band: str) needs { std.sys.Fs, s
 priv fn is_soundtrack_fresh(dir: str) -> bool needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
     let made = "$dir/assets/soundtrack.wav"
     for path in [made.clone(), "$dir/assets/telemetry.json", "$dir/assets/telemetry.js"] { if !std.sys.Fs.exists(path)? { return false } }
-    let sheet = load_script(dir)?.sheet
+    let script = load_script(dir)?
+    let sheet = script.sheet
     // A line without its take: mixing again says which one
     if sheet.events.any({ e => if e.voice is .Some(v) { v.take.is_none() } else { false } }) { return false }
     let from: Vec<str> = ["$dir/cues.json"]
     for path in ["$dir/assets/voice/manifest.json", "$dir/assets/music/track-feel.json", "$dir/$PLAYED"] { if std.sys.Fs.exists(path)? { from.push(path.clone()) } }
     let film = studio.audio.Film.from_sheet(sheet) catch { studio.audio.Error { at, message } => fail Stop { why: "$at: $message" } }
     for file in film.files() { from.push(sound_path(dir, file)?) }
+    if finished_mix(script.raw) is .Some(file) { from.push(sound_path(dir, file)?) }
     for path in from { if !is_newer(made, path)? { return false } }
     true
 }

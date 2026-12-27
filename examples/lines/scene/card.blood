@@ -1,0 +1,116 @@
+/// The code on its card, and the words above it. The card holds four calls; the cursor is where the next thing
+/// happens, a line is marked and is gone, and what it did is gone from the room on the same frame.
+namespace scene
+
+const LINES: [str; 4] = ["room.sunshine()", "room.table()", "room.gravity()", "room.music()"]
+const SUNSHINE: u64 = 0
+const TABLE: u64 = 1
+const GRAVITY: u64 = 2
+const MUSIC: u64 = 3
+
+/// How long a line is marked before it goes: long enough to be seen by someone watching the room.
+const MARKED: f64 = 0.35
+const CARD: draw.Rect = draw.Rect { x: 60.0, y: 900.0, w: 960.0, h: 390.0 }
+const LETTER: f64 = 64.0
+const STEP: f64 = 84.0
+const LEFT: f64 = 124.0
+
+/// The second a line goes: music's never. It comes back later or it doesn't.
+fn cut(line: u64) -> f64 { if line == MUSIC { 1e9 } else if line == TABLE { TABLE_OFF } else if line == GRAVITY { GRAVITY_OFF } else { SUN_OFF } }
+fn back(line: u64) -> f64 { if line == TABLE { UNDO } else { 1e9 } }
+
+/// When gravity's fourteen letters are typed: a person's rhythm, done by [[GRAVITY_ON]].
+const KEYS: [f64; 14] = [17.500, 17.585, 17.640, 17.735, 17.870, 18.010, 18.090, 18.165, 18.255, 18.340, 18.415, 18.500, 18.625, 18.700]
+fn typed(t: f64) -> u64 { let n: u64 = 0; for k in KEYS { if t + 0.0001 >= k { n += 1 } }; n }
+
+/// Which line the cursor is on, and since when.
+fn cursor(t: f64) -> Option<(u64, f64)> {
+    let at_: Option<(u64, f64)> = .None
+    for s in [(OPENS, TABLE), (10.3, GRAVITY), (15.9, SUNSHINE), (17.10, GRAVITY)] { if t >= s.0 { at_ = .Some((s.1, s.0)) } }
+    at_
+}
+
+pub fn card(mut c: draw.Canvas, t: f64) needs { draw.Stage } {
+    let night = 1.0 - sun(t)
+    // Its work done, it goes down and leaves the wall to the name
+    let gone = kit.ease((t - 19.6) / 0.9)
+    if gone >= 1.0 { return }
+    c.save()
+    c.shift(0.0, 480.0 * gone)
+    let paper = draw.hex(0xFBF6EC).mix(draw.hex(0x2A241F), night)
+    let ink = draw.hex(0x2B221C).mix(draw.hex(0xF6ECDC), night)
+    let band = draw.hex(0xF2C879).mix(draw.hex(0x7A5A2C), night)
+    c.shadow(CARD, 30.0, dy: 18.0, blur: 44.0, color: draw.hex(0x2A1A0C, 0.34))
+    c.round(CARD, 30.0, draw.ink(paper))
+    let face = draw.font("mono", LETTER, weight: 560.0)
+    let top = CARD.y + (CARD.h - 4.0 * STEP) * 0.5
+    for i in 0..4u64 {
+        let y = top + STEP * i.to_f64()
+        let base = y + STEP * 0.68
+        let (off, on) = (cut(i), back(i))
+        let wide = draw.Stage.layout(LINES[i], face, 0.0, .Left).width()
+        let here = t < off || t >= on
+        let shown: u64 = if here { LINES[i].len() } else if i == GRAVITY { typed(t) } else { 0 }
+        if t >= off - MARKED && t < off { c.round(draw.rect(LEFT - 10.0, y + 4.0, wide + 20.0, STEP - 8.0), 10.0, draw.ink(band)) }
+        let x = 0.0
+        if shown > 0 {
+            let some = LINES[i][0..shown].clone()
+            let _ = c.text(some, LEFT, base, face, draw.ink(ink))
+            x = draw.Stage.layout(some, face, 0.0, .Left).width()
+        }
+        if cursor(t) is .Some((line, since)) {
+            // It blinks from its last key, its arrival or the cut
+            let last = since
+            for s in [off, on] { if t >= s { last = std.f64.max(last, s) } }
+            if i == GRAVITY { for k in KEYS { if t >= k { last = std.f64.max(last, k) } } }
+            if line == i && kit.caret_on(t - last) && t < 19.6 { c.round(draw.rect(LEFT + x + 5.0, y + 10.0, 8.0, STEP - 20.0), 4.0, draw.ink(ink)) }
+        }
+    }
+    undo_key(mut c, t)
+    c.restore()
+}
+
+const KEY: draw.Rect = draw.Rect { x: 706.0, y: 1003.0, w: 278.0, h: 122.0 }
+
+/// The key that undoes: no line of code but a thing to press, to the right of the lines. It comes when all lies
+/// still, goes down as the line comes back, stays down while the fall runs backwards, and leaves.
+fn undo_key(mut c: draw.Canvas, t: f64) needs { draw.Stage } {
+    let there = ramp(t, ALL_LIES, ALL_LIES + 0.10) * (1.0 - ramp(t, UNDONE + 0.25, UNDONE + 0.45))
+    if there <= 0.0 { return }
+    let down = ramp(t, UNDO - 0.07, UNDO) * (1.0 - ramp(t, UNDONE, UNDONE + 0.12))
+    let ink = draw.hex(0xFFF8EC, there)
+    let y = KEY.y + 12.0 * down
+    // The key's side, and its top that goes down into it
+    c.shadow(draw.rect(KEY.x, KEY.y + 14.0, KEY.w, KEY.h), 26.0, dy: 8.0, blur: 18.0, color: draw.hex(0x2A1A0C, 0.30 * there))
+    c.round(draw.rect(KEY.x, KEY.y + 14.0, KEY.w, KEY.h), 26.0, draw.ink(draw.hex(0x7E1B14, there)))
+    c.round(draw.rect(KEY.x, y, KEY.w, KEY.h), 26.0, draw.ink(draw.hex(0xD0352A, there).mix(draw.hex(0xA8241B, there), down)))
+    // An arrow that turns back
+    let (ax, ay) = (KEY.x + 40.0, y + 48.0)
+    let bow = draw.Path.new()
+    bow.jump(ax, ay)
+    bow.to(ax + 34.0, ay)
+    bow.cubic(ax + 62.0, ay, ax + 62.0, ay + 34.0, ax + 34.0, ay + 34.0)
+    bow.to(ax + 12.0, ay + 34.0)
+    c.stroke(bow, 9.0, draw.ink(ink))
+    let tip = draw.Path.new()
+    tip.jump(ax + 16.0, ay - 18.0)
+    tip.to(ax - 3.0, ay)
+    tip.to(ax + 16.0, ay + 18.0)
+    c.stroke(tip, 9.0, draw.ink(ink))
+    let _ = c.text("Undo", KEY.x + 112.0, y + 81.0, draw.font("system", 58.0, weight: 700.0, tracking: -0.01), draw.ink(ink))
+}
+
+/// The words over the picture: what the film is, at the start, and whose it is, at the end.
+pub fn words(mut c: draw.Canvas, t: f64, claim: str, what: str, made: str, where_: str) needs { draw.Stage } {
+    let out = ramp(t, OPENS + 1.95, OPENS + 2.2)
+    if out < 1.0 {
+        let face = draw.font("system", 92.0, weight: 700.0, tracking: -0.02, leading: 1.08)
+        let _ = c.paragraph(claim, draw.rect(70.0, 84.0, 900.0, 0.0), face, draw.ink(draw.hex(0x2B221C, 1.0 - out)))
+    }
+    let k = ramp(t, 20.35, 20.8)
+    if k > 0.0 {
+        let _ = c.text(what, 540.0, 1112.0, draw.font("system", 66.0, weight: 700.0, tracking: -0.015), draw.ink(draw.hex(0xFFF1DC, k)), .Center)
+        let _ = c.text(made, 540.0, 1184.0, draw.font("system", 42.0, weight: 500.0), draw.ink(draw.hex(0xFFF1DC, 0.92 * k)), .Center)
+        let _ = c.text(where_, 540.0, 1256.0, draw.font("mono", 42.0, weight: 500.0), draw.ink(draw.hex(0xFFF1DC, 0.86 * k)), .Center)
+    }
+}
