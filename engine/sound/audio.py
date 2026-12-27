@@ -1,6 +1,7 @@
 """48 kHz stereo throughout, floating point until delivery."""
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -76,12 +77,13 @@ def stretch(x, factor):
 
 
 def meter(path):
+    """Loudness over the whole file. `loudnorm` reports short films up to 1 dB too loud, `ebur128` doesn't."""
     stats = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-vn",
-                            "-af", "loudnorm=I=-14:TP=-1:print_format=json", "-f", "null", "-"],
+                            "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-"],
                            stderr=subprocess.PIPE, text=True, check=True).stderr
-    data = json.loads(stats[stats.rindex("{"):stats.rindex("}")+1])
-    return {k: float(data["input_" + v]) for k, v in
-            (("LUFS", "i"), ("dBTP", "tp"), ("LRA", "lra"))}
+    stats = stats[stats.rindex("Summary:"):]
+    return {k: float(re.search(rf"\b{v}:\s+(-?[\d.]+)", stats)[1]) for k, v in
+            (("LUFS", "I"), ("dBTP", "Peak"), ("LRA", "LRA"))}
 
 
 def width(x, amount):
@@ -105,7 +107,7 @@ def duck(trigger, depth):
     return db(-depth * np.minimum(1, smooth[:, None] / .35))
 
 
-def master(x, path, silence=()):
+def master(x, path, silence=(), target=-14):
     x = filter_audio(x, 30, "highpass")
     for a, b in silence:
         x[samples(a):samples(b)] = 0
@@ -124,8 +126,8 @@ def master(x, path, silence=()):
         y *= np.minimum(attack, release)[:, None]
         write(path, y, "PCM_24")
         m = meter(path)
-        if abs(m["LUFS"] + 14) < .12 and m["dBTP"] <= -1.5:
+        if abs(m["LUFS"] - target) < .12 and m["dBTP"] <= -1.5:
             return m
-        gain *= db(-14 - m["LUFS"])
+        gain *= db(target - m["LUFS"])
         ceiling *= db(min(0, -1.6 - m["dBTP"]))
     raise RuntimeError(f"Master missed target: {m}")

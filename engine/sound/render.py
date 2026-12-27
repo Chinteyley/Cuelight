@@ -64,7 +64,8 @@ def mix(sheet, out, music, own_ending, settings, film):
         write(out / (name + ".wav"), bus)
     write(out / "score.wav", music + drums)
     (out / "layers.json").write_text(json.dumps(d.log, indent=2))
-    return master(sum(stems.values()), out / "master.wav", () if settings.get("room_in_silence") else silence)
+    return master(sum(stems.values()), out / "master.wav", () if settings.get("room_in_silence") else silence,
+                  sheet.get("masterTargetLufs", -14))
 
 
 def picture(video, out):

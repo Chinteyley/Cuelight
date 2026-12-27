@@ -19,10 +19,13 @@ uv run --no-project --with numpy --with scipy --with soundfile python -I fetch.p
 ./sound examples/trailer.json /tmp/trailer --design examples/trailer-design.json
 ```
 
+**As a film's own soundtrack:** put the design file in the film as `score.json`. `cue audio` and `cue render` then use this
+master instead of the synthesized score (the scene still moves to the synthesized one's telemetry). Not with voice lines yet.
+
 Use an empty output folder outside the film. Running it again plays only what changed in the prompt, the seed or the
 length; effects and levels change without new music. `--takes 6` gives more performances to choose from.
 
-- `master.wav`: 48 kHz, 24 bit, -14 LUFS, true peak at or below -1.5 dBTP. `picture.mp4` with `--video`.
+- `master.wav`: 48 kHz, 24 bit, at the sheet's `masterTargetLufs` (-14 without one), true peak at or below -1.5 dBTP. `picture.mp4` with `--video`.
 - `notes.wav`, `drums.wav`, `effects.wav`, `room.wav`: stems before the master; they add up to the mix. Notes and drums are
   the sustained and the percussive part of one performance, not separate players. `score.wav` is the two together.
 - `takes/takes.json`: every performance and its marks. `layers.json`: every effect, its source and its sample position.

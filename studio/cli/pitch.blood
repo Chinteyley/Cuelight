@@ -55,7 +55,7 @@ pub fn pitch(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proce
         } }
         delete(note)
         if still is .Some(t) { film(program, cell, ["still", file, t.clone(), "--scale", scale.clone()])? } else {
-            fresh_soundtrack(cell, cache())?
+            fresh_soundtrack(cell, cache(), band()?)?
             let words: Vec<str> = ["render", file.clone()]
             if draft { words.push("--draft") }
             words.push("--scale")
