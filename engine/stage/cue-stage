@@ -1,0 +1,6 @@
+#!/bin/bash
+# cue-stage <film folder | demos> <shot> still <time>... | sheet [n] | play [--size 0.5] | render | curves
+here="$(cd "$(dirname "$0")" && pwd)"
+[ "$1" = demos ] && film="$here/demos" || film="$(cd "$1" && pwd)" || exit 1
+shift
+exec "$here/bl" --python-exit-code 1 --python "$here/run.py" -- "$film" "$@"
