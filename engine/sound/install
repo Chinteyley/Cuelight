@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+mkdir -p files/models
+cd files
+rev=dea01b490beb0a58dfd6d4b8d37bfb8392236176
+if [ ! -d ace ]; then
+  git init -q ace
+  git -C ace fetch --depth 1 https://github.com/ServeurpersoCom/acestep.cpp.git "$rev"
+  git -C ace checkout -q --detach FETCH_HEAD
+fi
+test "$(git -C ace rev-parse HEAD)" = "$rev"
+git -C ace submodule update --init --depth 1
+cmake -S ace -B ace/build -DCMAKE_BUILD_TYPE=Release -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON
+cmake --build ace/build --target ace-lm ace-synth --parallel 3
+cd models
+base=https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF/resolve/666ac70204440867d8c01ba4b119cc79c95b370a
+while read -r name bytes sha; do
+  if [ ! -f "$name" ]; then
+    test "$(df -k . | awk 'END{print $4}')" -gt "$((7340032 + bytes / 1024))" || { echo 'Keep 7 GiB free' >&2; exit 1; }
+    curl -fsSL --retry 3 -C - "$base/$name" -o "$name.part"
+    echo "$sha  $name.part" | shasum -a 256 -c -
+    mv "$name.part" "$name"
+  fi
+  echo "$sha  $name" | shasum -a 256 -c -
+done <<'MODELS'
+Qwen3-Embedding-0.6B-Q8_0.gguf	784144960	972f23255e46adfe744a0eb9a0039f3c63988f65753b0968d776e8b27168c321
+acestep-5Hz-lm-0.6B-Q8_0.gguf	709846656	bdaf9e292d4470f31c19cafeaca1b74936a114667e3a85e5d33b65247e9908ec
+acestep-v15-turbo-Q8_0.gguf	2549528000	288f708a61cfc241013a98a62f98ba331f83fe34d0d3559acdd9b0f6a2f7cd6b
+vae-BF16.gguf	337420928	0599862ac5d15cd308e1d2e368373aea6c02e25ebd1737ad4a4562a0901b0ef8
+MODELS

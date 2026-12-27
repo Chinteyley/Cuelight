@@ -1,6 +1,13 @@
 #!/bin/bash
 # cue-stage <film folder | demos> <shot> still <time>... | sheet [n] | play [--size 0.5] | render | curves
+# cue-stage <film folder> render all
+set -e
 here="$(cd "$(dirname "$0")" && pwd)"
+[ "$#" -ge 3 ] || { echo "usage: cue-stage <film|demos> <shot> still|sheet|play|render|curves" >&2; exit 2; }
 [ "$1" = demos ] && film="$here/demos" || film="$(cd "$1" && pwd)" || exit 1
 shift
-exec "$here/bl" --python-exit-code 1 --python "$here/run.py" -- "$film" "$@"
+if [[ -f "$film/cues.json" && "$film/cues.json" -nt "$film/cues.resolved.json" ]]; then
+  "$here/../../studio/cue" cues "$film" >/dev/null
+fi
+set -o pipefail
+"$here/bl" --quiet --python-exit-code 1 --python "$here/run.py" -- "$film" "$@" | sed -u '/^Blender [0-9].*hash /d'
