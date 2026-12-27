@@ -23,6 +23,13 @@ import re
 import subprocess
 import sys
 
+if __name__ != "__main__":
+    import bpy
+    import numpy as np
+    from bpy_extras.anim_utils import action_get_channelbag_for_slot
+    from mathutils import Quaternion, Vector
+    from mathutils.geometry import tessellate_polygon
+
 # The helpers run with CPython, outside Blender. Pass data over stdin, never code.
 def _vectors(path, text, axes, tracking):
     import uharfbuzz as hb
@@ -94,16 +101,16 @@ def _cut(paths, mode, amount):
         while amount and (inset := shape.buffer(-amount)).area < .24*shape.area:
             amount /= 2
         return [rings(inset if amount else shape), amount]
-    l,b,r,t = shape.bounds
+    left,b,r,t = shape.bounds
     if mode == 'flap':
-        return [rings(shape.intersection(geo.box(l,z,r,y))) for z,y in ((.009,t),(b,-.009))]
+        return [rings(shape.intersection(geo.box(left,z,r,y))) for z,y in ((.009,t),(b,-.009))]
     if mode == 'tower':
-        return [rings(shape.intersection(geo.box(l,b+(t-b)*i/amount,r,b+(t-b)*(i+1)/amount))) for i in range(amount)]
+        return [rings(shape.intersection(geo.box(left,b+(t-b)*i/amount,r,b+(t-b)*(i+1)/amount))) for i in range(amount)]
     step = sqrt(shape.area / amount)
     pieces = []
-    for i in range(int((r-l)/step)+1):
+    for i in range(int((r-left)/step)+1):
         for j in range(int((t-b)/step)+1):
-            x, z = l+i*step,b+j*step
+            x, z = left+i*step,b+j*step
             cell = shape.intersection(geo.box(x,z,x+step,z+step))
             if cell.area > step**2*.002:
                 pieces.append(rings(cell))
@@ -162,13 +169,6 @@ if __name__ == "__main__":
         paths, amount = args
         print(json.dumps([_cut(g,op,amount) for g in paths]))
     sys.exit()
-
-
-import bpy
-import numpy as np
-from bpy_extras.anim_utils import action_get_channelbag_for_slot
-from mathutils import Quaternion, Vector
-from mathutils.geometry import tessellate_polygon
 
 
 def trace(st, samples=48, bounces=5, look="Khronos PBR Neutral"):
@@ -431,14 +431,15 @@ def _plate(st, parent, name, pos, size, radius, mat, rim=0, crop=(0, 0, 1, 1)):
     return ob
 
 
-def _screen(path, start):
-    path = Path(path)
+def _screen(st, path, start):
+    path = st.path(path)
     token = re.search("#+", path.name)
     first = 1
     if token:
         files = sorted(path.parent.glob(re.sub("#", "[0-9]", path.name)))
         if not files:
             raise FileNotFoundError(path)
+        st.inputs.update(files)
         path = files[0]
         first = int(path.name[slice(*token.span())])
     img = bpy.data.images.load(str(path), check_existing=not token)
@@ -483,7 +484,7 @@ def phone(st, screen, *, at=(0, 0, 0), start=None, metal=None):
     # The band is one wide soft edge. A thin mirror line there only sparkles.
     _plate(st, root, "Band", (0,0,0), (.076,.0083,.160), .0124, shell, .0026)
     _plate(st, root, "Gasket", (0,-.00395,0), (.0738,.0006,.1578), .0114, black, .00028)
-    mat = _screen(st.path(screen), 1 if start is None else st.frame(start))
+    mat = _screen(st, screen, 1 if start is None else st.frame(start))
     glass = _plate(st, root, "Display", (0,-.00440,0), (.071,0,.154), .0104, mat)
     _plate(st, root, "Sensor island", (0,-.00444,.0715), (.021,.00005,.006), .003, black)
     _plate(st, root, "Optic", (.007,-.00448,.0715), (.0033,0,.0033), .00165,
@@ -508,7 +509,7 @@ def laptop(st, screen, *, at=(0, 0, 0), start=None, metal=None, tilt=12):
     lid.rotation_euler.x = radians(-tilt)
     _plate(st, lid, "Case", (0,0,.104), (.313,.004,.208), .008, shell, .0015)
     _plate(st, lid, "Bezel", (0,-.002,.104), (.312,.0006,.207), .0075, black, .00025)
-    mat = _screen(st.path(screen), 1 if start is None else st.frame(start))
+    mat = _screen(st, screen, 1 if start is None else st.frame(start))
     glass = _plate(st, lid, "Display", (0,-.00231,.109), (.304,0,.190), .004, mat)
     for name, y, z, w, d, h, r, m in [
         ("Deck", -.108, -.005, .313,.011,.221,.011,shell),
@@ -604,9 +605,15 @@ def lift(st, product, rects, t, *, to=None, under="f5f1e9", back=None, kicks=(),
     w, h = product.width, product.height
     paint = product.glass.data.materials[0]
     img = next(n.image for n in paint.node_tree.nodes if n.type == 'TEX_IMAGE')
+    # Image.pixels has no ImageUser offset. Read the actual first file even if
+    # the sequence starts at a number other than Blender's default frame.
+    if img.source == 'SEQUENCE':
+        img = bpy.data.images.load(img.filepath)
     px, py = img.size
     pixels = np.empty(px*py*4,np.float32)
     img.pixels.foreach_get(pixels)
+    if img.source == 'FILE' and not img.users:
+        bpy.data.images.remove(img)
     pixels = pixels.reshape(py,px,4)
     clear = finish("Cleared",(0,0,0),glow=1)
     clear.node_tree.nodes["Principled BSDF"].inputs["Emission Color"].default_value = _rgb(under)
@@ -623,10 +630,12 @@ def lift(st, product, rects, t, *, to=None, under="f5f1e9", back=None, kicks=(),
         body = finish("Card edge", "#%02x%02x%02x" % tuple(round(255*float(c)) for c in edge), rough=.45)
         card = _obj(st, "Card", parent=product.glass, pos=home)
         _plate(st, card, "Layer", (0,-.00001,0), (size[0],0,size[1]), corner*w, paint, crop=(u,v,du,dv))
-        _plate(st, card, "Slab", (0,thick/2+.00002,0), (size[0]+.0006,thick,size[1]+.0006), corner*w+.0003, body, .0009)
+        slab = _plate(st, card, "Slab", (0,thick/2+.00002,0), (size[0]+.0006,thick,size[1]+.0006), corner*w+.0003, body, .0009)
         begin = t+i*stagger
         away = st.at(back)+(len(rects)-1-i)*stagger*.6 if back is not None else None
-        _visibility(st,card.children[1],begin,True)
+        _visibility(st,slab,begin,True)
+        if away is not None:
+            _visibility(st,slab,away+seconds*.45,False)
         def out_at(s):
             if away is not None and s > away:
                 return max(0,1-min(1,(s-away)/(seconds*.45))**2.4)
@@ -646,17 +655,26 @@ def lift(st, product, rects, t, *, to=None, under="f5f1e9", back=None, kicks=(),
 
 def through(st, product, camera, t, duration=1):
     """Dolly through a stationary screen, revealing the set behind at full bleed."""
-    bpy.context.view_layer.update()
-    frame = product.glass.matrix_world
-    axis = frame.to_quaternion() @ Vector((0,-1,0))
-    look = (-axis).to_track_quat('-Z','Y').to_euler()
-    start = camera.location.copy()
     time = st.at(t)
+    before = st.scene.frame_current, st.scene.frame_subframe
+    f = st.frame(time)
+    st.scene.frame_set(int(f), subframe=f%1)
+    frame = product.glass.matrix_world.copy()
+    axis = frame.to_quaternion() @ Vector((0,-1,0))
+    look = (-axis).to_track_quat('-Z','Y')
     camera.data.clip_start = .0005
-    _key(st, camera, time, location=start, rotation_euler=camera.rotation_euler[:])
+    quaternion = camera.rotation_mode == 'QUATERNION'
+    rotation = 'rotation_quaternion' if quaternion else 'rotation_euler'
+    start = getattr(camera,rotation).copy()
+    if quaternion:
+        look.make_compatible(start)
+    else:
+        look = look.to_euler(camera.rotation_mode,start)
+    _key(st, camera, time, location=camera.location[:], **{rotation:start})
     for s, d in ((.4,.95),(.7,.15),(.8,.03),(1,-.85)):
         _key(st, camera, time+s*duration, location=frame.translation+axis*d*product.width,
-             rotation_euler=look)
+             **{rotation:look})
+    st.scene.frame_set(before[0],subframe=before[1])
     for ob in product.root.children_recursive:
         _key(st, ob, time+.8*duration-1/st.fps, hide_render=False)
         _key(st, ob, time+.8*duration, hide_render=True)
@@ -906,9 +924,10 @@ def balloon(st, ob, *, pressure=12, shrink=-.3, voxel=.017, rough=None):
 def _inflate(st, ob, t, length):
     keys = balloon(st,ob).data.shape_keys
     _key(st,keys,t,eval_time=0)
-    for f in range(1,round(length*st.fps)+2):
+    for f in range(1,round(length*st.fps)):
         s = f/st.fps
         _key(st,keys,t+s,eval_time=min(120,100*_spring(s,.55,6)))
+    _key(st,keys,t+length,eval_time=100)
 
 
 def burst(st, skin, t, *, seed=0, count=34, force=3.2):
@@ -1467,14 +1486,20 @@ def ribbon(st,t,*,at=(0,0,0),size=2,seed=0,direction=1,period=2,mat=None):
     """A continuous folded satin loop. Rotate the returned object for a new silhouette."""
     phi = random.Random(seed).uniform(0,tau)
     n = 96
+    # Build the round-over into the profile. Angle-limited bevels change the
+    # vertex count as the folds move, which disables Cycles motion blur.
+    profile = [(-.22,-.012),(-.206,-.012),(.206,-.012),(.22,-.012),
+               (.22,.012),(.206,.012),(-.206,.012),(-.22,.012)]
     def strip(a):
         for i in range(n):
             u = i*tau/n
             twist = 3*u+phi+a
-            for j in (-1,1):
-                radius = size*(.75+j*.22*cos(twist)+.14*sin(3*u+phi+a))
-                yield (radius*cos(u),size*(.24*cos(3*u-a)+j*.22*sin(twist)),radius*sin(u))
-    faces = [(i,i+1,(i+3)%(2*n),(i+2)%(2*n)) for i in range(0,2*n,2)]
+            for x,y in profile:
+                r = size*(.75+x*cos(twist)-y*sin(twist)+.14*sin(twist))
+                yield (r*cos(u),size*(.24*cos(3*u-a)+x*sin(twist)+y*cos(twist)),r*sin(u))
+    m = len(profile)
+    faces = [(i*m+j,i*m+k,((i+1)%n)*m+k,((i+1)%n)*m+j)
+             for i in range(n) for j in range(m) for k in [(j+1)%m]]
     mat = mat or finish("Foil","ff4222",.55,.22)
     ob = _surface(st,"Ribbon",at,mat,list(strip(0)),faces)
     for a,expr in ((pi,"(1-cos(p))/2"),(pi/2,"sin(p)")):
@@ -1486,8 +1511,6 @@ def ribbon(st,t,*,at=(0,0,0),size=2,seed=0,direction=1,period=2,mat=None):
             else:
                 v.co += (Vector(v0)-Vector(v1))*.5
         _cycle(st,k,t,direction*period,expr)
-    ob.modifiers.new("Gauge","SOLIDIFY").thickness = size*.025
-    _rim(ob,size*.011)
     return ob
 
 

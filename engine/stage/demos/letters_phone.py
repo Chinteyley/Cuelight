@@ -9,6 +9,8 @@ from math import cos, pi, sin
 
 FROM, TO, SIZE, SAMPLES = 0, 5, (1080, 1350), 32
 FONT = Path(__file__).resolve().parents[3] / "films/soon-r1/assets/fonts/Quicksand_700Bold.ttf"
+if not FONT.exists():
+    FONT = Path("/System/Library/Fonts/Supplemental/Arial Rounded Bold.ttf")
 COUNT, FINS = 34, 90
 RED, LILAC, INK, CREAM = "#ff411a", "#c3b0ff", "#1a1322", "#f7f0e4"
 
@@ -102,13 +104,19 @@ def room(st):
             L._key(st, fin, t, location=(r*cos(a),y,r*sin(a)))
 
 
-def shot(st):
-    L.trace(st, SAMPLES, look="Standard")
+def screen_art(st):
     folder = st.path(".build", "stage", st.name)
     folder.mkdir(parents=True, exist_ok=True)
-    last = folder/f"pulse.{COUNT-1:03d}.png"
-    if not last.exists() or last.stat().st_mtime < os.path.getmtime(__file__):
+    changed = max(os.path.getmtime(__file__), FONT.stat().st_mtime)
+    pages = [folder/f"pulse.{n:03d}.png" for n in range(COUNT)]
+    if any(not p.exists() or p.stat().st_mtime < changed for p in pages):
         subprocess.run(["uv","run","--no-project","--with","pillow","python","-I",__file__,str(folder),str(FONT)], check=True)
+    return pages
+
+
+def shot(st):
+    L.trace(st, SAMPLES, look="Standard")
+    folder = screen_art(st)[0].parent
     L.sky(st, 0, "cdbcff", .30)
     L.light(st, (-.42,-.5,.5), 3.6, .3,.4, (1,.95,.9))
     L.light(st, (.55,-.12,.12), 1.5, .07,.6, (1,.86,.8))
