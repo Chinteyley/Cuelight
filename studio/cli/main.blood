@@ -35,6 +35,7 @@ pub fn main() -> u8 {
                 "act" => act(move rest)?,
                 "study" => study(move rest)?,
                 "baku" => baku(move rest)?,
+                "stage" => stage(move rest)?,
                 "ship" => ship(move rest)?,
                 "doctor" => doctor(move rest)?,
                 "audition" => provide { std.tasks.PoolTasks } { audition(move rest)? },
@@ -84,6 +85,8 @@ priv const HELP: str = "cue <command> <film folder>
   qa motion <recording.mp4>     how fast its camera moves; also: qa figure, qa cue
   ship     <film> [--video out.mp4] [--force]
   baku     <film> <script.js>   a Blender shot for a browser film
+  stage    <film|demos> <shot> still|sheet|play|curves|render   a Blender shot on the film's clock
+  stage    <film> render all    every stage shot in one Blender process; a,b names several, for any of these
   doctor                        what's installed
 
 A time is an event id (win.1, win.1+0.4, win.1-6f), 3:1, 2.5s, 90f or end.

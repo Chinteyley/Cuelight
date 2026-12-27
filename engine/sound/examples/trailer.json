@@ -1,0 +1,19 @@
+{
+  "durationSec":20, "bpm":120, "beatsPerBar":4, "seed":291,
+  "score":{"key":"D minor"},
+  "treatment":{"musicBrief":"Cinematic orchestral trailer in D minor. Solo bowed cello and distant ticking, gathering low string ostinato and accelerating toms, a full stop. Massive brass and strings in a soaring octave theme, taiko strikes, one last orchestral chord dying away. Wide natural hall, instrumental only."},
+  "acts":[
+    {"id":"quiet","fromT":0,"toT":4,"energy":0.28},
+    {"id":"build","fromT":4,"toT":9.5,"energy":0.62},
+    {"id":"silence","fromT":9.5,"toT":10,"energy":0},
+    {"id":"drop","fromT":10,"toT":16,"energy":1},
+    {"id":"tail","fromT":16,"toT":20,"energy":0.29}
+  ],
+  "events":[
+    {"id":"signal","t":0.4},{"id":"step","t":2},{"id":"answer","t":3.5},
+    {"id":"start","t":4},{"id":"pass","t":6},{"id":"push","t":8},
+    {"id":"cut","t":9.5},{"id":"drop","t":10,"audio":{"hit":"drop"}},
+    {"id":"crack","t":12},{"id":"shift","t":13.8},{"id":"strike","t":14},
+    {"id":"end","t":16}
+  ]
+}

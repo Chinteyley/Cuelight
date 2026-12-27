@@ -1,0 +1,25 @@
+namespace studio.cli
+
+priv fn stage_error(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { check_stage(dir)?; "" } catch { Stop { why, .. } => why, e => fail e }
+}
+
+test "stage requires a clip newer than the shot and the cues, ignoring helpers" {
+    provide { std.sys.Host } {
+        let dir = private_dir()?
+        defer { delete_tree(dir) }
+        std.sys.Fs.make_dir_all("$dir/stage")?
+        std.sys.Fs.make_dir_all("$dir/assets/stage")?
+        std.sys.write_text("$dir/cues.json", "{}")?
+        std.sys.write_text("$dir/stage/_set.py", "")?
+        check_stage(dir)?
+        std.sys.write_text("$dir/stage/turn.py", "")?
+        assert stage_error(dir)?.contains("missing")
+        std.sys.write_text("$dir/assets/stage/turn.mov", "clip")?
+        check_stage(dir)?
+        assert run("touch", ["-t", "200101010000", "$dir/assets/stage/turn.mov"])?
+        assert stage_error(dir)?.contains("older than stage/turn.py")
+        assert run("touch", ["-t", "200001010000", "$dir/stage/turn.py"])?
+        assert stage_error(dir)?.contains("older than the cue sheet")
+    }
+}

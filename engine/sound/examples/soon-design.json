@@ -1,0 +1,14 @@
+{
+ "room": {"surface": "room tone lobby", "gain": 0.02},
+ "events": {
+  "fall": [{"kind": "whoosh", "speed": [0.05, 0.1, 0.2, 0.4, 0.7, 1, 0.6], "length": 0.5, "gain": 0.3}],
+  "over": [{"kind": "vehicle car hard accel", "gain": 0.3, "length": 1.4, "decay": 0.9}],
+  "lands": [{"kind": "impact", "gain": 0.5}, {"kind": "metal pot", "gain": 0.12, "pitch": 0.6}],
+  "drift": [{"kind": "vehicle tire skid", "gain": 0.26, "length": 0.9, "decay": 0.6}],
+  "stops": [{"kind": "heavy soft landing", "gain": 0.4, "pitch": 0.8}, {"kind": "squeak creak spring", "gain": 0.1, "length": 0.6}],
+  "throws": [{"kind": "whoosh", "speed": [0.2, 1, 0.8, 0.6, 0.45, 0.4, 0.5, 0.6], "length": 0.7, "gain": 0.32}],
+  "caught": [{"kind": "heavy soft landing", "gain": 0.45, "length": 0.4}, {"kind": "cloth", "gain": 0.2}],
+  "bite": [{"kind": "food crunch vegetable", "gain": 0.5, "length": 0.5}, {"kind": "food eating", "gain": 0.2, "length": 0.8}],
+  "drop": [{"kind": "impact", "gain": 0.75}]
+ }
+}
