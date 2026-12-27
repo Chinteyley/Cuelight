@@ -108,3 +108,117 @@ fn to_and_fro(show: Alive, bone: str, from: f64, to: f64) -> f64 {
     }
     high - low
 }
+
+test "a strut and a turn put their feet down on the second, slide none and go at one speed, both ways" {
+    let a = cub()
+    for s in [1.0f64, -1.0] {
+        let r = a.role(x: -0.92 * s, stance: 0.1065)
+        r.strut(1.0, 0.25, x: 0.92 * s, yaw: 68.0 * s, steps: 16)
+        r.turn(5.2, 6.2, yaw: -52.0 * s)
+        r.tap(.Left, 7.0, every: 0.5, times: 3)
+        let on = r.contacts()
+        assert on.len() == 23
+        for i in 0..16u64 { assert std.f64.abs(on[i] - 1.0 - 0.25 * i.to_f64()) < 1e-9 }
+        let show = r.played(0.0, 9.0, .None)
+        // Down at the second, and not before it
+        for i in 0..16u64 {
+            let foot = if (i % 2 == 0) == (s > 0.0) { "foot.L" } else { "foot.R" }
+            assert sole(show.at(on[i]), a, foot).y < 0.0002 && sole(show.at(on[i] - 1.0 / 60.0), a, foot).y > 0.0008
+        }
+        for i in 20..23u64 { assert sole(show.at(on[i]), a, "foot.L").y < 0.0002 && sole(show.at(on[i] - 0.05), a, "foot.L").y > 0.002 }
+        for i in 30..400u64 {
+            let (p, q) = (show.at(i.to_f64() / 60.0), show.at((i + 1).to_f64() / 60.0))
+            for foot in ["foot.L", "foot.R"] {
+                let (was, is_) = (sole(p, a, foot), sole(q, a, foot))
+                if was.y < 0.0005 && is_.y < 0.0005 { assert is_.distance(was) < 0.004 }
+            }
+            // One is always down
+            assert std.f32.min(sole(p, a, "foot.L").y, sole(p, a, "foot.R").y) < 0.0005
+        }
+        for i in 0..4u64 {
+            let (p, q) = (show.at(2.0 + 0.5 * i.to_f64()).holds(a.hips).shift.x, show.at(2.5 + 0.5 * i.to_f64()).holds(a.hips).shift.x)
+            assert std.f64.abs((q - p).to_f64() * s * a.stands / a.tall - 1.84 / 15.0 * 2.0) < 0.006
+        }
+        assert std.f64.abs(show.at(6.6).holds(a.hips).turn.y.to_f64() + 52.0 * s) < 2.0
+    }
+}
+
+test "what goes past him is looked at as far as a neck turns, over either shoulder and never through the back" {
+    let a = Actor { dart: 3.0, ..cub() }
+    let r = a.role(yaw: 60.0)
+    // Past him in front, and back again behind him
+    r.follow(1.0, 9.0) { t => if t < 4.0 { (-1.2 + 0.8 * (t - 1.0), 0.36) } else { (1.2 - 0.8 * (t - 4.0), -0.36) } }
+    let show = r.played(0.0, 11.0, .None)
+    // Eyes first
+    assert turn_of(show.at(1.12), a.eyes.0).y < -1.0 && turn_of(show.at(1.12), a.head).y > -8.0
+    // Right in front of him it is looked at: eyes, head, chest and hips make up the way there
+    let p = show.at(3.4)
+    let way = std.f64.atan2(-1.2 + 0.8 * 2.4, 0.36) * 180.0 / std.f64.PI - 60.0
+    let gaze = (turn_of(p, a.head).y + turn_of(p, a.chest).y + turn_of(p, a.hips).y).to_f64() - 60.0 + 8.0 * turn_of(p, a.eyes.0).y.to_f64()
+    assert std.f64.abs(gaze - way) < 8.0
+    let (low, high) = (0.0f32, 0.0f32)
+    for i in 0..640u64 {
+        let (p, q) = (show.at(i.to_f64() / 60.0), show.at((i + 1).to_f64() / 60.0))
+        let (h, c) = (turn_of(p, a.head).y, turn_of(p, a.chest).y)
+        assert h.abs() < 36.1 && c.abs() < 20.1 && turn_of(p, a.eyes.0).y.abs() < 3.1
+        // 240 degrees a second, about as fast as anybody turns his head
+        assert (turn_of(q, a.head).y - h).abs() < 4.0
+        low = std.f32.min(low, h); high = std.f32.max(high, h)
+    }
+    assert low < -20.0 && high > 20.0
+    assert turn_of(show.at(10.8), a.head).y.abs() < 1.0
+}
+
+test "nobody waits like anybody else, and one who sleeps wakes when he is told to" {
+    let a = cub()
+    let (r, q) = (a.role(), a.role())
+    r.wait(0.0, 8.0, seed: 1); q.wait(0.0, 8.0, seed: 2)
+    let (one, two) = (r.played(0.0, 8.0, .None), q.played(0.0, 8.0, .None))
+    let apart = 0u64
+    for i in 0..16u64 { let t = i.to_f64() * 0.5; if turn_of(one.at(t), a.chest).distance(turn_of(two.at(t), a.chest)) > 1.0 { apart += 1 } }
+    assert apart > 8
+    let s = a.role()
+    s.doze(0.5, 4.0)
+    let show = s.played(0.0, 6.0, .None)
+    assert turn_of(show.at(3.9), a.head).x > 6.0 && turn_of(show.at(4.2), a.head).x < 0.0
+    assert lids_of(show.at(3.9)) > 0.99 && lids_of(show.at(4.08)) < 0.01
+}
+
+fn lids_of(p: Pose) -> f64 { if found(p.keys, "blink") is .Some(i) { p.keys[i].1 } else { 0.0 } }
+
+test "palms stay on the sides of what he holds, walking, squashed and turned, and out of him" {
+    let g = mascot(0.2, 0.2)?
+    let b = round_one(g)?
+    let a = Actor { loose: [], eyes: ("", ""), ..teddy() }
+    let r = a.role(x: -0.3)
+    let bag = r.hold(1.0, 7.0, size: (0.09, 0.10, 0.06), tilt: 8.0)
+    r.strut(1.5, 0.25, x: 0.2, yaw: 60.0, steps: 6)
+    r.turn(3.2, 4.2, yaw: -60.0)
+    r.jump(4.8, 5.2, x: 0.2, high: 0.08)
+    r.one_hand(bag, 5.9, .Left)
+    r.wave(6.1, side: .Right)
+    let show = r.played(0.0, 8.0, .Some(b))
+    let (rest, k) = (pieces(g, resting(g)).1, a.stands / a.tall)
+    let (off, fastest) = (0.0f64, 0.0f64)
+    for i in 60..420u64 {
+        let t = i.to_f64() / 60.0
+        let all = resting(g)
+        assert strike(mut all, g, Pose { keys: [], ..show.at(t) }) == ""
+        let now = pieces(g, all).1
+        let place = show.held(t, bag)
+        let next = show.held(t + 1.0 / 60.0, bag)
+        fastest = std.f64.max(fastest, place.m.translation.distance(next.m.translation).to_f64())
+        for s in 0..2u64 {
+            if s == 1 && t > 5.9 { continue }
+            let along = b.wrist[s].sub(b.elbow[s]).normalize_or_zero()
+            let skin = b.wrist[s].add(along.scale(b.palm.to_f32())).add(b.inward(s).scale(b.thin.to_f32()))
+            let p = place.m.inverse().transform_point3(now[5 + 6 * s].mul(rest[5 + 6 * s].inverse()).transform_point3(skin).scale(k.to_f32()))
+            if t < 5.9 { off = std.f64.max(off, std.f64.abs(std.f64.abs(p.x.to_f64()) - 0.045)) }
+            assert std.f64.abs(p.y.to_f64()) < 0.05 && std.f64.abs(p.z.to_f64()) < 0.035
+        }
+    }
+    let (t, arms) = a.carried(show.poses, b)
+    let deepest = 0.0f64
+    for i in 0..show.poses.len() { for m in arms { deepest = std.f64.min(deepest, t.clear(i, m.mid[i], b.grip * 0.45).0) } }
+    assert off < 0.003 && fastest < 0.02 && deepest > -0.02
+}
