@@ -1,12 +1,11 @@
 """PULSE. Six ideas, thirty beats, 120 bpm. One cream ball starts everything: it pushes the pins, is squeezed
 out of the O, sets the belts spinning, knocks the wall round, tops the town and trips the dominoes."""
 from math import pi, radians
-from pathlib import Path
+from letters_phone import FONT
 import bpy
 from stage import letters as L
 
 FROM, TO, SIZE, SAMPLES = 0, 15, (1728, 1080), 32
-FONT = Path(__file__).resolve().parents[3] / "films/soon-r1/assets/fonts/Quicksand_700Bold.ttf"
 RED, LILAC, INK, CREAM = "ff411a", "b79cff", "1a1322", "fff1de"
 
 
@@ -164,6 +163,14 @@ def rise(st):
                (11.12,(.2,-3.35,11.4),(0,0,1),31,"out",4), (11.5,(.1,-3.3,11.2),(0,0,1),31,"drift",6)])
 
 
+def mark_art(st):
+    svg = st.path(".build","stage",st.name,"mark.svg")
+    svg.parent.mkdir(exist_ok=True, parents=True)
+    svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"><rect x="0" y="34" width="20" height="66" rx="10"/>'
+                   '<rect x="30" y="0" width="20" height="100" rx="10"/><rect x="60" y="48" width="20" height="52" rx="10"/></svg>')
+    return svg
+
+
 def end(st):
     L.sky(st, 11.5, "ffc6b0", .5)
     L.light(st, (-3,-4,4), 420, 1.6,2, (1,.95,.88), aim=(0,0,0))
@@ -175,11 +182,7 @@ def end(st):
     L._plate(st, None, "Wall", (0,14,4), (120,.1,30), 0, red)
     cream, ink = L.finish("Cream","fffaf0",rough=.3,glow=.14,coat=.4), L.finish("Ink",INK,rough=.3,coat=.4)
     lilac = L.finish("Lilac",LILAC,rough=.3,coat=.4)
-    svg = st.path(".build","stage",st.name,"mark.svg")
-    svg.parent.mkdir(exist_ok=True, parents=True)
-    svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"><rect x="0" y="34" width="20" height="66" rx="10"/>'
-                   '<rect x="30" y="0" width="20" height="100" rx="10"/><rect x="60" y="48" width="20" height="52" rx="10"/></svg>')
-    mark = L.logo(st, svg, at=(-1.62,0,.5), height=1, depth=.2, bevel=.05, mat=cream, split=True)
+    mark = L.logo(st, mark_art(st), at=(-1.62,0,.5), height=1, depth=.2, bevel=.05, mat=cream, split=True)
     name = L.word(st, "Pulse", FONT, at=(.72,0,.42), height=.84, depth=.24, bevel=.03, weight=.02, mat=cream)
     x = -1.62-mark.width/2
     tiles, hit = L.dominoes(st, [(1.2,-4.6),(-.6,-3.5),(-3.4,-3.3),(-4.7,-1.7),(-3.6,-.2),(x,0)], 11.72, seconds=1.28, height=.56, thick=.11,

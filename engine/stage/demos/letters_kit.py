@@ -2,7 +2,8 @@
 A reference, not a film: cue-stage demos letters_kit sheet 0 2 6"""
 import bpy
 from stage import letters as L
-from letters_reel import FONT, RED, LILAC, CREAM
+from letters_phone import FONT, screen_art
+from letters_reel import RED, LILAC, CREAM, mark_art
 
 FROM, TO, SIZE, SAMPLES = 0, 9, (1728, 1080), 24
 MOVES = "fall assemble inflate press tower unfold flap stand melt kick neon marquee fly".split()
@@ -26,7 +27,7 @@ def product(st):
     L.sky(st, 2.5, "d8caff", .5, back="a98cf5")
     L.light(st, (-.5,-.6,.7), 7, .3,.5)
     L.light(st, (.7,-.1,.3), 2, .1,.6, (1,.85,.8))
-    shot = st.path(".build","stage","letters_phone","pulse.033.png")
+    shot = screen_art(st)[-1]
     for i, move in enumerate(("turn","rise","swing","roll","dive")):
         p = L.phone(st, shot, at=(-.22+.11*i,0,.09))
         L.hero(st, p, move, 2.6+.08*i, 1.3)
@@ -55,12 +56,8 @@ def portal(st):
     L.light(st, (-3,2,5), 700, 2,2, aim=(0,6,1))
     L.field(st, 4.5, size=9, at=(0,7,-2.1), mat=L.finish("Pins",RED,coat=.3))
     L.ribbon(st, 4.5, at=(0,6,1), size=1.3, mat=L.finish("Satin",CREAM,rough=.25,coat=.4))
-    mac = L.laptop(st, view(st, 4.5), at=(0,0,0))
-    cam = L.fly(st, [(4.5,(-.32,-.8,.34),(0,0,.09),42), (5.2,(-.1,-.7,.2),(0,0,.09),42)])
-    cam.animation_data_clear()
-    cam.rotation_mode = 'XYZ'
-    cam.location = (-.28,-.72,.3)
-    cam.rotation_euler = (L.Vector((0,0,.09))-cam.location).to_track_quat('-Z','Y').to_euler()
+    mac = L.laptop(st, view(st, 4.5), tilt=0)
+    cam = L.fly(st, [(4.5,(-.32,-.8,.34),(0,0,.09),42), (4.75,(-.28,-.72,.3),(0,0,.09),42)])
     L.through(st, mac, cam, 4.8, 1.2)
 
 
@@ -69,7 +66,7 @@ def solids(st):
     L.light(st, (-4,-5,5), 700, 3,3)
     L.morph(st, 6.5, at=(-2.1,0,.6), size=.8, mat=L.finish("Pearl",CREAM,rough=.25,coat=.5))
     L.field(st, 6.5, at=(0,2,-1.3), size=11, grid=True, mat=L.finish("Wire",LILAC))
-    svg = st.path(".build","stage","letters_reel","mark.svg")
+    svg = mark_art(st)
     for i, move in enumerate(("cast","tiles","hinge")):
         L.reveal(st, L.logo(st, svg, at=(-.2+1.2*i,0,1.1), height=.8, mat=L.finish("Mark",RED,coat=.3)), move, 6.6)
     mark = L.logo(st, svg, at=(2,-.6,-.3), height=.9, split=True, mat=L.finish("Mark",CREAM,coat=.3))
