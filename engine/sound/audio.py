@@ -1,5 +1,4 @@
 """48 kHz stereo throughout, floating point until delivery."""
-import json
 import os
 import re
 import subprocess
