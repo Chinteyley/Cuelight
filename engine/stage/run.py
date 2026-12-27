@@ -1,5 +1,5 @@
-"""Build and draw one shot, or render a film's stage in a single Blender process."""
-import argparse, importlib.util, pathlib, sys
+"""Build and draw one shot, several ("a,b") or all of a film's, in a single Blender process."""
+import argparse, importlib.util, pathlib, sys, traceback
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -37,17 +37,28 @@ def main():
     a = p.parse_args(args)
     folder = a.film if a.film == HERE / "demos" else a.film / "stage"
     sys.path.insert(0, str(folder))
-    names = [a.shot]
-    if a.shot == "all" and a.what == "render":
+    names = a.shot.split(",")
+    if a.shot == "all":
         names = sorted(f.stem for f in folder.glob("*.py") if not f.name.startswith(("_", ".")))
         if not names:
             p.error(f"no shots in {folder}")
+    failed = []
     for name in names:
-        module = load(folder, name)
-        st = Stage(a.film, name, module)
-        module.shot(st)
-        st.finish()
-        getattr(draw, a.what)(st, a)
+        # A broken shot doesn't cost the others their turn in the queue.
+        try:
+            module = load(folder, name)
+            st = Stage(a.film, name, module)
+            module.shot(st)
+            st.finish()
+            getattr(draw, a.what)(st, a)
+        except (Exception, SystemExit) as e:
+            if isinstance(e, SystemExit):
+                print(e, file=sys.stderr)
+            else:
+                traceback.print_exc()
+            failed.append(name)
+    if failed:
+        sys.exit(f"failed: {', '.join(failed)}" if len(names) > 1 else 1)
 
 
 main()

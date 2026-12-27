@@ -86,7 +86,7 @@ priv const HELP: str = "cue <command> <film folder>
   ship     <film> [--video out.mp4] [--force]
   baku     <film> <script.js>   a Blender shot for a browser film
   stage    <film|demos> <shot> still|sheet|play|curves|render   a Blender shot on the film's clock
-  stage    <film> render all    draw all stage shots in one Blender process
+  stage    <film> render all    every stage shot in one Blender process; a,b names several, for any of these
   doctor                        what's installed
 
 A time is an event id (win.1, win.1+0.4, win.1-6f), 3:1, 2.5s, 90f or end.

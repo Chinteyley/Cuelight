@@ -3,9 +3,9 @@
     cue-stage <film> <shot> curves     a ranked list, curves.json, curves.png
 
 The limits below come from 80 CC0 clips (Quaternius) against joints of our old films, measured with this
-same code. Acting clips: planted feet drift up to 1.3 mm per metre of height, old films 4. A wrist stays under
-50 degrees unless a hand carries the body. Arcs turn up to 57 degrees at speed, old films 73 and 77. Nobody
-pops. A good clip's quiet arm travels .15 of the busy one, the old wave's .12; its hips and head .1, the old .05.
+same code. Acting clips: planted feet drift up to 1.3 mm per metre of height, old films 4 to 6. A wrist stays
+under 50 degrees unless a hand carries the body. Outside fights arcs turn up to 57 degrees at speed, old films
+73 and 77. Nobody pops. A good clip's quiet arm travels .15 of the busy one, the old wave's .12; its hips and head .1, the old .05.
 They ask for a second look, they don't forbid.
 """
 import json
@@ -15,12 +15,12 @@ from itertools import groupby
 
 import bpy
 import numpy as np
-from mathutils import Vector
+from mathutils import Matrix, Quaternion, Vector
 
 
 SLIDE = 3       # mm per metre of height
-PAW = 8         # mm per metre, where the camera sees it enter
-SLEEVE = 25
+PAW = 12        # mm per metre the skin sits in a body, where the camera sees it enter
+ARM = 6         # the same for the middle of the forearm
 WRIST = 55      # degrees off the forearm
 DEAD = .13      # travel of one arm against the other, over two seconds
 STIFF = .08     # travel of hips and head against the busier arm
@@ -74,33 +74,65 @@ def _mask(points, w, h):
     return mask
 
 
-def _inside(points, bodies, seen):
-    """How deep the skin of a limb sits in a body, and whether the line where it enters is in view.
+AROUND = [Vector(v) for v in ((1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1))]
 
-    An elbow that sinks into a cheek from behind is normal on a plush figure, nobody can see it.
+
+def _within(body, p):
+    """Clothes are open shells: near a rim the closest face can't tell in from out. Most ways out must cross the skin."""
+    out = 0
+    for way in AROUND:
+        hit, _, normal, _ = body.ray_cast(p, way)
+        out += hit and normal.dot(way) > 0
+    return out >= 4
+
+
+def _inside(points, bodies, skin, seen):
+    """How deep points sit in a body, in mm, which one, and whether the camera sees where the limb enters it.
+
+    A paw resting behind a cheek is normal on a plush figure. The line where it goes in, in plain view, isn't.
     """
-    deepest, part, seam = 0., "", []
-    for name, body, low, high in bodies:
+    def gaps(points, body, low, high):
+        world, inverse = body.matrix_world, body.matrix_world.inverted()
         near = points[((points >= low - .03) & (points <= high + .03)).all(1)]
-        world = body.matrix_world
-        inverse = world.inverted()
         for vertex in near[::max(1, len(near)//96)]:
             v = Vector(vertex)
             p = inverse @ v
             ok, q, normal, _ = body.closest_point_on_mesh(p)
-            if not ok:
-                continue
-            gap = (v - world @ q).length
-            if (p-q).dot(normal) < 0:
-                if gap > deepest:
-                    deepest, part = gap, name
-            elif gap < .03:
-                seam.append(v)
-    visible = deepest > .012 and any(seen(v) for v in seam[::max(1, len(seam)//12)])
-    return deepest*1000, part, visible
+            if ok:
+                inside = (p-q).dot(normal) < 0 and _within(body, p)
+                yield (v - world @ q).length * (-1 if inside else 1), v
+    deepest, part, where = 0., "", None
+    for name, *body in bodies:
+        gap = -min((g for g, _ in gaps(points, *body)), default=0)
+        if gap > deepest:
+            deepest, part, where = gap, name, body
+    if deepest < .012:
+        return deepest*1000, part, False
+    seam = [v for g, v in gaps(skin, *where) if 0 < g < .03]
+    return deepest*1000, part, any(seen(v) for v in seam[::max(1, len(seam)//12)])
 
 
-def _sample(scene, rig, parts, w, h):
+def _support(scene, graph, ankle, own, origins):
+    """How far what a foot stands on has moved since the start, so that riding a van isn't sliding."""
+    at, down = ankle.copy(), Vector((0,0,-1))
+    for _ in range(6):
+        hit, where, _, _, obj, _ = scene.ray_cast(graph, at, down, distance=.4)
+        if not hit:
+            break
+        if obj.original not in own:
+            now = obj.matrix_world.normalized()
+            return now @ origins.setdefault(obj.name, now.inverted())
+        at = where + down*.002
+    return Matrix()
+
+
+def _clear(obj):
+    """Haze and light cones are meshes too, but nobody would say they cover a face."""
+    return any(n.type.startswith(("VOLUME", "PRINCIPLED_VOLUME", "BSDF_TRANSPARENT", "BSDF_GLASS"))
+               for slot in obj.material_slots if slot.material for n in slot.material.node_tree.nodes)
+
+
+def _sample(scene, rig, own, origins, parts, w, h):
     graph = bpy.context.evaluated_depsgraph_get()
     cam = scene.camera.evaluated_get(graph)
     view = cam.matrix_world.normalized().inverted()
@@ -119,13 +151,16 @@ def _sample(scene, rig, parts, w, h):
             p[f"{bone}.{s}"] = point(f"{bone}.{s}")
         p["hand."+s] = point("hand."+s, .35)
         p["toe."+s] = point("foot."+s, 1)
+        under = _support(scene, graph, p["foot."+s], own, origins).inverted()
+        for bone in ("foot", "toe"):
+            p[f"{bone}_on.{s}"] = under @ p[f"{bone}.{s}"]
     uv = {key: _project(matrix, np.asarray(p[key])) for key in DOTS}
     eye = cam.matrix_world.translation
     def blocker(at, slack):
         """What stands between the lens and a point, if anything drawn does."""
         ray = at - eye
-        hit, where, _, _, obj, _ = scene.ray_cast(graph, eye, ray.normalized(), distance=ray.length-slack)
-        return obj if hit and not obj.hide_render else None
+        hit, _, _, _, obj, _ = scene.ray_cast(graph, eye, ray.normalized(), distance=ray.length-slack)
+        return obj if hit and obj.visible_camera and not obj.hide_render and not _clear(obj) else None
     bodies, limbs, paws = [], {}, {}
     silhouette = np.zeros((h, w), bool)
     masks = {}
@@ -157,11 +192,13 @@ def _sample(scene, rig, parts, w, h):
             if side == "L" and "R" in paws:
                 obj, skin = paws["R"]
                 others = [*bodies, ("the other paw", obj, skin.min(0), skin.max(0))]
+            points = xyz
         else:
-            # The sleeve is sewn into the torso at the shoulder.
-            shoulder = p["upper_arm."+side]
-            xyz = xyz[_norm(xyz - np.array(shoulder)) > (shoulder-p["forearm."+side]).length*.85]
-        depth[key] = _inside(xyz, others, lambda v: not blocker(v, .035))
+            # Sleeves fold and rest against the body all the time. It looks wrong once the forearm's own
+            # middle is swallowed; the half near the elbow may tuck under the cheek or the armpit.
+            elbow, end = np.array(p["forearm."+side]), np.array(world @ bones["hand."+side].head)
+            points = np.linspace(elbow + (end-elbow)*.4, end, 5)
+        depth[key] = _inside(points, others, xyz, lambda v: not blocker(v, .035))
     for mask in masks.values():
         silhouette |= mask
 
@@ -176,9 +213,14 @@ def _sample(scene, rig, parts, w, h):
     gaze = turn @ Vector((math.tan(x), -1, math.tan(y))).normalized()
     miss = math.degrees(gaze.angle(to_cam))
     if miss > 25:
-        hit, _, _, _, obj, _ = scene.ray_cast(graph, at + gaze*.62, gaze, distance=12.)
-        if hit and obj.parent != rig and obj.dimensions.length < 8:
-            miss = 0.
+        # Looking near a thing reads as looking at it, a button is smaller than the error of an eye.
+        side = gaze.orthogonal().normalized()
+        for i in range(9):
+            ray = gaze if not i else (gaze + .16*(Quaternion(gaze, i*math.pi/4) @ side)).normalized()
+            hit, _, _, _, obj, _ = scene.ray_cast(graph, at + ray*.62, ray, distance=12.)
+            if hit and obj.original not in own and obj.dimensions.length < 8:
+                miss = 0.
+                break
     cover = blocker(at + forward*.7, .02) if forward.dot(to_cam) > .15 else None
     cover = cover.name.split("/")[-1] if cover else ""
     if cover.startswith(("Hand.", "Sleeve.")):
@@ -195,12 +237,20 @@ def _sample(scene, rig, parts, w, h):
                 expression=np.array([face.get(k, 0) for k in ("blink.L", "blink.R", "big_smile", "look_x", "look_y", "small_o")]))
 
 
+def _takes(frames):
+    """A figure that is somewhere else a frame later was moved behind a cut. Each stretch is judged alone."""
+    hips = np.array([f["points"]["hips"] for f in frames])
+    size = np.median(_norm(np.array([f["points"]["head"] for f in frames]) - hips))*2.1
+    jumps = np.flatnonzero(_norm(np.diff(hips, axis=0)) > .3*size) + 1
+    return [t for t in zip([0, *jumps], [*jumps, len(frames)]) if t[1] > t[0]]
+
+
 def _path(points):
     """Distance covered up to each frame."""
     return np.concatenate([[0], np.cumsum(_norm(np.diff(points, axis=0)))])
 
 
-def _review(st, name, frames, lead=True):
+def _review(st, name, frames, lead=True, first=0):
     fps, n = st.fps, len(frames)
     p = {k: np.array([f["points"][k] for f in frames]) for k in frames[0]["points"]}
     def series(k):
@@ -208,7 +258,7 @@ def _review(st, name, frames, lead=True):
     height = np.median(_norm(p["head"] - p["hips"])) * 2.1
     metrics, notes = {}, []
 
-    def note(score, mask, seconds, text, values=None, side=None):
+    def note(kind, score, mask, seconds, text, values=None, side=None):
         """One note for each stretch where mask holds. `values` fills {:.0f} with the stretch's worst."""
         mask = np.asarray(mask).copy()
         for i, j in list(_runs(~mask)):
@@ -218,8 +268,8 @@ def _review(st, name, frames, lead=True):
             if j-i < fps*seconds:
                 continue
             worst = 0 if values is None else float(np.max(values[i:j]))
-            notes.append(dict(actor=name, start=round(st.time(i+1), 3), end=round(min(st.end, st.time(j+1)), 3),
-                              score=score, value=round(worst, 1), side=side, text=text))
+            notes.append(dict(actor=name, start=round(st.time(first+i+1), 3), end=round(min(st.end, st.time(first+j+1)), 3),
+                              score=score, value=round(worst, 1), side=side, text=text, kind=kind))
 
     # Contacts.
     floor = min(p["foot."+s][:,2].min() for s in SIDES)
@@ -233,23 +283,23 @@ def _review(st, name, frames, lead=True):
             if j-i < .16*fps:
                 continue
             # A foot may swivel about its heel or its toes.
-            drift = min((v[i:j,:2] for v in (foot, toe)), key=lambda v: _norm(v-v[0]).max())
+            drift = min((p[k+s][i:j] for k in ("foot_on.", "toe_on.")), key=lambda v: _norm(v-v[0]).max())
             slid[i:j] = _norm(drift-drift[0]).max()*1000
             step = np.append(_norm(np.diff(drift, axis=0)), 0)
             moving[i:j] = step > .15*step.max()
         metrics[side+"_slide_mm"] = slid.max()
-        note(9, moving & (slid > SLIDE*height), 0, "{side} planted foot slides {value:.0f} mm", slid, side)
-        for mesh, part, limit in (("Hand.", "paw", PAW), ("Sleeve.", "arm", SLEEVE)):
+        note("slide", 9, moving & (slid > SLIDE*height), 0, "{side} planted foot slides {value:.0f} mm", slid, side)
+        for mesh, part, limit in (("Hand.", "paw", PAW), ("Sleeve.", "forearm", ARM)):
             depths = [f["inside"].get(mesh+s, (0, "", False)) for f in frames]
             mm = np.array([d if visible else 0 for d, _, visible in depths])
             metrics[f"{side}_{part}_inside_mm"] = max(d for d, *_ in depths)
             metrics[f"{side}_{part}_inside_seen_mm"] = mm.max()
             for body in {d[1] for d in depths if d[1]}:
                 here = np.array([d[1] == body for d in depths])
-                note(10+mm.max()/100, here & (mm > limit*height), 0, "{side} "+part+" {value:.0f} mm inside "+body, mm*here, side)
+                note("inside", 10+mm.max()/100, here & (mm > limit*height), 0, "{side} "+part+" {value:.0f} mm inside "+body, mm*here, side)
         bend = np.array([f["wrist"].get(s, 0) for f in frames])
         metrics[side+"_wrist_deg"] = bend.max()
-        note(9.5, bend > WRIST, .08, "{side} paw {value:.0f}° off its forearm", bend, side)
+        note("wrist", 9.5, bend > WRIST, .08, "{side} paw {value:.0f}° off its forearm", bend, side)
 
     # Approximate the support polygon by the segment between insteps plus a sole radius.
     a, b = feet
@@ -259,7 +309,7 @@ def _review(st, name, frames, lead=True):
     outside = _norm(ac - t[:,None]*ab) - .085*height
     standing = (np.maximum(p["foot.L"][:,2], p["foot.R"][:,2]) < floor+.006*height) & (p["hips"][:,2]-floor > .7*series("hip_rest"))
     metrics["outside_mm"] = np.maximum(0, outside*standing).max()*1000
-    note(7, standing & (outside > .012*height), .25, "weight {value:.0f} mm outside the feet", outside*1000)
+    note("balance", 7, standing & (outside > .012*height), .25, "weight {value:.0f} mm outside the feet", outside*1000)
 
     # What the camera gets.
     fill, edge, face, miss = map(series, ("fill", "edge", "face", "miss"))
@@ -270,14 +320,14 @@ def _review(st, name, frames, lead=True):
         travel = np.gradient(p["hips"], axis=0)*fps/height if n > 1 else np.zeros((n, 3))
         speed = _norm(travel)
         ahead = (speed > .15) & ((travel*series("gaze")).sum(1) > .75*speed)
-        note(4, fill < .055, .6, "small figure, under {value:.1f}% of the frame", fill*100)
-        note(5, read < .25, .8, "both paws lost against the body")
-        note(6, face < .15, .6, "face turned away from the camera")
-        note(3, (miss > 25) & (face >= .15) & ~ahead, 1, "eyes on nothing, {value:.0f}° off the lens", miss)
-        note(6, (edge < .025) & (fill < .4), .2, "head or a paw cut by the frame edge")
+        note("small", 4, fill < .055, .6, "small figure, under {value:.1f}% of the frame", fill*100)
+        note("paws lost", 5, read < .25, .8, "both paws lost against the body")
+        note("face", 6, face < .15, .6, "face turned away from the camera")
+        note("gaze", 3, (miss > 25) & (face >= .15) & ~ahead, 1, "eyes on nothing, {value:.0f}° off the lens", miss)
+        note("edge", 6, (edge < .035) & (fill < .5), .2, "head or a paw cut by the frame edge")
         covers = series("cover")
         for thing in set(covers) - {""}:
-            note(6, covers == thing, .4, f"face covered by {thing}")
+            note("covered", 6, covers == thing, .4, f"face covered by {thing}")
     if n < 3:
         return metrics, notes
 
@@ -300,22 +350,22 @@ def _review(st, name, frames, lead=True):
         return out
     if n > .65*fps:
         for k, side in enumerate(SIDES.values()):
-            note(8, spread((arm.max(0) > .24) & (arm.argmin(0) == k) & (ratio < DEAD)), 0,
+            note("dead arm", 8, spread((arm.max(0) > .24) & (arm.argmin(0) == k) & (ratio < DEAD)), 0,
                  "{side} arm dead while the other acts", side=side)
-        note(8, spread((arm.max(0) > .5) & (body < STIFF*arm.max(0))), 0, "only the arms act, hips and head are still")
+        note("dead body", 8, spread((arm.max(0) > .5) & (body < STIFF*arm.max(0))), 0, "only the arms act, hips and head are still")
     twin = _norm(arms[0]*[-1,1,1]-arms[1])
     moving = np.minimum(*(np.append(_norm(np.diff(v, axis=0)), 0) for v in arms))*fps
     window = min(n, round(.65*fps))
     busy = np.convolve(moving, np.ones(window)/window, "same") > .15
     metrics["twinned"] = np.mean((twin < .025) & busy)
-    note(6, (twin < .025) & busy, .5, "arms mirror each other")
+    note("twins", 6, (twin < .025) & busy, .5, "arms mirror each other")
     def bank(v):
         return np.degrees(np.arctan2(v[:,2], _norm(v[:,:2])))
     hip, shoulder = bank(p["thigh.L"]-p["thigh.R"]), bank(across)
     metrics["opposition"] = np.mean((hip*shoulder < 0) & (abs(hip-shoulder) > 2))
     metrics["hip_shoulder_deg"] = abs(hip-shoulder).max()
     if n >= 1.25*fps and arm.max() > .35:
-        note(4, np.full(n, abs(hip-shoulder).max() < 1), 0, "hips and shoulders never oppose")
+        note("parallel", 4, np.full(n, abs(hip-shoulder).max() < 1), 0, "hips and shoulders never oppose")
 
     # Spacing and arcs.
     speed, kinks, pops = np.zeros(n-1), 0, 0
@@ -333,8 +383,8 @@ def _review(st, name, frames, lead=True):
         kink = np.pad(np.degrees(np.arccos(cos.clip(-1, 1)))*fast, 1)
         pop = np.pad(step[1:-1] - 3*np.maximum(step[:-2], step[2:]), 1)
         kinks, pops = max(kinks, kink.max()), max(pops, pop.max())
-        note(7, kink > KINK, 0, label+" arc breaks by {value:.0f}°", kink)
-        note(8, pop > .065, 0, label+" pops {value:.0f} mm in one frame", step*height*1000)
+        note("arc", 7, kink > KINK, 0, label+" arc breaks by {value:.0f}°", kink)
+        note("pop", 8, pop > .065, 0, label+" pops {value:.0f} mm in one frame", step*height*1000)
     metrics.update(kink_deg=kinks, pop=pops)
     alive = np.maximum(speed, _norm(np.diff(series("expression"), axis=0))*fps*.05)
     held = speed < .09
@@ -345,7 +395,7 @@ def _review(st, name, frames, lead=True):
         frozen = np.zeros(n, bool)
         for i in np.flatnonzero(still < FROZEN):
             frozen[i:i+length+1] = True
-        note(6, frozen, 0, "frozen, not even a breath")
+        note("frozen", 6, frozen, 0, "frozen, not even a breath")
     metrics.update(held=held.mean(), peak_heights_s=speed.max())
     # Acting in place wants a drawing the eye can rest on.
     unsettled = np.ones(n, bool)
@@ -354,7 +404,7 @@ def _review(st, name, frames, lead=True):
             unsettled[i:j+1] = False
     far = _norm(p["hips"][-1]-p["hips"][0]) > .3*height
     if speed.max() > .2 and not far:
-        note(4, unsettled, 2.5, "no pose settles")
+        note("restless", 4, unsettled, 2.5, "no pose settles")
     length = round(.7*fps)
     if len(speed) >= length and not far:
         windows = np.lib.stride_tricks.sliding_window_view(speed, length)
@@ -363,7 +413,7 @@ def _review(st, name, frames, lead=True):
         even = np.zeros(n, bool)
         for i in np.flatnonzero((windows.mean(1) > .12) & (cv < EVEN)):
             even[i:i+length+1] = True
-        note(5, even, 0, "even spacing, floats")
+        note("even", 5, even, 0, "even spacing, floats")
     return {k: round(float(v), 4) for k, v in metrics.items()}, notes
 
 
@@ -371,7 +421,7 @@ def _say(note, side=None, value=None):
     """The words of a note, for one side or both."""
     text = note["text"].format(side=side or note["side"], value=value or note["value"])
     if text.startswith("both"):
-        for one, many in ((" paw", " paws"), (" arm ", " arms "), (" foot slides", " feet slide"), ("its forearm", "their forearms")):
+        for one, many in ((" paw ", " paws "), ("orearm ", "orearms "), (" arm ", " arms "), (" foot slides", " feet slide"), ("its forearm", "their forearms")):
             text = text.replace(one, many)
     return text
 
@@ -398,15 +448,16 @@ def _when(m):
 
 
 def _lines(notes, names):
-    """The same fault again and again is one line with several times."""
+    """One line for each kind of fault: the worst, then when else it happens."""
     kinds = {}
     for m in notes:
-        kinds.setdefault((m["actor"], m["side"], m["text"]), []).append(m)
-    for (actor, side, _), same in kinds.items():
-        worst = max(same, key=lambda m: m["value"])
-        times = [_when(m) for m in sorted(same, key=lambda m: m["start"])]
-        more = f" and {len(times)-4} more" if len(times) > 4 else ""
-        yield ", ".join(times[:4]) + more + " s  " + (actor+"  " if names > 1 else "") + worst["message"]
+        kinds.setdefault((m["actor"], m["kind"]), []).append(m)
+    for (actor, _), same in kinds.items():
+        worst, *rest = sorted(same, key=lambda m: -m["value"])
+        times = [m for m in sorted(rest, key=lambda m: m["start"]) if m["start"] > worst["end"] or m["end"] < worst["start"]]
+        times = list(dict.fromkeys(map(_when, times)))
+        also = f"  (also {', '.join(times[:3])}{f' and {len(times)-3} more' if len(times) > 3 else ''})" if times else ""
+        yield f"{_when(worst)} s  " + (actor+"  " if names > 1 else "") + worst["message"] + also
 
 
 def _strip(rows, path, notes):
@@ -473,20 +524,24 @@ def review(st, out):
     aspect = st.size[0]/st.size[1]
     h = round(min(250,216/aspect))
     rows = {a.name: [] for a in actors}
+    origins = {}
     for f in range(1, st.scene.frame_end+1):
         st.scene.frame_set(f)
         for actor, parts in actors.items():
-            sample = _sample(st.scene, actor, parts, round(h*aspect), h)
+            sample = _sample(st.scene, actor, {actor, *actor.children_recursive}, origins, parts, round(h*aspect), h)
             sample["time"] = st.time(f)
             rows[actor.name].append(sample)
-    # Extras in a crowd are judged for how they move, only the biggest figures for how they're framed.
+    # Extras in a crowd are judged for how they move, only the biggest figure for how it's framed.
     size = {name: np.median([f["fill"] for f in frames]) for name, frames in rows.items()}
     report, issues = {}, []
     for name, frames in rows.items():
-        report[name], notes = _review(st, name, frames, size[name] >= .5*max(size.values()))
-        issues += _merge(notes)
+        report[name] = []
+        for i, j in _takes(frames):
+            metrics, notes = _review(st, name, frames[i:j], size[name] == max(size.values()), i)
+            report[name].append({"from": round(st.time(i+1), 3), "to": round(st.time(j+1), 3)} | metrics)
+            issues += _merge(notes)
     issues.sort(key=lambda m: -m["score"])
-    plain = [{k: m[k] for k in ("actor", "start", "end", "score", "value", "message")} for m in issues]
+    plain = [{k: m[k] for k in ("actor", "kind", "start", "end", "score", "value", "message")} for m in issues]
     (out/"curves.json").write_text(json.dumps(dict(fps=st.fps, actors=report, issues=plain), indent=2)+"\n")
     _strip(rows, out/"curves.png", issues)
     lines = list(_lines(issues, len(rows)))
