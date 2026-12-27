@@ -27,7 +27,7 @@
     "palette": "organic",
     "key": "Low sun through a barred window; then the desk lamp",
     "musicSource": "generated: ACE-Step 1.5 on this Mac, mixed with the room's sounds into assets/mix.wav",
-    "musicBrief": "Warm homely sunlit parlor quartet in G major (nylon guitar, upright piano, double bass, brushes, clarinet) from the table's record player; stops as the crash throws the record off its player, is back on the undo, floats drumless and wide without gravity, thins to one held G4 at night, resolves on beat 31",
+    "musicBrief": "Warm homely sunlit parlor quartet in G major (nylon guitar, upright piano, double bass, brushes, clarinet) from the table's record player; stops as the crash throws the record off its player, is back on the undo, floats drumless and wide without gravity, thins to one held G4 at night, resolves on beat 29",
     "voice": "none",
     "signatureSound": "The vinyl record wobbling faster and faster on its rim until it lies flat, then rewinding backwards on undo",
     "signatureVisual": "The table's things floating in sunlight round one wobbling ball of coffee",
@@ -158,48 +158,49 @@
         "note": "Everything leaves the table"
       },
       "audio": {
-        "note": "Soft breath 450, crossfade into drumless floating tune 450-780"
+        "note": "Soft breath 450, crossfade into drumless floating tune 450-720"
       }
     },
     {
       "id": "sunshine.off",
-      "at": "7:3",
+      "at": "7:1",
       "visual": {
         "kind": "cut",
         "text": "room.sunshine()",
         "note": "Night; the lamp is on"
       },
       "audio": {
-        "note": "Soft switch 780, thins to held G4 note, night room + lamp hum 780-1110"
+        "note": "Soft switch 720, thins to held G4 note, night room + lamp hum 720-1110"
       }
     },
     {
       "id": "gravity.typed",
-      "at": "8:1",
+      "at": "7:3",
       "visual": {
         "kind": "type",
         "text": "room.gravity()",
-        "note": "Fourteen keys, the last at 15.2 s"
+        "note": "Fourteen keys, the last at 14.2 s"
       }
     },
     {
       "id": "landed",
-      "at": "8:4",
+      "at": "8:2",
       "visual": {
         "kind": "land",
         "note": "All on the table at once"
       },
       "audio": {
-        "note": "One round thump 930 + small settles 934-969 + final G major chord & closing phrase ringing out with crackle"
+        "note": "One round thump 870 + small settles 874-909 + final G major chord & closing phrase ringing out with crackle"
       }
     },
     {
       "id": "name",
-      "at": "8:4",
+      "at": "8:2",
       "visual": {
         "kind": "name",
-        "text": "a film studio, written in Blood",
-        "where": "github.com/Chinteyley/Cuelight"
+        "text": "Make films by writing code",
+        "where": "github.com/Chinteyley/Cuelight",
+        "made": "Open source, in the Blood language"
       }
     }
   ]

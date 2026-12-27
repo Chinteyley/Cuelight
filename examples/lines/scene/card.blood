@@ -8,8 +8,8 @@ const TABLE: u64 = 1
 const GRAVITY: u64 = 2
 const MUSIC: u64 = 3
 
-/// How long a line is marked before it goes. The first one longer: nobody knows the game yet.
-fn marked(line: u64) -> f64 { if line == TABLE { 0.3 } else { 0.1 } }
+/// How long a line is marked before it goes: long enough to be seen by someone watching the room.
+const MARKED: f64 = 0.35
 const CARD: draw.Rect = draw.Rect { x: 60.0, y: 900.0, w: 960.0, h: 390.0 }
 const LETTER: f64 = 64.0
 const STEP: f64 = 84.0
@@ -26,7 +26,7 @@ fn typed(t: f64) -> u64 { let n: u64 = 0; for k in KEYS { if t + 0.0001 >= k { n
 /// Which line the cursor is on, and since when.
 fn cursor(t: f64) -> Option<(u64, f64)> {
     let at_: Option<(u64, f64)> = .None
-    for s in [(OPENS, TABLE), (10.3, GRAVITY), (16.0, SUNSHINE), (17.10, GRAVITY)] { if t >= s.0 { at_ = .Some((s.1, s.0)) } }
+    for s in [(OPENS, TABLE), (10.3, GRAVITY), (15.9, SUNSHINE), (17.10, GRAVITY)] { if t >= s.0 { at_ = .Some((s.1, s.0)) } }
     at_
 }
 
@@ -51,7 +51,7 @@ pub fn card(mut c: draw.Canvas, t: f64) needs { draw.Stage } {
         let wide = draw.Stage.layout(LINES[i], face, 0.0, .Left).width()
         let here = t < off || t >= on
         let shown: u64 = if here { LINES[i].len() } else if i == GRAVITY { typed(t) } else { 0 }
-        if t >= off - marked(i) && t < off { c.round(draw.rect(LEFT - 10.0, y + 4.0, wide + 20.0, STEP - 8.0), 10.0, draw.ink(band)) }
+        if t >= off - MARKED && t < off { c.round(draw.rect(LEFT - 10.0, y + 4.0, wide + 20.0, STEP - 8.0), 10.0, draw.ink(band)) }
         let x = 0.0
         if shown > 0 {
             let some = LINES[i][0..shown].clone()
@@ -101,7 +101,7 @@ fn undo_key(mut c: draw.Canvas, t: f64) needs { draw.Stage } {
 }
 
 /// The words over the picture: what the film is, at the start, and whose it is, at the end.
-pub fn words(mut c: draw.Canvas, t: f64, claim: str, what: str, where_: str) needs { draw.Stage } {
+pub fn words(mut c: draw.Canvas, t: f64, claim: str, what: str, made: str, where_: str) needs { draw.Stage } {
     let out = ramp(t, OPENS + 1.95, OPENS + 2.2)
     if out < 1.0 {
         let face = draw.font("system", 92.0, weight: 700.0, tracking: -0.02, leading: 1.08)
@@ -109,7 +109,8 @@ pub fn words(mut c: draw.Canvas, t: f64, claim: str, what: str, where_: str) nee
     }
     let k = ramp(t, 20.35, 20.8)
     if k > 0.0 {
-        let _ = c.text(what, 540.0, 1168.0, draw.font("system", 58.0, weight: 600.0, tracking: -0.01), draw.ink(draw.hex(0xFFF1DC, k)), .Center)
-        let _ = c.text(where_, 540.0, 1244.0, draw.font("mono", 42.0, weight: 500.0), draw.ink(draw.hex(0xFFF1DC, 0.86 * k)), .Center)
+        let _ = c.text(what, 540.0, 1112.0, draw.font("system", 66.0, weight: 700.0, tracking: -0.015), draw.ink(draw.hex(0xFFF1DC, k)), .Center)
+        let _ = c.text(made, 540.0, 1184.0, draw.font("system", 42.0, weight: 500.0), draw.ink(draw.hex(0xFFF1DC, 0.92 * k)), .Center)
+        let _ = c.text(where_, 540.0, 1256.0, draw.font("mono", 42.0, weight: 500.0), draw.ink(draw.hex(0xFFF1DC, 0.86 * k)), .Center)
     }
 }

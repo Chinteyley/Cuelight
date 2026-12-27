@@ -2,11 +2,11 @@
 /// here from [[Motion]] (where things are), [[eye]] (where from), the set, and the card over it.
 namespace scene
 
-struct Lines { cue: cues.Cue, open: cues.Event, motion: Motion, claim: str, what: str, where_: str }
+struct Lines { cue: cues.Cue, open: cues.Event, motion: Motion, claim: str, what: str, made: str, where_: str }
 
 /// Works the fall and the floating out once, and looks up every word.
 fn setup(move f: film.Film) -> Lines fails { cues.Error } {
-    Lines { motion: Motion.new(), claim: f.words("open")?, what: f.words("name")?, where_: f.words("name", "where")?, open: f.cue.event("open")?, cue: f.cue }
+    Lines { motion: Motion.new(), claim: f.words("open")?, what: f.words("name")?, made: f.words("name", "made")?, where_: f.words("name", "where")?, open: f.cue.event("open")?, cue: f.cue }
 }
 
 /// The room at a second of the story.
@@ -70,7 +70,7 @@ fn paint(s: Lines, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage, world.
     c.image(picture, draw.rect(0.0, 0.0, c.w, c.h))
     let t = since_open(s.cue.since(kit.crisp(at), s.open))
     steam(mut c, t)
-    words(mut c, t, s.claim, s.what, s.where_)
+    words(mut c, t, s.claim, s.what, s.made, s.where_)
     card(mut c, t)
 }
 

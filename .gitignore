@@ -17,6 +17,7 @@ node_modules/
 /examples/*/*
 !/examples/*/README.md
 !/examples/*/cues.json
+!/examples/*/*.jpg
 !/examples/*/scene/
 !/examples/*/assets/
 /examples/*/assets/*

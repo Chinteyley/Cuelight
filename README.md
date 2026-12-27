@@ -1,5 +1,7 @@
 # Cuelight
 
+[![Four moments of one film: a sunny table, everything on the floor, everything floating, and the name Cuelight in lamplight](examples/lines/lines.jpg)](examples/lines)
+
 Drop-in viral launch & hackathon video toolkit for agents. One native program draws 2D and path-traced 3D, composes and masters the sound, renders, and checks the finished film, all from one cue sheet. It is written in [Blood](https://github.com/anomalyco/blood) and draws on the GPU: no browser and no Blender.
 
 ## Install & Verify
@@ -21,6 +23,7 @@ done
 ln -sfn ~/code/launch/studio/cue ~/.local/bin/cue   # must be on PATH; builds itself on first use
 
 cue doctor
+cue render ~/code/launch/examples/lines   # the film above, from its code: about 20 minutes on an M-series Mac
 ```
 
 Cuelight used to be called Launch Studio. `studio/launch` still runs it, and the folder, `LAUNCH_*` settings and `~/.config/launch` keep that name so nothing you have moves.
@@ -74,6 +77,7 @@ cue act dance.bvh --from 4 --to 8 -o <dir>/assets/dance.act
 - `skills/x-post/` — companion human-voice X post writer
 - `studio/` — the engine: `cues`, `audio`, `draw` (2D canvas and video), `world` (3D), `kit` (ready-made parts), `film`, `qa`, `cli`; rules for working on it are in `studio/AGENTS.md`
 - `engine/` — the older browser engine, kept for films that have `assets/scene.js`, and the Python scripts both use
+- `examples/lines/` — the launch film above: its cue sheet, its scene and its sound
 - `films/`, `studies/` — generated film workspaces and reference studies (local only, ignored by git)
 
 ## License

@@ -202,7 +202,7 @@ fn mug(mut s: world.Scene, place: world.Place) needs { world.World } {
 }
 
 /// Coffee with the sun in it: dark where it is deep, amber and clear at the rim.
-priv fn brew() -> world.Material { world.Material { color: draw.hex(0xCB9A6C), rough: 0.02, ior: 1.17, shine: 1.0, wear: 0.0, clear: 0.84, absorb: math.Vec3.new(9.0, 15.0, 24.0) } }
+priv fn brew() -> world.Material { world.Material { color: draw.hex(0xCB9A6C), rough: 0.02, ior: 1.17, shine: 1.0, wear: 0.0, clear: 0.84, absorb: math.Vec3.new(17.0, 30.0, 46.0) } }
 
 fn coffee(mut s: world.Scene, place: world.Place, how: Pose) needs { world.World } {
     if how.loose < 0.5 {
