@@ -1,0 +1,619 @@
+/// Where everything is at any moment. All of it is worked out once, in the film's setup ([[Motion.new]]), and only
+/// read after that, so every frame is the same however it is reached. Seconds are the story's: the film opens
+/// [[OPENS]] seconds into it, and nothing but [[since_open]] knows that.
+///
+/// The film deletes calls of `room` and brings some back; these are the moments, in frames at 60 a second.
+namespace scene
+
+/// What the film leaves out at the front: seven beats. Beats below are the film's.
+pub const OPENS: f64 = 3.5
+/// The story's second at a second of the film.
+pub fn since_open(film: f64) -> f64 { film + OPENS }
+
+pub const TABLE_OFF: f64 = 6.0       // beat 5
+/// Three frames in which nothing has noticed yet.
+pub const LET_GO: f64 = 6.05
+pub const ALL_LIES: f64 = 8.0        // beat 9
+pub const UNDO: f64 = 8.5            // beat 10
+pub const UNDONE: f64 = 9.5          // beat 12
+pub const GRAVITY_OFF: f64 = 11.0    // beat 15
+pub const SUN_OFF: f64 = 16.5        // beat 26
+/// The last bracket is typed, and gravity is back at once; what floats needs this long to come down.
+pub const GRAVITY_ON: f64 = 18.7
+pub const LANDED: f64 = 19.0         // beat 31
+
+const G: f64 = 9.81
+const FALLING: f64 = 1.95            // ALL_LIES - LET_GO
+const LYING: f64 = 2.45              // UNDO - LET_GO: only the balloon still moves in the last half second
+
+// --- small vectors ---------------------------------------------------------------------------
+
+fn add(a: (f64, f64, f64), b: (f64, f64, f64)) -> (f64, f64, f64) { (a.0 + b.0, a.1 + b.1, a.2 + b.2) }
+fn sub(a: (f64, f64, f64), b: (f64, f64, f64)) -> (f64, f64, f64) { (a.0 - b.0, a.1 - b.1, a.2 - b.2) }
+fn mul(a: (f64, f64, f64), k: f64) -> (f64, f64, f64) { (a.0 * k, a.1 * k, a.2 * k) }
+fn dot(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 { a.0 * b.0 + a.1 * b.1 + a.2 * b.2 }
+fn len(a: (f64, f64, f64)) -> f64 { std.f64.sqrt(dot(a, a)) }
+fn unit(a: (f64, f64, f64)) -> (f64, f64, f64) { let l = len(a); if l < 1e-12 { (0.0, 1.0, 0.0) } else { mul(a, 1.0 / l) } }
+fn mix(a: f64, b: f64, k: f64) -> f64 { a + (b - a) * k }
+fn mix3(a: (f64, f64, f64), b: (f64, f64, f64), k: f64) -> (f64, f64, f64) { add(mul(a, 1.0 - k), mul(b, k)) }
+fn v3(a: (f64, f64, f64)) -> math.Vec3 { math.Vec3.new(a.0.to_f32(), a.1.to_f32(), a.2.to_f32()) }
+fn p3(a: math.Vec3) -> (f64, f64, f64) { (a.x.to_f64(), a.y.to_f64(), a.z.to_f64()) }
+fn middle(p: world.Place) -> (f64, f64, f64) { p3(p.m.translation) }
+/// 0 to 1 between two seconds, starting and ending at rest.
+fn ramp(t: f64, a: f64, b: f64) -> f64 { let k = std.f64.clamp((t - a) / (b - a), 0.0, 1.0); k * k * (3.0 - 2.0 * k) }
+/// The same thing somewhere else, turned by `degrees` about a line through its middle.
+fn turned(p: world.Place, axis: (f64, f64, f64), degrees: f64, to: (f64, f64, f64)) -> world.Place {
+    let r = math.Transform.from_axis_angle(v3(unit(axis)), (degrees * std.f64.PI / 180.0).to_f32())
+    let m = r.mul(p.m)
+    m.translation = v3(to)
+    world.Place { m }
+}
+
+// --- the fall --------------------------------------------------------------------------------
+
+/// How a thing is let go, and how it runs out: from `from` seconds of the fall on its way is walked slower and
+/// slower, `over` seconds of it in all, which is what rolling costs. `rock` is the mug's handle reaching the floor. What is light notices `late`
+/// seconds after the player that nothing holds it, so the knocks can be counted.
+@derive(Copy)
+struct Drop { thing: Thing, speed: (f64, f64, f64), spin: (f64, f64, f64), bounce: f64, grip: f64, from: f64 = 9.0, over: f64 = 1.0, rock: f64 = 0.0, late: f64 = 0.0 }
+
+const DROPS: [Drop; 8] = [
+    Drop { thing: .Player, speed: (0.04, 0.0, -0.10), spin: (16.0, 10.0, -34.0), bounce: 0.22, grip: 0.6 }
+    Drop { thing: .Mug, speed: (0.18, 0.0, 0.16), spin: (60.0, 0.0, -100.0), bounce: 0.45, grip: 0.35, from: 0.95, over: 0.2, rock: 0.05, late: 0.2167 }
+    Drop { thing: .Marble1, speed: (-0.24, 0.0, 0.10), spin: (0.0, 0.0, 0.0), bounce: 0.46, grip: 0.3, from: 1.2, over: 0.55, late: 0.1333 }
+    Drop { thing: .Marble2, speed: (0.30, 0.0, 0.02), spin: (0.0, 0.0, 0.0), bounce: 0.52, grip: 0.3, from: 1.35, over: 0.45, late: 0.1500 }
+    Drop { thing: .Marble3, speed: (-0.15, 0.0, -0.10), spin: (0.0, 0.0, 0.0), bounce: 0.50, grip: 0.3, from: 1.2, over: 0.4, late: 0.1750 }
+    Drop { thing: .BookLow, speed: (0.10, 0.0, -0.02), spin: (-20.0, -14.0, -30.0), bounce: 0.12, grip: 0.7, late: 0.0500 }
+    Drop { thing: .BookHigh, speed: (0.16, 0.0, 0.42), spin: (56.0, 60.0, -34.0), bounce: 0.18, grip: 0.7, late: 0.0667 }
+    Drop { thing: .Lamp, speed: (-0.14, 0.0, 0.10), spin: (26.0, -10.0, 76.0), bounce: 0.20, grip: 0.6, late: 0.1000 }
+]
+
+/// A cylinder's axis is y here and z in [[world.fall]].
+fn solid_of(t: Thing) -> (world.Solid, f64) {
+    match t.body() {
+        .Block { w, h, d } => (.Box { w, h, d }, w * h * d)
+        // The lamp is no rolling pin: its shade and foot hold it where it lies
+        .Cylinder { r, h } => if t == .Lamp { (.Box { w: 0.164, h, d: 0.164 }, 0.164 * 0.164 * h) } else { (.Disc { r, h }, std.f64.PI * r * r * h) }
+        .Ball { r } => (.Ball { r }, 4.18879 * r * r * r)
+    }
+}
+fn is_disc(t: Thing) -> bool { t == .Mug }
+
+fn drop_all() -> world.Fall {
+    let bodies: Vec<world.Body> = []
+    for d in DROPS {
+        let (solid, volume) = solid_of(d.thing)
+        let from = d.thing.rest()
+        bodies.push(world.Body { solid, from: if is_disc(d.thing) { from.pitch(-90.0) } else { from }, speed: d.speed, spin: d.spin, bounce: d.bounce, grip: d.grip, density: d.thing.kilos() / volume })
+    }
+    // The wall of the room, for whatever rolls that way
+    bodies.push(world.Body { solid: .Box { w: 5.0, h: 1.0, d: 0.5 }, from: world.at(0.0, 0.5, WALL - 0.25), density: 1e6, bounce: 0.6 })
+    world.fall(bodies, LYING)
+}
+
+/// Seconds of the fall as a thing that runs out has them.
+fn Drop.worn(d: Drop, u: f64) -> f64 {
+    if u <= d.from { return u }
+    let s = (u - d.from) / d.over
+    d.from + d.over * (1.0 - std.f64.exp(-s)) + d.rock * std.f64.exp(-1.6 * s) * std.f64.sin(4.0 * s) * ramp(s, 0.0, 0.8)
+}
+
+// --- the record on its edge ------------------------------------------------------------------
+
+const EDGE: f64 = 0.140
+/// The player hits the floor and throws the record off; it comes down on its edge.
+const THROWN: f64 = 0.375
+const ON_EDGE: f64 = 0.630
+const RECORD_RATE: f64 = 480.0
+
+/// A coin on the floor: where it touches, where it is heading, how far it stands up (90 is upright), and how
+/// far it has rolled. Rolling joins them, so none can cheat.
+@derive(Copy)
+struct Rolling { x: f64, z: f64, head: f64, up: f64, roll: f64 }
+
+fn Rolling.place(r: Rolling) -> world.Place {
+    let (c, s) = (std.f64.cos(r.head), std.f64.sin(r.head))
+    let up = r.up * std.f64.PI / 180.0
+    // From the touching point to the middle: inward along the floor, and up
+    let inward: (f64, f64, f64) = (-s, 0.0, c)
+    let spoke = add(mul(inward, std.f64.cos(up)), (0.0, std.f64.sin(up), 0.0))
+    let along: (f64, f64, f64) = (c, 0.0, s)
+    let face: (f64, f64, f64) = unit((spoke.1 * along.2 - spoke.2 * along.1, spoke.2 * along.0 - spoke.0 * along.2, spoke.0 * along.1 - spoke.1 * along.0))
+    let flip = if face.1 < 0.0 { -1.0 } else { 1.0 }
+    let n = mul(face, flip)
+    let at_ = add((r.x, 0.0, r.z), add(mul(spoke, EDGE), mul(n, 0.0012)))
+    // Its own x and z lie in the disc and turn with the rolling
+    let q = r.roll
+    let ex = add(mul(along, std.f64.cos(q)), mul(spoke, std.f64.sin(q)))
+    let ez: (f64, f64, f64) = (ex.1 * n.2 - ex.2 * n.1, ex.2 * n.0 - ex.0 * n.2, ex.0 * n.1 - ex.1 * n.0)
+    world.Place { m: math.Transform.from_cols(v3(ex), v3(n), v3(ez), v3(at_)) }
+}
+
+/// Lands at `at`, heading `head` radians (0 is right, a quarter turn is toward us), rolls `over` seconds and lies
+/// down exactly as `FALLING` ends.
+@derive(Copy)
+struct Roll { x: f64, z: f64, head: f64, speed: f64, over: f64 }
+const ROLL: Roll = Roll { x: -0.36, z: 0.185, head: 0.20, speed: 1.15, over: 0.42 }
+
+fn roll_out(how: Roll) -> Vec<Rolling> {
+    let out: Vec<Rolling> = []
+    let r = Rolling { x: how.x, z: how.z, head: how.head, up: 83.0, roll: 0.0 }
+    let n = ((FALLING - ON_EDGE) * RECORD_RATE).to_u64()
+    let h = 1.0 / RECORD_RATE
+    let whole = FALLING - ON_EDGE
+    for i in 0..=n {
+        let t = i.to_f64() * h
+        let k = std.f64.clamp((t - how.over) / (whole - how.over), 0.0, 1.0)
+        // It leans in as it slows, and then goes round on its rim, the flatter the faster
+        let first = mix(83.0, 60.0, ramp(t, 0.0, how.over) * 0.5 + 0.5 * std.f64.clamp(t / how.over, 0.0, 1.0))
+        r.up = if t < how.over { first } else { 60.0 * std.f64.pow(1.0 - k, 0.62) }
+        let up = std.f64.max(r.up, 2.2) * std.f64.PI / 180.0
+        let round = std.f64.sqrt(4.0 * G / (EDGE * std.f64.sin(up)))
+        let speed = mix(how.speed, 0.75, std.f64.clamp(t / how.over, 0.0, 1.0))
+        let curve = G / std.f64.tan(up) / speed
+        let b = ramp(t, how.over * 0.55, how.over * 1.25)
+        out.push(r)
+        let turn = mix(curve, round, b)
+        let go = mix(speed, turn * EDGE * std.f64.cos(up), b)
+        r.head += turn * h
+        r.x += go * std.f64.cos(r.head) * h
+        r.z += go * std.f64.sin(r.head) * h
+        r.roll -= go / EDGE * h
+    }
+    out
+}
+
+fn between(a: world.Place, b: world.Place, k: f64) -> world.Place { a.toward(b, k) }
+
+// --- floating --------------------------------------------------------------------------------
+
+/// The way of one thing without gravity. It goes through `there` and `then`, and is over its own place again,
+/// `above` metres up, when gravity comes back. It turns evenly about one line, whole turns in all, so that it
+/// stands as it stood when it lands. `wakes` is how many seconds it takes to turn at its full speed. What lies on
+/// another thing comes `late` metres behind it.
+@derive(Copy)
+struct Way { thing: Thing, off: f64, there: (f64, f64, f64), then: (f64, f64, f64), above: f64, axis: (f64, f64, f64), wakes: f64, turns: f64 = 1.0, late: f64 = 0.0 }
+
+const WAYS: [Way; 9] = [
+    // What is heavy goes last and least
+    Way { thing: .Player, off: 0.030, there: (-0.02, 1.02, -0.03), then: (-0.01, 1.07, -0.02), above: 0.38, axis: (0.17, 0.97, 0.10), wakes: 2.8 }
+    Way { thing: .Record, off: 0.120, there: (0.00, 1.33, 0.03), then: (0.05, 1.39, 0.04), above: 0.46, axis: (0.86, 0.10, -0.42), wakes: 1.6, late: 0.08 }
+    Way { thing: .Mug, off: 0.140, there: (0.25, 1.03, 0.28), then: (0.27, 1.08, 0.22), above: 0.42, axis: (0.35, 0.12, 0.93), wakes: 0.8 }
+    // Past the lens, the sun in it
+    Way { thing: .Marble1, off: 0.130, there: (-0.45, 1.34, 1.50), then: (0.17, 1.37, 1.46), above: 0.45, axis: (0.5, 0.2, 0.8), wakes: 0.5 }
+    Way { thing: .Marble2, off: 0.240, there: (-0.20, 1.40, 0.26), then: (-0.24, 1.46, 0.22), above: 0.46, axis: (0.1, 0.9, 0.2), wakes: 0.5 }
+    Way { thing: .Marble3, off: 0.340, there: (-0.10, 1.15, 0.36), then: (-0.06, 1.20, 0.38), above: 0.47, axis: (0.9, 0.2, 0.1), wakes: 0.5 }
+    Way { thing: .BookLow, off: 0.085, there: (0.47, 1.10, -0.20), then: (0.43, 1.14, -0.19), above: 0.36, axis: (0.52, 0.80, -0.28), wakes: 3.4 }
+    Way { thing: .BookHigh, off: 0.110, there: (-0.10, 1.585, -0.22), then: (-0.17, 1.59, -0.28), above: 0.49, axis: (-0.62, 0.35, 0.70), wakes: 1.2, late: 0.13 }
+    // Down in front of the others by night, its open end toward them: see [[lamp_turn]]
+    Way { thing: .Lamp, off: 0.060, there: (-0.37, 1.17, 0.08), then: (-0.29, 1.17, 0.36), above: 0.47, axis: (0.65, 0.0, -0.76), wakes: 1.9 }
+]
+const THERE: f64 = 13.7
+const THEN: f64 = 16.4
+
+fn glide_speed(k: u64, at_: [f64; 4], p: [(f64, f64, f64); 4], v0: (f64, f64, f64), v3_: (f64, f64, f64)) -> (f64, f64, f64) {
+    if k == 0 { return v0 }
+    if k == 3 { return v3_ }
+    let (a, b) = (at_[k] - at_[k - 1], at_[k + 1] - at_[k])
+    mul(add(mul(sub(p[k], p[k - 1]), b / a), mul(sub(p[k + 1], p[k]), a / b)), 1.0 / (a + b))
+}
+
+/// A smooth way through four points at given seconds, leaving and arriving at given speeds.
+fn glide(t: f64, at_: [f64; 4], p: [(f64, f64, f64); 4], v0: (f64, f64, f64), v3_: (f64, f64, f64)) -> (f64, f64, f64) {
+    if t <= at_[0] { return p[0] }
+    if t >= at_[3] { return p[3] }
+    let i: u64 = 0
+    while i < 2 && t > at_[i + 1] { i += 1 }
+    let (a, b) = (glide_speed(i, at_, p, v0, v3_), glide_speed(i + 1, at_, p, v0, v3_))
+    let h = at_[i + 1] - at_[i]
+    let u = (t - at_[i]) / h
+    hermite(p[i], p[i + 1], a, b, u, h)
+}
+
+/// From `p` to `q` in `h` seconds with the speeds `a` and `b` at the ends, `u` of the way.
+fn hermite(p: (f64, f64, f64), q: (f64, f64, f64), a: (f64, f64, f64), b: (f64, f64, f64), u: f64, h: f64) -> (f64, f64, f64) {
+    let (u2, u3) = (u * u, u * u * u)
+    add(add(mul(p, 2.0 * u3 - 3.0 * u2 + 1.0), mul(a, h * (u3 - 2.0 * u2 + u))), add(mul(q, 3.0 * u2 - 2.0 * u3), mul(b, h * (u3 - u2))))
+}
+
+const COMING: f64 = 0.3              // LANDED - GRAVITY_ON
+/// The speed something needs when gravity returns to be down in time from `above`.
+fn parting(above: f64) -> f64 { (0.5 * G * COMING * COMING - above) / COMING }
+
+fn Way.middle(w: Way, rest: (f64, f64, f64), t: f64) -> (f64, f64, f64) {
+    if t <= GRAVITY_OFF { return rest }
+    // The balloon doesn't fall
+    let v = if w.thing == .Balloon { 0.0 } else { parting(w.above - w.late) }
+    let over = add(rest, (0.0, w.above, 0.0))
+    if t > GRAVITY_ON { let s = t - GRAVITY_ON; return add(rest, (0.0, std.f64.max(w.above + v * s - 0.5 * G * s * s, 0.0), 0.0)) }
+    glide(t, [GRAVITY_OFF, THERE, THEN, GRAVITY_ON], [rest, w.there, w.then, over], (0.0, w.off, 0.0), (0.0, v, 0.0))
+}
+
+/// Degrees it has turned: slowly under way, evenly after that, and never stopping before the table does it.
+fn Way.turn(w: Way, t: f64) -> f64 {
+    if w.thing == .Lamp { return lamp_turn(t) }
+    let s = std.f64.clamp(t - GRAVITY_OFF, 0.0, LANDED - GRAVITY_OFF)
+    let gone = if s < w.wakes { s * s / (2.0 * w.wakes) } else { s - w.wakes * 0.5 }
+    360.0 * w.turns * gone / (LANDED - GRAVITY_OFF - w.wakes * 0.5)
+}
+
+/// The lamp has 304 degrees behind it, and so shines at the record and the player, when the sun goes; it slows a
+/// little there and then finishes its turn.
+fn lamp_turn(t: f64) -> f64 { glide(t, [GRAVITY_OFF, 14.0, 17.0, LANDED], [(0.0, 0.0, 0.0), (140.0, 0.0, 0.0), (300.0, 0.0, 0.0), (360.0, 0.0, 0.0)], (0.0, 0.0, 0.0), (32.0, 0.0, 0.0)).0 }
+
+fn way_of(t: Thing) -> Option<Way> { for w in WAYS { if w.thing == t { return .Some(w) } }; .None }
+
+// --- what time does --------------------------------------------------------------------------
+
+/// Degrees the record has turned: 33 and a third a minute, until the crash throws it off its player. The undo
+/// winds that back, and it plays on from the note it left.
+pub fn record_turn(t: f64) -> f64 {
+    let played = if t < LET_GO { t } else if t < UNDONE { LET_GO + std.f64.min(fallen(t), THROWN) } else { LET_GO + t - UNDONE }
+    // So that it leaves its player with the label as the throw wants it
+    200.0 * played + 201.7
+}
+
+/// The arm's swing and lift, in degrees, as [[arm_on]] has them. The crash knocks it off the record.
+pub fn arm_swing(t: f64) -> (f64, f64) {
+    let up = 9.0 * ramp(fallen(t), 0.28, THROWN)
+    let adrift = (6.0 + 2.5 * std.f64.sin(1.3 * (t - GRAVITY_OFF))) * ramp(t, GRAVITY_OFF + 0.2, GRAVITY_OFF + 1.6) * (1.0 - ramp(t, GRAVITY_ON, LANDED))
+    (1.0 + 0.15 * t, up + adrift)
+}
+
+/// The first second: the big marble comes rolling along the table, knocks the small one on, and both come to
+/// lie where they belong. Where one of them is then, on the table.
+const CLICK: f64 = 4.1
+fn rolled(thing: Thing, t: f64) -> (f64, f64) {
+    let rest = middle(thing.rest())
+    if thing == .Marble1 {
+        // It meets the small one here, and goes on slower
+        let (x, z): (f64, f64) = (-0.3777, 0.2444)
+        if t < CLICK { let s = CLICK - t; return (x - 0.50 * s - 0.075 * s * s, z) }
+        let k = 1.0 - std.f64.pow(1.0 - std.f64.clamp((t - CLICK) / 0.8, 0.0, 1.0), 2.0)
+        return (mix(x, rest.0, k), mix(z, rest.2, k))
+    }
+    let k = 1.0 - std.f64.pow(1.0 - std.f64.clamp((t - CLICK) / 0.45, 0.0, 1.0), 2.0)
+    (rest.0 - 0.045 * (1.0 - k), rest.2 - 0.022 * (1.0 - k))
+}
+
+/// Which way the floating record's label looks. It tips up toward us and its face goes slowly round, always at
+/// least 25 degrees from edge-on, where it would be only a line.
+fn label_way(t: f64) -> (f64, f64, f64) {
+    let k = ramp(t, GRAVITY_OFF + 0.1, 13.4) * (1.0 - ramp(t, 17.9, 19.0))
+    let round = 1.0 + 0.95 * (t - GRAVITY_OFF)
+    unit(mix3((0.0, 1.0, 0.0), (0.72 * std.f64.cos(round), 0.42 + 0.50 * std.f64.sin(round), 0.95), k))
+}
+
+/// Seconds of the fall at a second of the story: forward, held, and then the same fall backwards. Below 0 all is well.
+pub fn fallen(t: f64) -> f64 {
+    if t < LET_GO || t >= UNDONE { return 0.0 }
+    if t < UNDO { return t - LET_GO }
+    // The half second in which everything lay still goes by in five frames
+    let still = 0.083
+    if t < UNDO + still { return LYING - (LYING - FALLING) * (t - UNDO) / still }
+    let p = (t - UNDO - still) / (UNDONE - UNDO - still)
+    // Off at half speed, twice as fast in the middle, and slower where it matters: up onto the table
+    let q = p * p * (3.0 - 2.0 * p)
+    FALLING * (1.0 - std.f64.clamp(0.42 * p + 0.58 * q, 0.0, 1.0))
+}
+
+pub fn table_there(t: f64) -> bool { t < TABLE_OFF || t >= UNDONE }
+pub fn sun(t: f64) -> f64 { if t < SUN_OFF { 1.0 } else { 0.0 } }
+
+/// How far a book has come open.
+pub fn book_open(t: Thing, s: f64) -> f64 {
+    if s <= GRAVITY_OFF || s >= LANDED + 0.05 { return 0.0 }
+    let (most, from, slow): (f64, f64, f64) = if t == .BookHigh { (0.62, 12.0, 1.1) } else { (0.36, 12.7, 0.8) }
+    // Nearly shut as it comes over its place, and clapped shut by the table
+    let shut = mix(1.0, 0.14, ramp(s, 16.7, 18.3)) * (1.0 - ramp(s, LANDED - 0.05, LANDED + 0.05))
+    (most + 0.10 * std.f64.sin(slow * (s - from))) * ramp(s, from, from + 2.6) * shut
+}
+
+// --- all of it -------------------------------------------------------------------------------
+
+pub struct Motion { fall: world.Fall, roll: Vec<Rolling>, before: Vec<(f64, f64, f64)>, after: Vec<(f64, f64, f64)> }
+
+pub fn Motion.new() -> Motion {
+    let m = Motion { fall: drop_all(), roll: roll_out(ROLL), before: [], after: [] }
+    // The balloon's story once until the undo, which reads it backwards, and once from there on
+    let start = taut(handle_of(Thing.Mug.rest()), knot_of(Thing.Balloon.rest()))
+    start.push(middle(Thing.Balloon.rest()))
+    m.before = m.hang(start, 0.0, UNDO)
+    let now = m.string_now(LET_GO)
+    m.after = m.hang(now, UNDONE, 22.0)
+    m
+}
+
+// --- the balloon on its string ---------------------------------------------------------------
+
+const KNOTS: u64 = 26                // 25 of the string, the last one the balloon's knot, and the balloon's middle
+const STRING_RATE: f64 = 120.0
+const STRING_STEPS: u64 = 16
+const NECK: f64 = 0.166
+
+/// Works the string out from `start` between two seconds: a light thread that can't stretch, tied to the mug and
+/// pulled by the balloon; and, without gravity, one that remembers the curls it had on its spool.
+fn Motion.hang(m: Motion, start: [(f64, f64, f64)], from: f64, to: f64) -> Vec<(f64, f64, f64)> {
+    let p = start.to_vec()
+    let was = start.to_vec()
+    let out: Vec<(f64, f64, f64)> = []
+    let whole = 0.0
+    for i in 0..24u64 { whole += len(sub(start[i + 1], start[i])) }
+    let link = whole / 24.0
+    // A curl's turn from one piece to the next, how far it climbs, and so how far apart its neighbours lie
+    let (bow, climb) = (40.0 * std.f64.PI / 180.0, link * 0.34)
+    let r2 = (link * link - climb * climb) / std.f64.pow(std.f64.sin(bow * 0.5), 2.0)
+    let two = std.f64.sqrt(r2 * std.f64.pow(std.f64.sin(bow), 2.0) + 4.0 * climb * climb)
+    let three = std.f64.sqrt(r2 * std.f64.pow(std.f64.sin(bow * 1.5), 2.0) + 9.0 * climb * climb)
+    let h = 1.0 / STRING_RATE / STRING_STEPS.to_f64()
+    let steps = std.f64.round((to - from) * STRING_RATE).to_u64()
+    for k in 0..=steps {
+        for q in p { out.push(q) }
+        for j in 0..STRING_STEPS {
+            let t = from + k.to_f64() / STRING_RATE + (j.to_f64() + 1.0) * h
+            let free = t > GRAVITY_OFF && t < GRAVITY_ON
+            let curl = 0.10 * ramp(t, GRAVITY_OFF + 0.1, GRAVITY_OFF + 2.2) * (1.0 - ramp(t, SUN_OFF, GRAVITY_ON))
+            for i in 1..KNOTS {
+                let v = mul(sub(p[i], was[i]), 1.0 / h)
+                was[i] = p[i]
+                let push: (f64, f64, f64) = (0.0, 0.0, 0.0)
+                if i == 25 {
+                    // The lamp's warm air leans it to the right at the end, clear of the name
+                    let air: (f64, f64, f64) = (0.9 * ramp(t, 3.2, 3.7) * (1.0 - ramp(t, 3.9, 4.6)) + 1.1 * ramp(t, 18.6, 18.7) + 0.30 * std.f64.sin(1.7 * t) + 0.18 * std.f64.sin(2.9 * t + 1.0), 0.0, 0.16 * std.f64.sin(1.3 * t + 2.0))
+                    let slow = 0.8 + 1.5 * len(v)
+                    // Down it goes softly after the drop, so it stays above the name's last letter
+                    let sink = if t > GRAVITY_ON && t < 20.5 && v.1 < 0.0 { 30.0 } else { 0.0 }
+                    push = if free {
+                        let goal = add(BALLOON.middle(middle(Thing.Balloon.rest()), t), (0.25 * ramp(t, 16.8, GRAVITY_ON), 0.0, 0.0))
+                        add(mul(sub(goal, p[i]), 9.0), mul(v, -4.0))
+                    } else { add(add(air, (0.0, 5.9 - sink * v.1, 0.0)), mul(v, -slow)) }
+                } else {
+                    push = add(mul(v, if free { -3.0 } else { -9.0 }), (0.0, if free { 0.0 } else { -0.8 }, 0.0))
+                }
+                p[i] = add(p[i], add(mul(v, h), mul(push, h * h)))
+            }
+            p[0] = handle_of(m.where_is(.Mug, t))
+            // The mug's drop at the end must not jerk the balloon down in front of the name
+            let light = if t > GRAVITY_ON && t < 20.0 { 0.0006 } else { 0.01 }
+            for _ in 0..6u64 {
+                for i in 0..24u64 { tie(mut p, i, i + 1, link, 1.0, free && i > 0, light) }
+                tie(mut p, 24, 25, NECK, 1.0, false, light)
+                if curl > 0.0 {
+                    for i in 0..23u64 { tie(mut p, i, i + 2, two, curl, false, light) }
+                    for i in 0..22u64 { tie(mut p, i, i + 3, three, curl, false, light) }
+                }
+            }
+            for i in 1..KNOTS {
+                let r = if i == 25 { 0.13 } else { 0.002 }
+                if p[i].1 < r { p[i] = (mix(p[i].0, was[i].0, 0.5), r, mix(p[i].2, was[i].2, 0.5)) }
+                if p[i].2 < WALL + r { p[i] = (p[i].0, p[i].1, WALL + r) }
+            }
+        }
+    }
+    out
+}
+
+/// Holds two points of the string at a distance. The balloon is much heavier than thread, and the mug's end is held.
+fn tie(mut p: Vec<(f64, f64, f64)>, a: u64, b: u64, far: f64, by: f64, slack: bool, light: f64) {
+    let d = sub(p[b], p[a])
+    let l = len(d)
+    if l < 1e-9 || (slack && l < far * 0.98) { return }
+    let (wa, wb): (f64, f64) = (if a == 0 { 0.0 } else if a >= 24 { std.f64.min(0.25, light * 25.0) } else { 1.0 }, if b == 25 { light } else if b == 24 { std.f64.min(0.25, light * 25.0) } else { 1.0 })
+    let fix = mul(d, by * (l - far) / l / (wa + wb))
+    p[a] = add(p[a], mul(fix, wa))
+    p[b] = sub(p[b], mul(fix, wb))
+}
+
+const BALLOON: Way = Way { thing: .Balloon, off: 0.02, there: (0.38, 1.60, 0.02), then: (0.36, 1.60, 0.04), above: -0.06, axis: (0.0, 1.0, 0.0), wakes: 1.0 }
+
+fn Motion.string_now(m: Motion, t: f64) -> Vec<(f64, f64, f64)> {
+    let back = fallen(t)
+    let (all, s) = if t < UNDO { (m.before.view_of(), t) } else if t < UNDONE { (m.before.view_of(), LET_GO + back) } else { (m.after.view_of(), t - UNDONE) }
+    let last = all.len() / KNOTS - 1
+    let k = std.f64.clamp(s * STRING_RATE, 0.0, last.to_f64())
+    let i = std.num.min(k.to_u64(), last)
+    let j = std.num.min(i + 1, last)
+    let f = k - i.to_f64()
+    [mix3(all[i * KNOTS + q], all[j * KNOTS + q], f) for q in 0..KNOTS]
+}
+
+/// The balloon's string at a second, from the mug's handle to the balloon's knot: 25 points.
+pub fn Motion.string(m: Motion, t: f64) -> Vec<(f64, f64, f64)> {
+    let all = m.string_now(t)
+    all.truncate(25)
+    // The ends are where the things are, to the hair
+    all[0] = handle_of(m.where_is(.Mug, t))
+    all[24] = knot_of(m.balloon(t))
+    all
+}
+
+fn Motion.balloon(m: Motion, t: f64) -> world.Place {
+    let all = m.string_now(t)
+    let up = unit(sub(all[25], all[24]))
+    let q = math.Quat.from_rotation_arc(math.Vec3.Y, v3(up)).mul(math.Quat.from_rotation_y((0.25 * std.f64.sin(0.6 * t)).to_f32()))
+    world.Place { m: math.Transform.from_rotation_translation(q, v3(all[25])) }
+}
+
+// --- coffee ----------------------------------------------------------------------------------
+
+/// It begins to come out of the tipping mug, and is out.
+const POURS: f64 = 11.9
+const OUT: f64 = 13.3
+/// The mug's first knock on the floor, from the start of the fall.
+pub const SPILL: f64 = 0.602
+
+/// Where the coffee is and in what state.
+@derive(Copy, Eq)
+pub enum Coffee { InMug, Loose, Spilt }
+
+pub fn coffee_is(t: f64) -> Coffee {
+    if fallen(t) > SPILL { return .Spilt }
+    if t > POURS && t < LANDED + 0.12 { return .Loose }
+    .InMug
+}
+
+/// How far up the mug it has slid.
+fn slid(t: f64) -> f64 { 0.002 + 0.128 * std.f64.pow(std.f64.clamp((t - POURS) / (OUT - POURS), 0.0, 1.0), 1.9) }
+
+fn Motion.coffee_at(m: Motion, t: f64) -> world.Place {
+    let mug = m.where_is(.Mug, t)
+    if t <= POURS || t >= LANDED + 0.12 { return mug.shift(0.0, 0.002, 0.0) }
+    if t <= OUT { return mug.shift(0.0, slid(t), 0.0) }
+    let p0 = m.where_is(.Mug, OUT).point(0.0, slid(OUT), 0.0)
+    let p1 = m.where_is(.Mug, OUT - 0.01).point(0.0, slid(OUT - 0.01), 0.0)
+    let rest = middle(Thing.Mug.rest())
+    let over = add(rest, (0.0, 0.42 + 0.110, 0.0))
+    let v = parting(0.42)
+    let c = if t <= GRAVITY_ON { glide(t, [OUT, 14.6, 16.6, GRAVITY_ON], [p0, (0.16, 1.24, 0.46), (0.21, 1.25, 0.38), over], mul(sub(p0, p1), 100.0), (0.0, v, 0.0)) }
+        else { let s = t - GRAVITY_ON; let y = over.1 + v * s - 0.5 * G * s * s; (over.0, std.f64.max(y, rest.1 + 0.002), over.2) }
+    // Its long way first points out of the mug, and goes slowly round after that
+    let way = mug_axis(m.where_is(.Mug, OUT))
+    let q = math.Quat.from_axis_angle(v3(unit((0.3, 0.2, 1.0))), (0.42 * (t - OUT)).to_f32()).mul(math.Quat.from_rotation_arc(math.Vec3.Y, v3(way)))
+    let up = ramp(t, 17.6, GRAVITY_ON)
+    world.Place { m: math.Transform.from_rotation_translation(q.slerp(math.Quat.IDENTITY, up.to_f32()), v3(c)) }
+}
+fn mug_axis(mug: world.Place) -> (f64, f64, f64) { p3(mug.m.y_axis) }
+
+fn ring(s: f64, by: f64) -> f64 { if s <= 0.0 { 0.0 } else { by * std.f64.exp(-s / 1.5) * std.f64.sin(3.5 * s) } }
+
+/// How long the ball is drawn out: water this size sways every two seconds, and each sway is smaller.
+/// Never so long that its waist goes in, or it would be a bean.
+fn soft_limit(x: f64) -> f64 { 0.26 * std.f64.tanh(x / 0.26) }
+fn stretched(t: f64) -> f64 {
+    let first = if t < OUT { 0.0 } else { 0.46 * std.f64.exp(-(t - OUT) / 1.5) * std.f64.cos(3.5 * (t - OUT)) }
+    first + ring(t - 14.55, 0.36) + ring(t - 15.75, 0.34) + ring(t - 17.3, 0.22) + 0.12 * std.f64.sin(1.7 * t)
+}
+
+/// The loose coffee as something to draw at [[Motion.where_is]] of `.Coffee`: always the same corners, so it blurs.
+pub fn coffee_shape(t: f64) -> world.Shape {
+    let Body.Cylinder { r, h } = Thing.Coffee.body() else { return world.ball(COFFEE_BALL) }
+    let round = COFFEE_BALL
+    let long = stretched(t)
+    let lean = 0.20 * std.f64.sin(2.2 * t + 0.6) + 0.07 * std.f64.sin(3.6 * t)
+    // And a ripple that runs round it
+    let ripple = 0.055 * std.f64.sin(2.9 * t)
+    // In the mug it is as wide as the mug, outside a ball, and on the way a drop with its tail still inside
+    let out = ramp(t, POURS + 0.35, OUT + 0.05) * (1.0 - ramp(t, LANDED + 0.01, LANDED + 0.06))
+    let pull = 0.46 * ramp(t, POURS + 0.2, OUT) * (if t < OUT { 1.0 } else { 0.0 })
+    let l2 = soft_limit(if t < OUT { pull } else { long })
+    let splash = 0.012 * std.f64.sin(52.0 * (t - LANDED - 0.03)) * std.f64.exp(-std.f64.max(t - LANDED - 0.03, 0.0) * 14.0) * (if t > LANDED + 0.03 { 1.0 } else { 0.0 })
+    world.built(world.ball(1.0).mesh().each { p =>
+        let d = unit(p)
+        let (c, s) = (d.1, std.f64.sqrt(d.0 * d.0 + d.2 * d.2))
+        let lying = std.f64.min(r * 0.985 / std.f64.max(s, 1e-6), h * 0.5 / std.f64.max(std.f64.abs(c), 1e-6))
+        let p2 = 1.5 * c * c - 0.5
+        let p3_ = 2.5 * c * c * c - 1.5 * c
+        let side = d.0 * d.2 * 2.0 + (d.0 * d.0 - d.2 * d.2) * 0.6
+        let ball = round * (1.0 + l2 * p2 + lean * p3_ * 0.6 + lean * side * 0.7 + ripple * s * s * s * std.f64.sin(3.0 * std.f64.atan2(d.2, d.0) - 2.0 * t)) / (1.0 + 0.2 * l2 * l2)
+        let k = mix(lying, ball, out)
+        (d.0 * k, d.1 * k + (if d.1 > 0.5 { splash * std.f64.cos(d.0 * 9.0) } else { 0.0 }), d.2 * k)
+    }.smooth(180.0))
+}
+
+/// The drops that came loose from the ball on its way out, and join it again before it falls. Place and size.
+pub const LOOSE_DROPS: u64 = 3
+pub fn Motion.loose_drop(m: Motion, i: u64, t: f64) -> world.Place {
+    let sizes: [f64; 3] = [0.0125, 0.0090, 0.0068]
+    let far: [f64; 3] = [0.088, 0.078, 0.112]
+    let q = i.to_f64()
+    let ball = middle(m.coffee_at(t))
+    let away = ramp(t, OUT + 0.1 * q, OUT + 1.3 + 0.2 * q) * (1.0 - ramp(t, 16.9 + 0.2 * q, 18.0 + 0.2 * q))
+    let a = 0.7 + 2.3 * q + 0.42 * (t - OUT)
+    let p = add(ball, mul((std.f64.cos(a), 0.75 * std.f64.sin(a + 0.4 * q), 0.45 * std.f64.sin(a + 1.0)), far[i] * away))
+    let r = sizes[i] * std.f64.max(ramp(away, 0.05, 0.4), 0.001)
+    let long = 1.0 + 0.10 * std.f64.sin(5.0 * t + 2.0 * q)
+    world.at(p.0, p.1, p.2).stretch(r * long, r / long, r)
+}
+
+/// What flew out when the mug hit the floor: drops until they land, and then flat spots. Place and size.
+pub const DROPS_OF_COFFEE: u64 = 22
+pub fn Motion.drop_at(m: Motion, i: u64, t: f64) -> world.Place {
+    let mug = middle(m.falling(.Mug, SPILL))
+    let u = std.f64.max(fallen(t) - SPILL, 0.0)
+    let (a, b, c) = (kit.dice(31, i), kit.dice(32, i), kit.dice(33, i))
+    let round = std.f64.TAU * (i.to_f64() * 0.381966 + 0.1 * a)
+    let out = 0.18 + 0.75 * b
+    let v: (f64, f64, f64) = (std.f64.cos(round) * out + 0.25, 0.9 + 1.1 * c, std.f64.sin(round) * out * 0.8 + 0.12)
+    let y0 = mug.1 + 0.05
+    let lands = (v.1 + std.f64.sqrt(v.1 * v.1 + 2.0 * G * y0)) / G
+    let s = std.f64.min(u, lands)
+    let r = 0.0035 + 0.0065 * a * a
+    let p = world.at(mug.0 + v.0 * s, std.f64.max(y0 + v.1 * s - 0.5 * G * s * s, 0.0008), mug.2 + v.2 * s)
+    // Long in flight, along its way; flat as it lands
+    let flat = ramp(u, lands, lands + 0.03)
+    if u <= 0.0 { return p.size(0.0001) }
+    p.stretch(r * mix(1.0, 2.1, flat), r * mix(1.5, 0.12, flat), r * mix(1.0, 2.1, flat))
+}
+
+/// The puddle under what is left: 0 to 1 of its size.
+pub fn puddle(t: f64) -> f64 { let u = fallen(t) - SPILL - 0.05; if u <= 0.0 { 0.0 } else { 1.0 - std.f64.exp(-u * 4.2) } }
+
+/// Where a thing is `u` seconds into the fall.
+fn Motion.falling(m: Motion, thing: Thing, u: f64) -> world.Place {
+    if u <= 0.0 { return thing.rest() }
+    for i in 0..DROPS.len() {
+        if DROPS[i].thing == thing {
+            if u <= DROPS[i].late { return thing.rest() }
+            let p = m.fall.at(i, DROPS[i].worn(u - DROPS[i].late))
+            return if is_disc(thing) { p.pitch(90.0) } else { p }
+        }
+    }
+    thing.rest()
+}
+
+fn Motion.rolling(m: Motion, u: f64) -> world.Place {
+    let k = std.f64.clamp((u - ON_EDGE) * RECORD_RATE, 0.0, (m.roll.len() - 1).to_f64())
+    let i = std.num.min(k.to_u64(), m.roll.len() - 1)
+    let j = std.num.min(i + 1, m.roll.len() - 1)
+    let (a, b, f) = (m.roll[i], m.roll[j], k - i.to_f64())
+    Rolling { x: mix(a.x, b.x, f), z: mix(a.z, b.z, f), head: mix(a.head, b.head, f), up: mix(a.up, b.up, f), roll: mix(a.roll, b.roll, f) }.place()
+}
+
+/// The record in the fall: down with its player, thrown off it, onto its edge, round and round, flat.
+fn Motion.record_falling(m: Motion, u: f64, turn: f64) -> world.Place {
+    if u <= THROWN { return record_on(m.falling(.Player, u), -turn) }
+    if u >= ON_EDGE { return m.rolling(u) }
+    let a = record_on(m.falling(.Player, THROWN), -turn)
+    let b = m.rolling(ON_EDGE)
+    let (s, over) = (u - THROWN, ON_EDGE - THROWN)
+    let (p, q) = (middle(a), middle(b))
+    let up = (q.1 - p.1 + 0.5 * G * over * over) / over
+    let place = a.toward(b, s / over)
+    place.m.translation = v3((mix(p.0, q.0, s / over), p.1 + up * s - 0.5 * G * s * s, mix(p.2, q.2, s / over)))
+    place
+}
+
+/// A little life after the landing: how far it still jumps, in metres, and tips, in degrees.
+fn settling(thing: Thing, t: f64) -> (f64, f64) {
+    let s = t - LANDED - (if thing == .BookHigh { COMING * 0.2 } else { 0.0 })
+    if s <= 0.0 || s > 1.2 { return (0.0, 0.0) }
+    let (jump, over, tip): (f64, f64, f64) = match thing { .Mug => (0.012, 0.10, 0.0), .Marble1 => (0.014, 0.107, 0.0), .Marble2 => (0.020, 0.128, 0.0), .Marble3 => (0.017, 0.118, 0.0), .Lamp => (0.0, 1.0, 3.2), .BookHigh => (0.004, 0.057, 0.0), _ => (0.0, 1.0, 0.0) }
+    let hop = if s < over { 4.0 * jump * (s / over) * (1.0 - s / over) } else if s < over * 1.5 { let k = (s - over) / (over * 0.5); jump * k * (1.0 - k) } else { 0.0 }
+    (hop, tip * std.f64.exp(-5.5 * s) * std.f64.sin(21.0 * s))
+}
+
+/// Where a thing is at a second of the film.
+pub fn Motion.where_is(m: Motion, thing: Thing, t: f64) -> world.Place {
+    let turn = record_turn(t)
+    if thing == .Arm { let (swing, lift) = arm_swing(t); return arm_on(m.where_is(.Player, t), swing, lift) }
+    if thing == .Balloon { return m.balloon(t) }
+    if thing == .Coffee { return m.coffee_at(t) }
+    let u = fallen(t)
+    if u > 0.0 { return if thing == .Record { m.record_falling(u, turn) } else { m.falling(thing, u) } }
+    if t > GRAVITY_OFF && t < LANDED + COMING * 0.2 {
+        if way_of(thing) is .Some(w) {
+            let rest = if thing == .Record { record_on(Thing.Player.rest()) } else { thing.rest() }
+            let p = turned(rest, w.axis, w.turn(t), w.middle(middle(rest), t))
+            if thing != .Record { return p }
+            let tip = math.Quat.from_rotation_arc(math.Vec3.Y, v3(label_way(t)))
+            return world.Place { m: math.Transform.from_rotation_translation(tip, v3(middle(p))) }.yaw(6.0 - turn)
+        }
+    }
+    if thing == .Record { return record_on(Thing.Player.rest(), -turn) }
+    if (thing == .Marble1 || thing == .Marble3) && t < CLICK + 0.8 { let (x, z) = rolled(thing, t); return world.at(x, middle(thing.rest()).1, z) }
+    let (hop, tip) = settling(thing, t)
+    if hop == 0.0 && tip == 0.0 { return thing.rest() }
+    // It tips on the edge of its foot, not about its middle
+    let foot: (f64, f64, f64) = (0.0, -0.17, 0.0)
+    thing.rest().shift(foot.0, foot.1 + hop, foot.2).roll(tip).shift(0.0, 0.17, 0.0)
+}

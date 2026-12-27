@@ -1,0 +1,134 @@
+/// The day's one light, a late-morning sun through a barred window with a branch in front of it. The night's is
+/// the lamp on the table ([[draw_thing]] hangs its light in it), and a little moon through the same window.
+namespace scene
+
+/// Where the sun stands: degrees round from the camera's back (to the left is below 0), and up.
+priv const HEADING: f64 = -50.0
+priv const HEIGHT: f64 = 31.0
+/// The window, out of the picture on the left: its middle, how it is turned, and its size.
+priv const AIM: (f64, f64, f64) = (0.10, 1.17, -0.50)
+priv const AWAY: f64 = 2.35
+priv const TURNED: f64 = -58.0
+priv const WIDE: f64 = 1.50
+priv const HIGH: f64 = 2.10
+priv const BAR: f64 = 0.034
+
+/// Toward the sun, one metre long.
+pub fn sunward() -> (f64, f64, f64) {
+    let (a, e) = (HEADING * std.f64.PI / 180.0, HEIGHT * std.f64.PI / 180.0)
+    (std.f64.sin(a) * std.f64.cos(e), std.f64.sin(e), std.f64.cos(a) * std.f64.cos(e))
+}
+/// The same, as something at `place` sees it in its own space.
+pub fn sun_from(place: world.Place) -> (f64, f64, f64) {
+    let (d, o) = (sunward(), place.point(0.0, 0.0, 0.0))
+    let q = [place.point(1.0, 0.0, 0.0), place.point(0.0, 1.0, 0.0), place.point(0.0, 0.0, 1.0)]
+    let along: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3u64 { along[i] = (q[i].0 - o.0) * d.0 + (q[i].1 - o.1) * d.1 + (q[i].2 - o.2) * d.2 }
+    (along[0], along[1], along[2])
+}
+/// What the sky gives at night, and how much more by day.
+priv const DARK: f64 = 0.070
+priv const LIGHT: f64 = 0.30
+/// How much of the day a scene has, 0 to 1, once [[daylight]] has lit it.
+pub fn sun_in(s: world.Scene) -> f64 { std.f64.clamp((s.sky.level - DARK) / LIGHT, 0.0, 1.0) }
+priv fn window_place() -> world.Place {
+    let d = sunward()
+    world.at(AIM.0 + d.0 * AWAY, AIM.1 + d.1 * AWAY, AIM.2 + d.2 * AWAY).yaw(TURNED)
+}
+
+/// How much of the sun gets through the window to the middle of something: 0 behind a bar or beside it.
+pub fn sunlit(place: world.Place) -> f64 {
+    let (p, d, w) = (place.point(0.0, 0.0, 0.0), sunward(), window_place())
+    let (o, x, z) = (w.point(0.0, 0.0, 0.0), w.point(1.0, 0.0, 0.0), w.point(0.0, 0.0, 1.0))
+    let n = (z.0 - o.0, z.1 - o.1, z.2 - o.2)
+    // Along the sunbeam to the pane it came through
+    let k = ((o.0 - p.0) * n.0 + (o.1 - p.1) * n.1 + (o.2 - p.2) * n.2) / (d.0 * n.0 + d.1 * n.1 + d.2 * n.2)
+    let q = (p.0 + d.0 * k - o.0, p.1 + d.1 * k - o.1, p.2 + d.2 * k - o.2)
+    let u = q.0 * (x.0 - o.0) + q.1 * (x.1 - o.1) + q.2 * (x.2 - o.2)
+    within(u, WIDE * 0.5) * within(q.1, HIGH * 0.5) * clear(u, 0.0) * clear(q.1, HIGH / 6.0) * clear(q.1, -HIGH / 6.0)
+}
+
+priv fn within(a: f64, half: f64) -> f64 { 1.0 - std.f64.smoothstep(half - 0.03, half + 0.03, std.f64.abs(a)) }
+priv fn clear(a: f64, bar: f64) -> f64 { std.f64.smoothstep(BAR * 0.5 - 0.03, BAR * 0.5 + 0.03, std.f64.abs(a - bar)) }
+
+/// The light of the room; call it first. `sun` is 1 by day and 0 at night; `t` is seconds, for the leaves.
+pub fn daylight(mut s: world.Scene, sun: f64 = 1.0, t: f64 = 0.0) needs { world.World } {
+    s.behind = .Flat { color: draw.hex(0x07080B) }
+    // By day a warm room gives light back; at night a little of the sky is left
+    s.sky = world.Sky {
+        level: DARK + LIGHT * sun
+        top: draw.hex(0x8FA6D0).mix(draw.hex(0xFFF6EA), sun), horizon: draw.hex(0x7D90B8).mix(draw.hex(0xDADCE4), sun), ground: draw.hex(0x5A6484).mix(draw.hex(0xB49A7C), sun)
+    }
+    // A moon stands where the sun stood: weak and cool, so the dark side of things keeps its shape
+    s.sun(HEADING, HEIGHT, world.Light { level: 0.14 + 2.56 * sun, color: draw.hex(0x9DB8F0).mix(draw.hex(0xFFE6C2), sun) }, 0.95)
+    s.group(window_place()) { s =>
+        // The sky in the window: big, cool, and what the balloon and the mug mirror
+        s.softbox(WIDE, HIGH, (0.0, 0.0, -0.05), (0.0, -0.4, -1.8), world.Light { level: 0.10 + 0.52 * sun, color: draw.hex(0x9DB8F0).mix(draw.hex(0xC4D9F8), sun), soft: 0.2 })
+        let paint = world.Material { color: draw.hex(0xF2EEE6), rough: 0.7 }
+        // The wall it is in, only as far as it can be missed
+        let hole = world.plate(WIDE + 1.7, HIGH + 2.4).shift(-0.06, 0.0).cut(world.plate(WIDE, HIGH))
+        s.add(world.slab(move hole, 0.10, 0.002), paint)
+        s.add(world.block(BAR, HIGH, 0.040, 0.003), paint)
+        for y in [HIGH / 6.0, -HIGH / 6.0] { s.add(world.block(WIDE, BAR, 0.040, 0.003), paint, world.at(0.0, y, 0.0)) }
+        branch(mut s, t)
+    }
+}
+
+/// Leaves outside, a hand's breadth from the glass, stirring in a light wind.
+priv fn branch(mut s: world.Scene, t: f64) {
+    let leaf = world.Material { color: draw.hex(0x5E7444), rough: 0.6, wear: 0.0 }
+    for j in 0..TWIGS.len() {
+        let w = TWIGS[j]
+        let sway = 2.2 * std.f64.sin(t * 0.9 + j.to_f64() * 1.9) + 1.1 * std.f64.sin(t * 2.3 + j.to_f64() * 0.7)
+        s.group(world.at(w.0, w.1, 0.16 + 0.03 * j.to_f64()).roll(w.2 + sway)) { s =>
+            s.add(world.tube([twig(i.to_f64() / 5.0, w.3) for i in 0..6u64], 0.0032), leaf)
+            s.crowd(leaf_shape(0.112), leaf, 13) { i =>
+                let u = 0.10 + 0.90 * i.to_f64() / 12.0
+                let p = twig(u, w.3)
+                let side = if i % 2 == 0 { 1.0 } else { -1.0 }
+                let q = kit.dice(11 + j.to_u32(), i)
+                let flutter = 5.0 * std.f64.sin(t * (2.6 + 1.7 * q) + 6.3 * q + i.to_f64())
+                world.One { place: world.at(p.0, p.1, 0.0).roll(-90.0 + (if i == 12 { 0.0 } else { side * (44.0 + 22.0 * q) }) + flutter * 0.6).yaw(24.0 * (q - 0.5) + 2.0 * flutter).size(0.72 + 0.42 * kit.dice(23 + j.to_u32(), i)) }
+            }
+        }
+    }
+}
+/// Where each twig comes in, in the window's own metres, which way it goes, and how long it is.
+priv const TWIGS: [(f64, f64, f64, f64); 4] = [(-0.86, 0.66, -14.0, 0.86), (-0.80, 0.98, -34.0, 0.80), (0.86, 0.94, 206.0, 0.62), (-0.82, 0.18, 8.0, 0.50)]
+priv fn twig(u: f64, long: f64) -> (f64, f64, f64) { (u * long, -0.13 * long * u * u, 0.0) }
+priv fn leaf_half(u: f64) -> f64 { 0.21 * std.f64.pow(std.f64.sin(std.f64.PI * std.f64.pow(u, 0.8)), 0.9) }
+priv fn leaf_shape(long: f64) -> world.Shape {
+    let side: Vec<(f64, f64)> = []
+    for i in 0..=10u64 { let u = i.to_f64() / 10.0; side.push((leaf_half(u) * long, u * long)) }
+    for i in 1..10u64 { let u = 1.0 - i.to_f64() / 10.0; side.push((-leaf_half(u) * long, u * long)) }
+    world.slab(world.polygon(side), 0.0006, 0.0)
+}
+
+/// The sun a ruby marble gathers and throws on whatever is behind it: the engine's glass only tints a shadow.
+fn red_from(mut s: world.Scene, place: world.Place, r: f64, sun: f64) {
+    if sun <= 0.0 { return }
+    let (p, d) = (place.point(0.0, 0.0, 0.0), sunward())
+    let (a, b) = (r * 1.02, r * 3.2)
+    // It leaves from a spot as small as the bright point in the glass, on the side away from the sun
+    s.spot(46.0, (p.0 - d.0 * a, p.1 - d.1 * a, p.2 - d.2 * a), (p.0 - d.0 * b, p.1 - d.1 * b, p.2 - d.2 * b), world.Light { level: 1.15 * sun * sunlit(place) + 0.0001, color: draw.hex(0xFF0A06) }, r * 0.10)
+}
+
+/// How much brighter the lamp looks once the sun is gone and the eye has got used to the dark.
+pub fn dusk(s: world.Scene) -> f64 { 1.0 + 4.0 * (1.0 - sun_in(s)) }
+
+/// The lamp's light as the balloon at `place` gets it: which way it comes from, in the balloon's own space, and how
+/// strong it is there. Nothing if no lamp is lit yet, so draw the lamp first, as [[THINGS]] does.
+fn lamplight(s: world.Scene, place: world.Place) -> ((f64, f64, f64), f64) {
+    for l in s.lamps {
+        if l.kind != 2 { continue }
+        let (o, p) = (place.point(0.0, 0.0, 0.0), (l.at.x.to_f64(), l.at.y.to_f64(), l.at.z.to_f64()))
+        let far = (p.0 - o.0, p.1 - o.1, p.2 - o.2)
+        let d2 = far.0 * far.0 + far.1 * far.1 + far.2 * far.2
+        let d = std.f64.sqrt(d2)
+        let q = [place.point(1.0, 0.0, 0.0), place.point(0.0, 1.0, 0.0), place.point(0.0, 0.0, 1.0)]
+        let along: [f64; 3] = [0.0, 0.0, 0.0]
+        for i in 0..3u64 { along[i] = ((q[i].0 - o.0) * far.0 + (q[i].1 - o.1) * far.1 + (q[i].2 - o.2) * far.2) / d }
+        return ((along[0], along[1], along[2]), 0.09 / std.f64.max(d2, 0.04))
+    }
+    ((0.0, -1.0, 0.0), 0.0)
+}

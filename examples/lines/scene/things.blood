@@ -1,0 +1,320 @@
+/// Everything that stands on the table. Each thing is drawn about the middle of its own simple body, so a
+/// [[world.Place]] that turns it turns it about its weight. Metres, kilos, y up; the table's top is at 0.74.
+///
+/// ```blood
+/// let book = Thing.BookHigh
+/// draw_thing(mut s, book, book.rest(), Pose { open: 0.0 })
+/// ```
+namespace scene
+
+@derive(Copy, Eq, Show)
+pub enum Thing { Player, Record, Arm, Mug, Coffee, Marble1, Marble2, Marble3, BookLow, BookHigh, Lamp, Balloon }
+
+pub const THINGS: [Thing; 12] = [.Player, .Record, .Arm, .Mug, .Coffee, .Marble1, .Marble2, .Marble3, .BookLow, .BookHigh, .Lamp, .Balloon]
+
+/// What a thing is to the one who throws it about. Always centred on the thing's origin, its axis along y.
+@derive(Copy)
+pub enum Body { Block { w: f64, h: f64, d: f64 }, Cylinder { r: f64, h: f64 }, Ball { r: f64 } }
+
+pub const TOP: f64 = 0.74
+/// The player, its record and its arm are drawn a size smaller and grown by this.
+priv const GROWN: f64 = 1.12
+
+pub fn Thing.body(t: Thing) -> Body {
+    match t {
+        .Player => .Block { w: 0.370, h: 0.094, d: 0.302 }
+        .Record => .Cylinder { r: 0.140, h: 0.0024 }
+        // Its origin is the bearing it turns on, not its middle
+        .Arm => .Block { w: 0.020, h: 0.020, d: 0.213 }
+        .Mug => .Cylinder { r: 0.041, h: 0.090 }
+        // Lying in the mug; the same coffee is a ball of COFFEE_BALL
+        .Coffee => .Cylinder { r: 0.0365, h: 0.058 }
+        .Marble1 => .Ball { r: 0.0220 }, .Marble2 => .Ball { r: 0.0180 }, .Marble3 => .Ball { r: 0.0150 }
+        .BookLow => .Block { w: 0.176, h: 0.034, d: 0.236 }
+        .BookHigh => .Block { w: 0.150, h: 0.024, d: 0.206 }
+        // The foot is the heavy end
+        .Lamp => .Cylinder { r: 0.075, h: 0.340 }
+        .Balloon => .Ball { r: 0.130 }
+    }
+}
+pub const COFFEE_BALL: f64 = 0.0470
+
+/// Kilos. The balloon's is what is left after its helium pulls: below 0 is up.
+pub fn Thing.kilos(t: Thing) -> f64 {
+    match t { .Player => 4.4, .Record => 0.14, .Arm => 0.06, .Mug => 0.34, .Coffee => 0.24, .Marble1 => 0.11, .Marble2 => 0.061, .Marble3 => 0.035, .BookLow => 0.92, .BookHigh => 0.46, .Lamp => 1.5, .Balloon => -0.006 }
+}
+
+/// Where it stands when all is well: on the table, touching what is under it.
+pub fn Thing.rest(t: Thing) -> world.Place {
+    match t {
+        .Player => world.at(-0.015, TOP + 0.042 * GROWN, 0.050).yaw(6.0)
+        .Record => record_on(Thing.Player.rest())
+        .Arm => arm_on(Thing.Player.rest())
+        .Mug => world.at(0.300, TOP + 0.045, 0.165).yaw(-28.0)
+        .Coffee => Thing.Mug.rest().shift(0.0, 0.002, 0.0)
+        .Marble1 => world.at(-0.262, TOP + 0.0220, 0.232)
+        .Marble2 => world.at(-0.196, TOP + 0.0180, 0.268)
+        .Marble3 => world.at(-0.300, TOP + 0.0150, 0.282)
+        .BookLow => world.at(0.452, TOP + 0.017, -0.085).yaw(-14.0)
+        .BookHigh => world.at(0.446, TOP + 0.034 + 0.012, -0.080).yaw(9.0)
+        .Lamp => world.at(-0.335, TOP + 0.170, -0.165)
+        .Balloon => world.at(0.335, TOP + 0.805, 0.040)
+    }
+}
+
+/// The record on its player, turned by `turn` degrees (33 a minute is 198 a second; pass them below 0, for a
+/// record goes clockwise). `up` lifts it off the plate.
+pub fn record_on(player: world.Place, turn: f64 = 0.0, up: f64 = 0.0) -> world.Place { player.shift(-0.034 * GROWN, 0.0486 * GROWN + up, 0.004 * GROWN).yaw(turn) }
+
+/// The arm on its player. `swing` is 0 with the needle in the first groove, -22 at rest beside the record, and
+/// 12 at the last one. `lift` is degrees up from the groove; 5 is off the record.
+priv const PIVOT: f64 = 0.064
+pub fn arm_on(player: world.Place, swing: f64 = 0.0, lift: f64 = 0.0) -> world.Place { player.shift(0.128 * GROWN, PIVOT * GROWN, -0.092 * GROWN).yaw(-26.0 - swing).pitch(-lift) }
+
+/// Where the balloon's string is tied: the mug's handle, and the balloon's knot.
+pub fn handle_of(mug: world.Place) -> (f64, f64, f64) { mug.point(0.0610, 0.0275, 0.0) }
+pub fn knot_of(balloon: world.Place) -> (f64, f64, f64) { balloon.point(0.0, -0.166, 0.0) }
+
+/// What changes on a thing besides its place.
+@derive(Copy)
+pub struct Pose {
+    /// Books: 0 shut, 1 lying wide open.
+    pub open: f64 = 0.0
+    /// The lamp's bulb: 0 off, 1 on.
+    pub lamp: f64 = 1.0
+    /// Coffee: 0 is lying in the mug, 1 is a ball of its own. Its place is then the ball's middle.
+    pub loose: f64 = 0.0
+    /// Seconds, for what lives by itself: the wobble of loose coffee.
+    pub t: f64 = 0.0
+}
+
+/// Draws one thing at `place`. The lamp brings its own light, and the marbles the red they throw.
+pub fn draw_thing(mut s: world.Scene, thing: Thing, place: world.Place, how: Pose = Pose {}) needs { world.World, draw.Stage } {
+    match thing {
+        .Player => player(mut s, place)
+        .Record => record(mut s, place)
+        .Arm => arm(mut s, place)
+        .Mug => mug(mut s, place)
+        .Coffee => coffee(mut s, place, how)
+        .Marble1 => marble(mut s, 0.0220, place, sun_in(s)), .Marble2 => marble(mut s, 0.0180, place, sun_in(s)), .Marble3 => marble(mut s, 0.0150, place, sun_in(s))
+        .BookLow => book(mut s, (0.176, 0.034, 0.236), draw.hex(0x35524A), place, how.open)
+        .BookHigh => book(mut s, (0.150, 0.024, 0.206), draw.hex(0xB4894F), place, how.open)
+        .Lamp => lamp(mut s, place, how.lamp)
+        .Balloon => balloon(mut s, place, sun_in(s))
+    }
+}
+
+// --- the record player ----------------------------------------------------------------------
+
+/// Matt enamel, the colour of cream.
+priv fn enamel(color: draw.Color = draw.Color { r: 0.905, g: 0.860, b: 0.765, a: 1.0 }) -> world.Material {
+    world.Material { color, rough: 0.46, shine: 0.7, chalk: 0.2, coat: 0.22, coat_rough: 0.28, wear: 0.35 }
+}
+priv fn brass() -> world.Material { world.Material { color: draw.hex(0xD9B778), metal: 1.0, rough: 0.34, wear: 0.5 } }
+priv fn dark() -> world.Material { world.Material { color: draw.hex(0x24211F), rough: 0.6, shine: 0.6, wear: 0.4 } }
+
+/// Lying flat, its outline seen from above, its middle at height `y`.
+priv fn flat(y: f64, x: f64 = 0.0, z: f64 = 0.0) -> world.Place { world.at(x, y, z).pitch(-90.0) }
+
+fn player(mut s: world.Scene, place: world.Place) needs { world.World } {
+    s.group(place.size(GROWN)) { s =>
+        // Feet, the case, a dark line, and the deck over it
+        for x in [-0.130f64, 0.130] { for z in [-0.100f64, 0.100] { s.add(world.cylinder(0.0115, 0.0080, 0.001), world.rubber(), world.at(x, -0.0380, z)) } }
+        s.add(world.slab(world.plate(0.326, 0.266, 0.032, true), 0.0440, 0.0030, 0.0045), enamel(draw.hex(0xDCCFB2)), flat(-0.0140))
+        s.add(world.slab(world.plate(0.321, 0.261, 0.030, true), 0.0040, 0.0), dark(), flat(0.0088))
+        s.add(world.slab(world.plate(0.330, 0.270, 0.034, true), 0.0200, 0.0050, 0.0020), enamel(), flat(0.0200))
+        // Where the sound comes out, and one knob
+        let hole = world.Material { color: draw.hex(0x17130F), rough: 0.9, shine: 0.2, wear: 0.0 }
+        for i in 0..5u64 { s.add(world.panel(world.plate(0.092, 0.0026, 0.0013)), hole, world.at(-0.080, -0.0004 - 0.0066 * i.to_f64(), 0.13303)) }
+        s.add(world.lathe([(0.0, 0.0), (0.0125, 0.0), (0.0115, 0.0110), (0.0, 0.0118)], 0.0010), brass(), world.at(0.098, -0.0140, 0.1330).pitch(90.0))
+        s.add(world.block(0.0011, 0.0075, 0.0008, 0.0002), dark(), world.at(0.098, -0.0105, 0.1448))
+        // The plate, its felt, and the pin in the middle
+        s.group(world.at(-0.034, 0.0, 0.004)) { s =>
+            s.add(world.lathe([(0.0, 0.0310), (0.1180, 0.0310), (0.1180, 0.0445), (0.1150, 0.0455), (0.0, 0.0455)], 0.0010), world.Material { brushed: 0.5, ..world.aluminium(draw.hex(0xC9C4BA)) })
+            s.add(world.cylinder(0.1140, 0.0020, 0.0006), world.Material { color: draw.hex(0x3A3733), rough: 0.95, shine: 0.2, chalk: 0.7, fuzz: 0.4, fuzz_color: draw.hex(0x6B655D) }, world.at(0.0, 0.0465, 0.0))
+            s.add(world.lathe([(0.0, 0.0455), (0.0036, 0.0455), (0.0036, 0.0545), (0.0016, 0.0570), (0.0, 0.0572)], 0.0006), world.steel())
+        }
+        // The arm's post, and the clip it sleeps in
+        s.add(world.lathe([(0.0, 0.0298), (0.0195, 0.0298), (0.0185, 0.0350), (0.0100, 0.0370), (0.0088, 0.0560), (0.0, 0.0560)], 0.0012), world.aluminium(draw.hex(0xC9C4BA)), world.at(0.128, 0.0, -0.092))
+        s.add(world.cylinder(0.0030, 0.0270, 0.0005), dark(), world.at(0.1205, 0.0425, 0.020))
+        s.add(world.block(0.0120, 0.0030, 0.0060, 0.0008), dark(), world.at(0.1205, 0.0560, 0.020))
+    }
+}
+
+/// A 10-inch record, its label up.
+fn record(mut s: world.Scene, place: world.Place) needs { world.World, draw.Stage } {
+    let vinyl = world.Material { color: draw.hex(0x0E0E10), rough: 0.24, shine: 0.7, ior: 1.5, brushed: 0.84, wear: 0.0, shader: .Some(world.shader("scene/vinyl.metal")) }
+    let red = draw.hex(0xC3202A)
+    let cream = draw.ink(draw.hex(0xF1E4CB))
+    let print = world.screen("label", 640.0, 640.0) { mut c =>
+        c.fill(draw.ink(red))
+        c.save()
+        c.clip(draw.rect(0.0, 0.0, 640.0, 262.0), 0.0)
+        c.circle(320.0, 262.0, 118.0, cream)
+        c.restore()
+        c.round(draw.rect(92.0, 262.0, 456.0, 7.0), 0.0, cream)
+        let _ = c.text("SIDE A", 92.0, 392.0, draw.font("Futura", 44.0, weight: 500.0, tracking: 0.08), cream)
+        let _ = c.text("33⅓", 548.0, 392.0, draw.font("Futura", 44.0, weight: 500.0), cream, .Right)
+        let _ = c.text("LATE MORNING", 320.0, 486.0, draw.font("Futura", 38.0, weight: 500.0, tracking: 0.16), cream, .Center)
+        let _ = c.text("for a sunny table", 320.0, 534.0, draw.font("Futura", 30.0, weight: 400.0), cream, .Center)
+    }
+    s.group(place.size(GROWN)) { s =>
+        s.add(world.lathe([(0.0037, -0.0008), (0.1235, -0.0008), (0.1250, 0.0), (0.1235, 0.0008), (0.0520, 0.0008), (0.0037, 0.0008), (0.0037, -0.0008)], 0.0002), vinyl)
+        for side in [90.0f64, -90.0] {
+            s.add(world.panel(world.disc(0.0500).cut(world.disc(0.0037))), world.Material { color: draw.WHITE, picture: .Some(print), rough: 0.62, shine: 0.5, wear: 0.4 }, world.at(0.0, if side < 0.0 { 0.00105 } else { -0.00105 }, 0.0).pitch(side))
+        }
+    }
+}
+
+/// The arm lies along +z from its bearing; the needle is 207 mm out.
+fn arm(mut s: world.Scene, place: world.Place) needs { world.World } {
+    let metal = world.aluminium(draw.hex(0xD6D2CA))
+    s.group(place.size(GROWN)) { s =>
+        s.add(world.cylinder(0.0085, 0.0150, 0.0015), metal, world.at(0.0, -0.0005, 0.0))
+        s.add(world.tube([(0.0, 0.0, -0.020), (0.0, 0.0, 0.040), (0.0, 0.0005, 0.100), (0.0, -0.0010, 0.140), (0.0, -0.0035, 0.160)], 0.0027), world.Material { rough: 0.26, grain: .None, ..metal })
+        s.add(world.cylinder(0.0095, 0.0200, 0.0014), dark(), world.at(0.0, 0.0, -0.030).pitch(90.0))
+        // The head, its finger lift and the needle
+        s.group(world.at(0.0, -0.0050, 0.172).pitch(8.0)) { s =>
+            s.add(world.slab(world.plate(0.0130, 0.0320, 0.0035, true), 0.0062, 0.0010), enamel(), flat(0.0))
+            s.add(world.tube([(0.0060, 0.0018, 0.012), (0.0120, 0.0024, 0.013), (0.0155, 0.0060, 0.013)], 0.0009), world.Material { rough: 0.26, grain: .None, ..metal })
+        }
+        s.add(world.lathe([(0.0, -0.0143), (0.0007, -0.0128), (0.0010, -0.0070), (0.0, -0.0070)], 0.0001), world.steel(), world.at(0.0, 0.0, 0.1800))
+    }
+}
+
+// --- mug and coffee -------------------------------------------------------------------------
+
+/// 82 mm across and 90 tall, the handle to its right, bare clay where it stood in the kiln.
+fn mug(mut s: world.Scene, place: world.Place) needs { world.World } {
+    let glaze = world.Material { color: draw.hex(0xEAE4D8), rough: 0.42, shine: 0.7, chalk: 0.15, coat: 0.55, coat_rough: 0.10, wear: 0.35 }
+    let clay = world.Material { color: draw.hex(0xB08E6C), rough: 0.9, shine: 0.25, chalk: 0.7, wear: 0.4 }
+    s.group(place.shift(0.0, -0.045, 0.0)) { s =>
+        s.add(world.lathe([(0.0, 0.0), (0.0335, 0.0), (0.0365, 0.004), (0.0385, 0.012), (0.0, 0.012)], 0.0010), clay)
+        s.add(world.lathe([(0.0, 0.0118), (0.0387, 0.0118), (0.0402, 0.020), (0.0410, 0.045), (0.0410, 0.0885), (0.0398, 0.0900), (0.0380, 0.0885), (0.0376, 0.020), (0.0340, 0.0150), (0.0, 0.0145)], 0.0012), glaze)
+        s.add(world.tube([(0.0390, 0.0725, 0.0), (0.0560, 0.0735, 0.0), (0.0655, 0.0640, 0.0), (0.0665, 0.0480, 0.0), (0.0600, 0.0330, 0.0), (0.0390, 0.0270, 0.0)], 0.0052), glaze)
+        // The string's knot round the handle
+        s.group(world.at(0.0600, 0.0715, 0.0).roll(-58.0)) { s =>
+            s.add(world.ring(0.0056, 0.0008), cotton())
+            s.add(world.ring(0.0056, 0.0008), cotton(), world.at(0.0, 0.0014, 0.0).pitch(5.0))
+            s.add(world.ball(0.0017), cotton(), world.at(0.0058, 0.0012, 0.0010))
+        }
+    }
+}
+
+/// Coffee with the sun in it: dark where it is deep, amber and clear at the rim.
+priv fn brew() -> world.Material { world.Material { color: draw.hex(0xCB9A6C), rough: 0.02, ior: 1.17, shine: 1.0, wear: 0.0, clear: 0.84, absorb: math.Vec3.new(9.0, 15.0, 24.0) } }
+
+fn coffee(mut s: world.Scene, place: world.Place, how: Pose) needs { world.World } {
+    if how.loose < 0.5 {
+        s.add(world.lathe([(0.0, 0.0335), (0.0372, 0.0335), (0.0379, 0.0340), (0.0, 0.0340)], 0.0001), world.Material { color: draw.hex(0x1F0F07), rough: 0.05, wear: 0.0 }, place.shift(0.0, -0.002, 0.0))
+        return
+    }
+    // Two slow waves of a drop with nothing to lie on; what goes out one way comes in the other
+    let (a, b, c) = (0.075 * std.f64.sin(how.t * 3.1), 0.055 * std.f64.sin(how.t * 4.7 + 1.3), 0.035 * std.f64.sin(how.t * 7.3 + 0.4))
+    let ball = world.ball(COFFEE_BALL).mesh().each { p =>
+        let (x, y, z) = (p.0 / COFFEE_BALL, p.1 / COFFEE_BALL, p.2 / COFFEE_BALL)
+        let k = 1.0 + a * (1.5 * y * y - 0.5) + b * (x * x - z * z) + c * (y * (2.5 * y * y - 1.5) + 1.2 * x * y * z)
+        (p.0 * k, p.1 * k, p.2 * k)
+    }.smooth(180.0)
+    s.add(world.built(ball), brew(), place)
+}
+
+// --- marbles --------------------------------------------------------------------------------
+
+priv fn ruby() -> world.Material { world.Material { color: draw.WHITE, rough: 0.02, clear: 1.0, ior: 1.52, wear: 0.0, absorb: math.Vec3.new(3.0, 125.0, 95.0) } }
+
+fn marble(mut s: world.Scene, r: f64, place: world.Place, sun: f64) {
+    s.add(world.ball(r), ruby(), place)
+    red_from(mut s, place, r, sun)
+}
+
+// --- books ----------------------------------------------------------------------------------
+
+priv fn rubbed(x: f64, y: f64, z: f64) -> world.Shader needs { world.World } { world.shader("scene/cloth.metal", 0.0, [x * 0.5, y * 0.5, z * 0.5, 0.75, 1150.0]) }
+
+/// A cloth-bound book of `size` (wide, thick, deep), its spine to the left. `open` turns both boards back
+/// from the spine, and the leaves fan out between them.
+fn book(mut s: world.Scene, size: (f64, f64, f64), color: draw.Color, place: world.Place, open: f64) needs { world.World } {
+    let (w, h, d) = size
+    let t = 0.0024
+    let cloth = world.Material { color, rough: 0.86, shine: 0.3, chalk: 0.5, wear: 0.3 }
+    let leafy = world.Material { color: draw.hex(0xE8DDC6), rough: 0.9, shine: 0.3, chalk: 0.6, wear: 0.0 }
+    let half = h * 0.5
+    let swing = 74.0 * open
+    let (pw, pd, ph) = (w - 0.0085, d - 0.0080, half - t)
+    s.group(place.shift(-w * 0.5 + 0.004, 0.0, 0.0)) { s =>
+        for side in [1.0f64, -1.0] {
+            // Everything turns about the spine
+            s.group(world.HERE.roll(side * swing)) { s =>
+                s.add(world.block(w - 0.004, t, d, 0.0008), world.Material { shader: .Some(rubbed(w - 0.004, t, d)), ..cloth }, world.at((w - 0.004) * 0.5, side * (half - t * 0.5), 0.0))
+                s.add(world.block(pw, ph, pd, 0.0004), world.Material { shader: .Some(world.shader("scene/pages.metal", 0.0, [1.0, pw * 0.5, pd * 0.5])), ..leafy }, world.at(0.0015 + pw * 0.5, side * ph * 0.5, 0.0))
+            }
+        }
+        // The back: straight across when shut, following the boards when open
+        s.add(world.slab(world.plate(t, h, 0.0011), d, 0.0008), world.Material { shader: .Some(rubbed(t, h, d)), ..cloth }, world.at(-0.0030 - 0.010 * open, 0.0, 0.0).stretch(1.0, 1.0 + 0.35 * open, 1.0))
+        // Loose leaves, shut inside the block until it opens
+        for i in 0..LEAVES {
+            let u = (i.to_f64() + 0.5) / LEAVES.to_f64() * 2.0 - 1.0
+            let lean = swing * 0.94 * u
+            let curl = -(58.0 + 26.0 * kit.dice(5, i)) * open * (u + 0.25 * (kit.dice(9, i) - 0.5)) * (1.0 - 0.5 * std.f64.abs(u))
+            // A leaf stands up from its foot before it is laid down along the book
+            let leaf = world.slab(world.plate(pd - 0.002, pw - 0.002).shift(0.0, pw * 0.5), 0.00016, 0.0).fine(0.022).bend(curl)
+            s.add(move leaf, world.Material { thin: true, soft: 0.45, ..leafy }, world.at(0.0015, 0.0002 * u, 0.0).roll(lean - 90.0).yaw(90.0))
+        }
+    }
+}
+priv const LEAVES: u64 = 13
+
+// --- lamp -----------------------------------------------------------------------------------
+
+/// A lamp with a linen shade, 34 cm tall. Its light hangs in it, and goes where it goes.
+fn lamp(mut s: world.Scene, place: world.Place, level: f64) needs { world.World } {
+    let warm = world.kelvin(2750.0)
+    let foot = enamel(draw.hex(0x3E4A41))
+    let lit = level * dusk(s)
+    s.group(place.shift(0.0, -0.170, 0.0)) { s =>
+        s.add(world.lathe([(0.0, 0.0), (0.066, 0.0), (0.068, 0.004), (0.064, 0.012), (0.030, 0.019), (0.0105, 0.030), (0.0080, 0.046), (0.0, 0.046)], 0.0016), foot)
+        s.add(world.cylinder(0.0050, 0.170, 0.0006), brass(), world.at(0.0, 0.125, 0.0))
+        s.add(world.lathe([(0.0, 0.200), (0.0120, 0.200), (0.0125, 0.232), (0.0, 0.232)], 0.0010), brass())
+        // Linen on two wires, open above and below
+        let linen = world.Material { color: draw.hex(0xEFE4CF), rough: 0.9, soft: 0.6, thin: true, wear: 0.0, glow: 0.60 * lit, glow_color: warm, shader: .Some(world.shader("scene/cloth.metal", 0.0, [0.0, 0.0, 0.0, 0.0, 900.0])) }
+        s.add(world.lathe([(0.0960, 0.190), (0.0660, 0.340), (0.0652, 0.340), (0.0952, 0.190), (0.0960, 0.190)], 0.0003), linen)
+        for q in [(0.0952f64, 0.1905f64), (0.0652f64, 0.3395f64)] { s.add(world.ring(q.0, 0.0011), brass(), world.at(0.0, q.1, 0.0)) }
+        for a in [0.0f64, 120.0, 240.0] { s.add(world.cylinder(0.0009, 0.0660, 0.0002), brass(), world.at(0.0, 0.3380, 0.0).yaw(a).shift(0.0330, 0.0, 0.0).roll(90.0)) }
+        // The bulb: seen as a warm ball, and a light of the same size
+        if level > 0.0 { s.bulb(0.026, (0.0, 0.262, 0.0), (0.0, 0.262, 0.30), world.Light { level: 1.5 * lit, color: warm, seen: true }) }
+    }
+}
+
+// --- balloon --------------------------------------------------------------------------------
+
+priv fn cotton() -> world.Material { world.Material { color: draw.hex(0xEDE6D8), rough: 0.9, shine: 0.2, chalk: 0.6, wear: 0.0 } }
+
+fn balloon(mut s: world.Scene, place: world.Place, sun: f64) needs { world.World } {
+    let d = sun_from(place)
+    // At night the lamp does what the sun did
+    let (q, near_) = lamplight(s, place)
+    let rubber = world.Material {
+        color: draw.hex(0xC8151C), rough: 0.34, shine: 0.8, chalk: 0.1, coat: 0.35, coat_rough: 0.12, wear: 0.1
+        glow: 0.05, glow_color: draw.hex(0xFF2A20)
+        shader: .Some(world.shader("scene/latex.metal", 0.0, [d.0, d.1, d.2, 0.75 * sun * sunlit(place), q.0, q.1, q.2, 0.55 * near_ * (1.0 - sun)]))
+    }
+    s.group(place) { s =>
+        let skin = world.thrown([(0.0095, -0.1745), (0.0088, -0.1700), (0.0040, -0.1640), (0.0075, -0.1560), (0.0240, -0.1400), (0.0620, -0.1060), (0.1010, -0.0580), (0.1250, 0.0000), (0.1300, 0.0420), (0.1200, 0.0820), (0.0920, 0.1160), (0.0500, 0.1350), (0.0150, 0.1408), (0.0, 0.1412)])
+        s.add(world.lathe(skin), rubber)
+        s.add(world.ring(0.0040, 0.0013), cotton(), world.at(0.0, -0.1640, 0.0))
+    }
+}
+
+/// The balloon's string, through points from the mug's handle to the balloon's knot: see [[taut]].
+pub fn string(mut s: world.Scene, points: [(f64, f64, f64)]) { s.add(world.tube(points, 0.0008), cotton()) }
+
+/// The string pulled straight, sagging by `sag` metres in the middle; always 24 pieces, so it blurs.
+pub fn taut(from: (f64, f64, f64), to: (f64, f64, f64), sag: f64 = 0.0) -> Vec<(f64, f64, f64)> {
+    let out: Vec<(f64, f64, f64)> = []
+    for i in 0..=24u64 {
+        let k = i.to_f64() / 24.0
+        out.push((from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k - sag * 4.0 * k * (1.0 - k), from.2 + (to.2 - from.2) * k))
+    }
+    out
+}
