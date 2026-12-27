@@ -1,0 +1,4 @@
+#!/bin/bash
+# meter <film.mp4> [out-dir]: facts about a finished film that a reviewer can't argue with. See skills/cuelight/references/life.md.
+here=$(cd "$(dirname "$0")" && pwd)
+exec uv run -q --no-project --with numpy --with pillow python "$here/meter.py" "$@"
