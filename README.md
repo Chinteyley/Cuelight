@@ -4,13 +4,13 @@ Drop-in viral launch & hackathon video toolkit for agents. One native program dr
 
 ## Install & Verify
 
-Needs an Apple Silicon Mac, Blood 0.0.23, `ffmpeg` and `uv`. `bun`, `hyperframes` and `ba` are only for films made with the older browser engine; `agent-browser` captures live pages. `cue doctor` reports what is missing.
+Needs an Apple Silicon Mac, Blood 0.0.23, `ffmpeg` and `uv`. Blender 5.3 is only for the optional character shots of `cue stage`. `bun`, `hyperframes` and `ba` are only for films made with the older browser engine; `agent-browser` captures live pages. `cue doctor` reports what is missing.
 
 ```bash
 # Blood: https://github.com/anomalyco/blood#install
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh
 
-gh repo clone Chinteyley/launch-studio ~/code/launch
+git clone https://github.com/Chinteyley/Cuelight ~/code/launch
 mkdir -p ~/.agents/skills ~/.claude/skills ~/.local/bin
 
 # link the skills and the CLI to the clone, so a pull updates both
@@ -75,3 +75,7 @@ cue act dance.bvh --from 4 --to 8 -o <dir>/assets/dance.act
 - `studio/` — the engine: `cues`, `audio`, `draw` (2D canvas and video), `world` (3D), `kit` (ready-made parts), `film`, `qa`, `cli`; rules for working on it are in `studio/AGENTS.md`
 - `engine/` — the older browser engine, kept for films that have `assets/scene.js`, and the Python scripts both use
 - `films/`, `studies/` — generated film workspaces and reference studies (local only, ignored by git)
+
+## License
+
+[MIT](LICENSE). Sounds, instruments, motion and models that scripts download keep their own licences, listed in `engine/sound/SOURCES.md`, `engine/stage/library/SOURCES.md` and `studio/audio/archive.blood`.
