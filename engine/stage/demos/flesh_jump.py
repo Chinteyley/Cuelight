@@ -4,7 +4,7 @@ import bpy
 from stage import flesh, look
 
 FROM, TO = 0, 4
-SIZE = (1680, 1000)
+SIZE = (1600, 1000)
 
 
 def leap(a, x):
@@ -46,10 +46,10 @@ def shot(st):
     st.scene.view_settings.exposure = -.55
     look.cyclorama(st, "98c2d1")
     cam = st.link(bpy.data.objects.new("Pair", bpy.data.cameras.new("Pair")))
-    cam.data.type, cam.data.ortho_scale = "ORTHO", 5.94
-    cam.location, cam.rotation_euler.x = (0,-10,2.67), radians(82)
+    cam.data.type, cam.data.ortho_scale = "ORTHO", 5.6
+    cam.location, cam.rotation_euler.x = (0,-10,2.7), radians(82)
     st.scene.camera = cam
-    for x, label in [(-1.37, "KEYS"), (1.37, "KEYS   +   ALIVE")]:
+    for x, label in [(-1.32, "KEYS"), (1.32, "KEYS   +   ALIVE")]:
         a = st.actor("hero")
         leap(a, x)
         if x > 0:
@@ -58,4 +58,4 @@ def shot(st):
         font.body, font.size, font.align_x, font.space_character = label, .13, "CENTER", 1.25
         font.materials.append(look.mat("clay", "193952"))
         title = st.link(bpy.data.objects.new(label, font), cam)
-        title.location = (x, -1.61, -3)
+        title.location = (x, -1.6, -3)

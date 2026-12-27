@@ -1,15 +1,26 @@
 """Secondary motion for the cast. Call after keying, before Stage.finish().
 
-Distances are metres. Wind is a world-space Blender force vector. Cloth uses
-the shot's in-memory point cache, so a fresh build can render any frame.
+    WIND = (-4, 2, .5)
+    flesh.alive(bear, wind=WIND)
+    flesh.cape(bear, wind=WIND)
+    flesh.scarf(bear)
+    flesh.flag(st, (2, 1, 3), wind=WIND)
+    flesh.rope(st, (-2, 0, 2), (2, 0, 2.4), sag=.3)
+    flesh.cloth(obj, wind=WIND, pins=[0, 1, 2], st=st)
+
+Distances are metres. Wind is a world vector in metres a second: 2 stirs, 5
+fills a cape, 10 is a gale. One gust drives everything given the same wind.
+Cloth uses the shot's in-memory point cache and settles for a second before
+the first frame, so any frame can be drawn alone. `color` is linear RGB or a
+material, look.mat("satin", "df102a"). The cape, scarf and flag return the cloth.
 """
-from math import ceil, cos, exp, pi, sin, sqrt, tanh
-
 import re
+from math import ceil, cos, exp, pi, radians, sin, sqrt, tanh
 
+import bmesh
 import bpy
 import numpy as np
-from mathutils import Matrix, Vector
+from mathutils import Euler, Matrix, Vector
 
 
 def _parts(rig):
@@ -17,20 +28,28 @@ def _parts(rig):
             if o.type == "MESH" and not o.hide_render and not o.modifiers.get("Fabric")}
 
 
-def _follow(points, fps, frequency, damping, limit):
+def _gust(t):
+    """How strong the wind blows at a second: a slow swell that never repeats."""
+    return 1 + .22 * sin(2.6 * t + .6) + .1 * sin(5.9 * t)
+
+
+def _follow(points, fps, frequency, damping, limit, wind=Vector()):
     """Base-excited spring in world space. An impulse from the change in
     velocity, then free decay. Always take at least eight steps per cycle."""
-    x, v, previous = Vector(), Vector(), Vector()
     w = 2 * pi * frequency
+    lean = wind * .013
+    x, v, previous = lean * _gust(0), Vector(), Vector()
     steps = max(4, ceil(12 * frequency / fps))
     h = 1 / (steps * fps)
-    yield Vector()
-    for a, b in zip(points, points[1:]):
+    yield x.copy()
+    for i, (a, b) in enumerate(zip(points, points[1:]), 1):
         velocity = (b - a) * fps
         v -= velocity - previous
         previous = velocity
+        # The flutter rides on the gust, faster than the swell and small.
+        rest = lean * (_gust(i / fps) + .3 * sin(17 * i / fps) * sin(4.3 * i / fps))
         for _ in range(steps):
-            v -= (x * (w * w) + v * (2 * damping * w)) * h
+            v -= ((x - rest) * (w * w) + v * (2 * damping * w)) * h
             x += v * h
         yield x.normalized() * (limit * tanh(x.length / limit))
 
@@ -60,7 +79,7 @@ def _soft(obj, weight, offsets, first, bulge=0):
             key.keyframe_insert("value", frame=f)
 
 
-def _stretch(st, parts, path, scale, amount):
+def _stretch(st, parts, path, paws, floor, scale, amount):
     # One affine deformation after skinning keeps the eyes, mouth and ears
     # exactly on the head, even along an oblique line of travel.
     cage = bpy.data.lattices.new("Impact")
@@ -79,7 +98,7 @@ def _stretch(st, parts, path, scale, amount):
             for i in np.unique(weights):
                 group.add(np.flatnonzero(weights == i).tolist(), i / 32, "REPLACE")
             mod.vertex_group = group.name
-    last, axis, strain = Vector(), Vector((0, 0, 1)), 0
+    last, axis, strain, rate = Vector(), Vector((0, 0, 1)), 0, 0
     for i, p in enumerate(path):
         f = st.scene.frame_start + i
         velocity = (p - path[max(i - 1, 0)]) * st.fps
@@ -88,9 +107,15 @@ def _stretch(st, parts, path, scale, amount):
         if travel.length > .12:
             axis = travel.normalized()
         acceleration = (velocity - last).dot(axis) * st.fps
-        target = .105 * tanh(acceleration / 45 + velocity.length_squared / 35)
-        strain += (target - strain) * (1 - exp(-32 / st.fps))
-        along = exp(strain * amount)
+        target = .15 * tanh(acceleration / 45 + velocity.length_squared / 35)
+        # Give with the blow, spring back a little past his own shape, settle.
+        for _ in range(8):
+            rate += ((target - strain) * 34**2 - rate * (2 * .5 * 34)) / (8 * st.fps)
+            strain += rate / (8 * st.fps)
+        # A paw on the floor stays there: a longer body would push it through.
+        near = min(paw[i].z - floor for paw in paws)
+        room = min(1, max(0, (near - .2) / .25)) if strain > 0 else 1
+        along = exp(strain * amount * room)
         across = 1 / sqrt(along)
         box.location = p * scale
         box.keyframe_insert("location", frame=f)
@@ -101,13 +126,13 @@ def _stretch(st, parts, path, scale, amount):
         last = velocity
 
 
-def alive(actor, amount=1):
-    """Bake overlap on the evaluated performance, leaving the rig keys intact."""
+def alive(actor, amount=1, wind=(0, 0, 0)):
+    """Bake overlap on the finished performance. Ears swing on their own bones."""
     if amount:
-        actor.st.later(lambda: _bake(actor.st, actor.rig, amount), 30)
+        actor.st.later(lambda: _bake(actor.st, actor.rig, amount, Vector(wind)), 30)
 
 
-def _bake(st, rig, amount):
+def _bake(st, rig, amount, wind):
     parts = _parts(rig)
     first, scene = st.scene.frame_start, st.scene
     scale = rig.matrix_world.to_scale().x
@@ -120,6 +145,7 @@ def _bake(st, rig, amount):
         probes["button" + side] = ("chest", (.16 * sign, -.37, .72))
     paths = {name: [] for name in probes}
     rotations = {name: [] for name in probes}
+    acted = {side: [] for side in "LR"}
     for f in range(first, scene.frame_end + 1):
         scene.frame_set(f)
         evaluated = rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
@@ -128,14 +154,18 @@ def _bake(st, rig, amount):
             m = evaluated.matrix_world @ b.matrix @ b.bone.matrix_local.inverted()
             paths[name].append((m @ Vector(pivot)) / scale)
             rotations[name].append(m.to_quaternion().inverted())
+        for side in "LR":
+            acted[side].append(rig.pose.bones["ear." + side].matrix_basis.to_quaternion())
 
-    def lag(name, hz, damp, limit, gain):
-        motion = _follow(paths[name], st.fps, hz, damp, limit)
+    def lag(name, hz, damp, limit, gain, air=Vector()):
+        motion = _follow(paths[name], st.fps, hz, damp, limit, air)
         return [(q @ d) * (gain * amount) for q, d in zip(rotations[name], motion)]
 
-    belly = lag("belly", 4.1, .55, .095, .44)
-    cheeks = lag("cheeks", 4.8, .57, .08, .34)
-    curl = lag("curl", 3.15, .37, .16, .75)
+    belly = lag("belly", 3.6, .42, .1, .55)
+    cheeks = lag("cheeks", 4.2, .45, .09, .45)
+    curl = lag("curl", 2.7, .25, .15, .6, wind)
+    # It bends, it doesn't stretch: what swings out comes down.
+    curl = [Vector((d.x, d.y, .25 * d.z - d.xy.length_squared / .3)) for d in curl]
     for name, obj in parts.items():
         x, y, z = _coords(obj).T
         if name == "Head":
@@ -152,7 +182,8 @@ def _bake(st, rig, amount):
             play = lag("button" + name[-1], 4.6, .45, .08, .115)
             _soft(obj, np.clip((1 - z) / .27, 0, 1), play, first)
     for side in "LR":
-        ear = lag("ear" + side, 3.35, .41, .155, .67)
+        _flop(rig, "ear." + side, acted[side], lag("ear" + side, 2.9, .26, .2, 1, wind), first)
+        ear = lag("ear" + side, 2.3, .3, .16, .34, wind)
         paw = lag("paw" + side, 5, .58, .09, .29)
         for name, obj in parts.items():
             if obj.parent_bone == "ear." + side:
@@ -161,8 +192,23 @@ def _bake(st, rig, amount):
                 _soft(obj, mask, ear, first)
             elif name in ("Hand." + side, "Paw pads." + side):
                 _soft(obj, np.clip((.58 - _coords(obj)[:, 2]) / .25, 0, 1), paw, first)
-    _stretch(st, parts, paths["hips"], scale, amount)
+    _stretch(st, parts, paths["hips"], (paths["pawL"], paths["pawR"]),
+             rig.matrix_world.translation.z / scale, scale, amount)
     scene.frame_set(first)
+
+
+def _flop(rig, name, acted, swing, first):
+    """Swing a whole ear about its root on top of the acting. The ear's tip
+    lags a little more by its shape keys, which makes the whip."""
+    bone = rig.pose.bones[name]
+    sign = 1 if name.endswith("L") else -1
+    basis = bone.bone.matrix_local.to_quaternion()
+    bone.rotation_mode = "QUATERNION"
+    for f, (q, d) in enumerate(zip(acted, swing), first):
+        # Falling folds the ears up and in, landing slaps them down and out.
+        turn = Euler((-2.4 * d.y, 2.4 * d.x - 2.2 * sign * d.z, 0)).to_quaternion()
+        bone.rotation_quaternion = basis.inverted() @ turn @ basis @ q
+        bone.keyframe_insert("rotation_quaternion", frame=f)
 
 
 def _on_bone(obj, actor, bone):
@@ -176,9 +222,10 @@ def _colliders(actor):
     # Smooth proxies avoid catching the hem on the seams of the overalls.
     for bone, center, size in [
         ("head", (0, -.022, 1.4), (.65, .54, .47)),
-        ("spine", (0, -.02, .57), (.46, .405, .49)),
-        *[("upper_arm." + s, (.39 * d, .02, .73), (.21, .18, .22)) for s, d in zip("LR", (1, -1))],
-        *[("hand." + s, (.56 * d, -.05, .42), (.16, .15, .18)) for s, d in zip("LR", (1, -1))],
+        ("spine", (0, -.02, .53), (.45, .385, .44)),
+        *[("upper_arm." + s, (.36 * d, .01, .75), (.17, .14, .17)) for s, d in zip("LR", (1, -1))],
+        *[("forearm." + s, (.47 * d, -.02, .6), (.14, .13, .16)) for s, d in zip("LR", (1, -1))],
+        *[("hand." + s, (.56 * d, -.05, .42), (.15, .15, .17)) for s, d in zip("LR", (1, -1))],
     ]:
         bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=10)
         obj = bpy.context.object
@@ -186,15 +233,20 @@ def _colliders(actor):
         obj.hide_render, obj.display_type = True, "WIRE"
         obj.location, obj.scale = center, size
         _on_bone(obj, actor, bone)
-        obj.modifiers.new("Contact", "COLLISION")
-        obj.collision.thickness_outer = .012
-        obj.collision.cloth_friction = 3
+        _solid(obj)
 
 
-def cloth(obj, wind, pins, *, actor=None, st=None):
+def _solid(obj):
+    obj.modifiers.new("Contact", "COLLISION")
+    obj.collision.thickness_outer = .012
+    obj.collision.cloth_friction = 3
+
+
+def cloth(obj, wind, pins, *, actor=None, st=None, soft=1, weight=1):
     """Pin vertex indices (or a vertex group name) and bake Blender cloth.
     With an actor or stage, defer until acting and overlap have finished.
-    Without either, bake immediately on the current scene."""
+    Without either, bake immediately on the current scene. Less `soft` makes
+    broader folds, less `weight` falls slower and flies higher."""
     if actor:
         st = actor.st
         if not any(o.name.startswith("Cloth collision ") for o in actor.rig.children):
@@ -209,11 +261,14 @@ def cloth(obj, wind, pins, *, actor=None, st=None):
     settings = mod.settings
     settings.vertex_group_mass = pins
     settings.quality = 12
-    settings.mass = .045
-    settings.air_damping = 2
-    settings.tension_stiffness = settings.compression_stiffness = 55
-    settings.shear_stiffness = 24
-    settings.bending_stiffness = .22
+    # Heavy and stiff for its size: limp cloth crumples on a figure this small,
+    # and only broad folds read in a feed.
+    settings.mass = .3
+    settings.air_damping = 1
+    settings.tension_stiffness = settings.compression_stiffness = 30
+    settings.shear_stiffness = 20
+    settings.bending_stiffness = 8 / soft
+    settings.effector_weights.gravity = weight
     mod.collision_settings.distance_min = .009
     mod.collision_settings.collision_quality = 5
     # A private effector collection keeps two flags from doubling the wind.
@@ -226,14 +281,17 @@ def cloth(obj, wind, pins, *, actor=None, st=None):
         fan = bpy.context.object
         fields.objects.link(fan)
         fan.rotation_euler = velocity.to_track_quat("Z", "Y").to_euler()
-        fan.field.strength = velocity.length
         fan.field.flow = 1
+        fps = scene.render.fps
+        for f in range(scene.frame_start - fps, scene.frame_end + 1, 3):
+            fan.field.strength = 600 * velocity.length * _gust((f - scene.frame_start) / fps)
+            fan.field.keyframe_insert("strength", frame=f)
     cache = mod.point_cache
-    cache.frame_start, cache.frame_end = scene.frame_start, scene.frame_end
+    cache.frame_start, cache.frame_end = scene.frame_start - scene.render.fps, scene.frame_end
 
     def bake():
         mod.show_viewport = True
-        scene.frame_set(scene.frame_start)
+        scene.frame_set(cache.frame_start)
         with bpy.context.temp_override(scene=scene, active_object=obj, object=obj, point_cache=cache):
             bpy.ops.ptcache.bake(bake=True)
         if not cache.is_baked:
@@ -254,9 +312,11 @@ def _fabric(st, name, nx, ny, surface, color):
     mesh.from_pydata(verts, [], faces)
     mesh.shade_smooth()
     obj = st.link(bpy.data.objects.new(name, mesh))
-    mat = bpy.data.materials.new(name)
-    mat.node_tree.nodes.get("Principled BSDF").inputs["Base Color"].default_value = (*color, 1)
-    mesh.materials.append(mat)
+    if not isinstance(color, bpy.types.Material):
+        mat = bpy.data.materials.new(name)
+        mat.node_tree.nodes.get("Principled BSDF").inputs["Base Color"].default_value = (*color, 1)
+        color = mat
+    mesh.materials.append(color)
     return obj
 
 
@@ -267,46 +327,101 @@ def _finish(obj, thickness=.007):
     return obj
 
 
-def _tail(actor, name, length, width, wind, color):
-    scale = actor.rig.scale.x
-    narrow = name == "Scarf"
-    nx = 4 if narrow else 16
+def _collar(angle, grow=1):
+    """The line round his neck, from the throat (180) to the nape (0)."""
+    return Vector((.318 * grow * sin(angle), .238 * grow * cos(angle), .925 + .045 * cos(angle)))
+
+
+def cape(actor, length=1.1, width=1.7, wind=(-4.5, 1.2, 1), color=(.72, .012, .03), floor=0):
+    """Tied round the neck with a rolled collar and a knot at the throat,
+    down to the ankles. `width` is the hem, `floor` what it lies on."""
+    st = actor.st
+    spread = width / 2 / .62
 
     def surface(u, v):
-        x = (u - .5) * ((width / scale) if narrow else (.56 * (1-v) + width / scale * v))
-        y = .31 + .91 * v * length / scale - .75 * x*x * (1-v)
-        z = .86 - .4 * v * length / scale + (.018 + v*.045)*cos(u*6*pi)
-        return x + (.18 if narrow else 0), y, z
+        # Straight behind the shoulders, so the arms start outside the cloth.
+        side = (2 * u - 1) * (radians(82) * (1 - v) + spread * v)
+        top = _collar(side)
+        out = min(1, v * 3)
+        flare = .2 * out + .12 * v
+        pleat = .028 * v * cos(u * 8 * pi)
+        d = Vector((sin(side), cos(side) + .35 * out, 0)).normalized()
+        return top + d * (flare + pleat) - Vector((0, 0, length * v * .97))
 
-    obj = _fabric(actor.st, name, nx, 22, surface, color)
+    obj = _fabric(st, "Cape", 30, 26, surface, color)
     _on_bone(obj, actor, "chest")
-    cloth(obj, wind, range(nx+1), actor=actor)
+    cloth(obj, wind, range(31), actor=actor, soft=.3, weight=.55)
+    ring = [_collar(2 * pi * i / 48) for i in range(48)]
+    roll = _band("Cape collar", ring, .043)
+    _on_bone(roll, actor, "chest")
+    roll.data.materials.append(obj.active_material)
+    knot = _knot(actor)
+    knot.data.materials.append(obj.active_material)
+    bpy.ops.mesh.primitive_plane_add(size=30, location=(0, 0, floor))
+    ground = bpy.context.object
+    ground.name, ground.hide_render = "Cloth floor", True
+    _solid(ground)
     return _finish(obj)
 
 
-def cape(actor, length=1.12, width=1.1, wind=(-350, 180, 80), color=(.72, .012, .03)):
-    """A pleated cape fastened across the shoulder blades."""
-    return _tail(actor, "Cape", length, width, wind, color)
+def _knot(actor):
+    """A soft knot at the throat with its two short ends."""
+    mesh, form = bpy.data.meshes.new("Cape knot"), bmesh.new()
+    throat = _collar(pi, 1.12)
+    for place, size, roll in (((0, -.01, 0), (.062, .045, .052), 0),
+                              ((.052, .004, -.082), (.034, .02, .085), 28), ((-.052, .004, -.082), (.034, .02, .085), -28)):
+        lie = Euler((radians(-16), radians(-roll), 0)).to_matrix().to_4x4()
+        where = Matrix.Translation(throat + Vector(place)) @ lie @ Matrix.Diagonal((*size, 1))
+        bmesh.ops.create_uvsphere(form, u_segments=24, v_segments=14, radius=1, matrix=where)
+    form.to_mesh(mesh)
+    form.free()
+    mesh.shade_smooth()
+    knot = bpy.data.objects.new("Cape knot", mesh)
+    actor.st.scene.collection.objects.link(knot)
+    _on_bone(knot, actor, "chest")
+    return knot
 
 
-def scarf(actor, length=.95, width=.15, wind=(230, 160, 65), color=(1, .12, .025)):
-    """A close-fitting neck wrap and a loose end."""
-    bpy.ops.mesh.primitive_torus_add(major_radius=.315, minor_radius=.086, major_segments=48)
-    wrap = bpy.context.object
-    wrap.name = "Neck wrap"
+def _band(name, ring, radius):
+    """A closed roll of cloth through the points."""
+    curve = bpy.data.curves.new(name, "CURVE")
+    curve.dimensions, curve.bevel_depth, curve.bevel_resolution = "3D", radius, 6
+    line = curve.splines.new("POLY")
+    line.points.add(len(ring) - 1)
+    line.points.foreach_set("co", [c for p in ring for c in (*p, 1)])
+    line.use_cyclic_u = True
+    source = bpy.data.objects.new(name, curve)
+    mesh = bpy.data.meshes.new_from_object(source)
+    bpy.data.objects.remove(source)
+    mesh.shade_smooth()
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    return obj
+
+
+def scarf(actor, length=.95, width=.17, wind=(3, 2, .5), color=(1, .12, .025)):
+    """A thick wrap and a loose end that leaves it beside the throat."""
+    wrap = _band("Neck wrap", [_collar(2 * pi * i / 40, 1.04) for i in range(40)], .07)
     _on_bone(wrap, actor, "chest")
-    wrap.location.z, wrap.scale.y = .9, .97
-    wrap.data.shade_smooth()
-    tail = _tail(actor, "Scarf", length, width, wind, color)
+    side = radians(125)
+
+    def surface(u, v):
+        across = Vector((-cos(side), -sin(side), 0)) * ((u - .5) * width)
+        out = Vector((sin(side), cos(side), 0)) * (.075 + .05 * min(1, 4 * v))
+        return _collar(side, 1.04) + across + out - Vector((0, 0, length * v))
+
+    tail = _fabric(actor.st, "Scarf", 4, 24, surface, color)
+    _on_bone(tail, actor, "chest")
+    cloth(tail, wind, range(5), actor=actor)
     wrap.data.materials.append(tail.active_material)
-    return tail
+    return _finish(tail, .02)
 
 
-def flag(st, at, width=1.5, height=.85, wind=(400, -75, 60), color=(.72, .012, .03)):
+def flag(st, at, width=1.5, height=.85, wind=(5, -1, .5), color=(.72, .012, .03)):
     """Fly from a vertical hoist with its top at the world point at."""
     x, y, z = at
     obj = _fabric(st, "Flag", 24, 12, lambda u, v: (x+width*u, y+.04*u*sin(10*u+4*v), z-height*v), color)
-    cloth(obj, wind, range(0, 25*13, 25), st=st)
+    cloth(obj, wind, range(0, 25*13, 25), st=st, soft=4)
     return _finish(obj)
 
 

@@ -16,7 +16,7 @@ from mathutils import Vector, Quaternion
 
 
 # Frame height in subject heights, centre of interest, its screen height.
-_SIZES = {"wide": (2.65, .5, .42), "full": (1.29, .5, .49),
+_SIZES = {"wide": (2.65, .5, .42), "poster": (1.5, .5, .47), "full": (1.29, .5, .49),
           "medium": (.94, .69, .58), "close": (.69, .71, .55),
           "detail": (.39, .71, .56)}
 
