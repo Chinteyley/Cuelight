@@ -2,12 +2,11 @@
 # Runs headless Blender in one of two slots, so that a room full of agents can't fill this Mac's memory.
 # The second slot opens only while enough memory is free.
 while :; do
-  lockf -kst 0 /tmp/mascot-blender.lock blender -b --factory-startup "$@"; code=$?
+  lockf -kst 2 /tmp/mascot-blender.lock blender -b --factory-startup "$@"; code=$?
   [ $code -ne 75 ] && exit $code
   free=$(memory_pressure -Q | sed -n 's/.*percentage: \([0-9]*\)%/\1/p')
   if [ "${free:-0}" -gt 38 ]; then
-    lockf -kst 0 /tmp/cuelight-blender-2.lock blender -b --factory-startup "$@"; code=$?
+    lockf -kst 20 /tmp/cuelight-blender-2.lock blender -b --factory-startup "$@"; code=$?
     [ $code -ne 75 ] && exit $code
   fi
-  sleep 1
 done

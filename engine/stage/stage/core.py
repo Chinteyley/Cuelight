@@ -2,7 +2,8 @@
 
 Time is always the film's own seconds (or a cue: "tap.1", "tap.1+0.2", "tap.1-3f"), never Blender frames.
 """
-import json, re
+import json, math, re
+from pathlib import Path
 import bpy
 
 
@@ -13,44 +14,54 @@ class Clock:
         sheet = film / "cues.resolved.json"
         self.sheet = json.loads(sheet.read_text()) if sheet.exists() else {}
         self.beat = self.sheet.get("beatSec", 0.5)
-        self.names = {e["id"]: e["t"] for e in self.sheet.get("events", [])}
+        self.fps = self.sheet.get("fps", 60)
+        self.names = {e["id"]: e["frame"] / self.fps for e in self.sheet.get("events", [])}
         for act in self.sheet.get("acts", []):
-            self.names.setdefault(act["id"], act["fromT"])
+            self.names.setdefault(act["id"], act["fromFrame"] / self.fps)
+        if self.sheet:
+            self.names.setdefault("end", self.sheet["totalFrames"] / self.fps)
 
     def at(self, ref):
         if isinstance(ref, (int, float)):
             return float(ref)
         m = re.fullmatch(r"\s*(.+?)\s*(?:([+-])\s*([\d.]+)(f?))?\s*", ref)
         name, sign, amount, frames = m.groups()
-        if re.fullmatch(r"b[\d.]+", name) and name not in self.names:
-            t = float(name[1:]) * self.beat
-        elif name in self.names:
+        if name in self.names:
             t = self.names[name]
+        elif re.fullmatch(r"b[\d.]+", name):
+            t = self.sheet.get("offsetSec", 0) + float(name[1:]) * self.beat
         else:
             raise SystemExit(f'no cue "{name}"; the film has: {", ".join(self.names) or "none"}')
         if sign:
-            t += (1 if sign == "+" else -1) * float(amount) / (60 if frames else 1)
+            t += (1 if sign == "+" else -1) * float(amount) / (self.fps if frames else 1)
         return t
 
 
 class Stage:
     def __init__(self, film, name, module):
         self.film, self.name = film, name
+        self.source = Path(module.__file__)
+        self.inputs = set()
         self.clock = Clock(film)
         self.start, self.end = self.at(module.FROM), self.at(module.TO)
         # 24 a second is what character animation is timed for; 60 shows every in-between and floats.
         self.fps = getattr(module, "FPS", 24)
         self.size = getattr(module, "SIZE", (1080, 1350))
         self.samples = getattr(module, "SAMPLES", 48)
+        self.alpha = getattr(module, "ALPHA", False)
+        if self.end <= self.start:
+            raise SystemExit(f"{name}: TO must follow FROM")
         self._last = []
 
         bpy.ops.wm.read_factory_settings(use_empty=True)
         self.scene = s = bpy.context.scene
         s.render.engine = "BLENDER_EEVEE"
         s.render.fps = self.fps
+        s.render.use_motion_blur = True
         s.render.resolution_x, s.render.resolution_y = self.size
         s.frame_start = 1
-        s.frame_end = max(1, round((self.end - self.start) * self.fps))
+        # Include every exposure that starts before TO, even a partial last one.
+        s.frame_end = max(1, math.ceil((self.end - self.start) * self.fps - 1e-7))
         s.world = bpy.data.worlds.new("world")
 
     def at(self, ref):
@@ -66,7 +77,9 @@ class Stage:
 
     def path(self, *parts):
         """A file of the film."""
-        return self.film.joinpath(*parts)
+        path = self.film.joinpath(*parts)
+        self.inputs.add(path)
+        return path
 
     def link(self, obj, parent=None):
         self.scene.collection.objects.link(obj)
@@ -83,3 +96,8 @@ class Stage:
             work()
         if not self.scene.camera:
             raise SystemExit(f"shot {self.name} has no camera")
+
+    def actor(self, name, place=(0, 0), turn=0, *, file=None, mapping=None):
+        """Load a performer. See stage.actor for pose controls."""
+        from .actor import Actor
+        return Actor(self, name, place, turn, file, mapping)

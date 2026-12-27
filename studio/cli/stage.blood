@@ -1,0 +1,36 @@
+namespace studio.cli
+
+/// Give Blender the same cue times the film will use. Demos have their own clock.
+pub fn stage(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let w = Words { list: args }
+    let name = w.next("the film's folder or demos")?
+    let dir = if name == "demos" { name } else { film_dir(name)? }
+    if dir != "demos" { let _ = compile_script(dir)? }
+    let words: Vec<str> = [dir]
+    for a in w.list { words.push(a.clone()) }
+    if !run("${home()?}/engine/stage/cue-stage", words)? { fail Stop { why: "" } }
+}
+
+/// A helper starts with an underscore. Every other Python file is a shot.
+fn check_stage(dir: str) needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let folder = "$dir/stage"
+    if !std.sys.Fs.exists(folder)? { return }
+    let cues_date = std.sys.Fs.stat("$dir/cues.json")?.modified.ns
+    let sheet = "$dir/cues.resolved.json"
+    if std.sys.Fs.exists(sheet)? { cues_date = std.num.max(cues_date, std.sys.Fs.stat(sheet)?.modified.ns) }
+    let issues: Vec<str> = []
+    for file in std.sys.Fs.list(folder)? {
+        let f = file.name
+        if !f.ends_with(".py") || f.starts_with("_") || f.starts_with(".") { continue }
+        let name = f[0..f.len() - 3]
+        let clip = "assets/stage/$name.mov"
+        let reason = if !std.sys.Fs.exists("$dir/$clip")? { "missing" } else {
+            let made = std.sys.Fs.stat("$dir/$clip")?.modified.ns
+            if made < std.sys.Fs.stat("$folder/$f")?.modified.ns { "older than stage/$f" }
+            else if made < cues_date { "older than the cue sheet" }
+            else { continue }
+        }
+        issues.push("$clip is $reason. Run cue stage $dir $name render")
+    }
+    if !issues.is_empty() { fail Stop { why: std.text.join(issues, "\n") } }
+}

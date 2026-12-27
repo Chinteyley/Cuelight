@@ -139,6 +139,7 @@ priv fn native(mut w: Words) -> str needs { std.sys.Fs, std.sys.Env } fails { St
 pub fn check(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
     let w = Words { list: args }
     let dir = native(mut w)?
+    check_stage(dir)?
     fresh_sims(dir, false)?
     film(build(dir)?, dir, ["check", "-"])?
 }
@@ -165,6 +166,7 @@ pub fn render(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proc
     let w = Words { list: args }
     let dir = w.film()?
     let whole = !w.list.any({ x => one_of(["--draft", "--from", "--to"], x) })
+    check_stage(dir)?
     if !is_native(dir)? {
         // Its engine would ignore them and render the whole film over out.mp4
         if !whole { fail Stop { why: "$dir was made for the browser, which has no --draft, --from or --to", code: 2 } }
