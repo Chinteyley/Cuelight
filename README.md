@@ -1,16 +1,18 @@
 # Cuelight
 
+[![Four moments of one film: a sunny table, everything on the floor, everything floating, and the name Cuelight in lamplight](examples/lines/lines.jpg)](examples/lines)
+
 Drop-in viral launch & hackathon video toolkit for agents. One native program draws 2D and path-traced 3D, composes and masters the sound, renders, and checks the finished film, all from one cue sheet. It is written in [Blood](https://github.com/anomalyco/blood) and draws on the GPU: no browser and no Blender.
 
 ## Install & Verify
 
-Needs an Apple Silicon Mac, Blood 0.0.23, `ffmpeg` and `uv`. `bun`, `hyperframes` and `ba` are only for films made with the older browser engine; `agent-browser` captures live pages. `cue doctor` reports what is missing.
+Needs an Apple Silicon Mac, Blood 0.0.23, `ffmpeg` and `uv`. Blender 5.3 is only for the optional character shots of `cue stage`. `bun`, `hyperframes` and `ba` are only for films made with the older browser engine; `agent-browser` captures live pages. `cue doctor` reports what is missing.
 
 ```bash
 # Blood: https://github.com/anomalyco/blood#install
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh
 
-gh repo clone Chinteyley/launch-studio ~/code/launch
+git clone https://github.com/Chinteyley/Cuelight ~/code/launch
 mkdir -p ~/.agents/skills ~/.claude/skills ~/.local/bin
 
 # link the skills and the CLI to the clone, so a pull updates both
@@ -21,6 +23,7 @@ done
 ln -sfn ~/code/launch/studio/cue ~/.local/bin/cue   # must be on PATH; builds itself on first use
 
 cue doctor
+cue render ~/code/launch/examples/lines   # the film above, from its code: about 20 minutes on an M-series Mac
 ```
 
 Cuelight used to be called Launch Studio. `studio/launch` still runs it, and the folder, `LAUNCH_*` settings and `~/.config/launch` keep that name so nothing you have moves.
@@ -74,4 +77,9 @@ cue act dance.bvh --from 4 --to 8 -o <dir>/assets/dance.act
 - `skills/x-post/` — companion human-voice X post writer
 - `studio/` — the engine: `cues`, `audio`, `draw` (2D canvas and video), `world` (3D), `kit` (ready-made parts), `film`, `qa`, `cli`; rules for working on it are in `studio/AGENTS.md`
 - `engine/` — the older browser engine, kept for films that have `assets/scene.js`, and the Python scripts both use
+- `examples/lines/` — the launch film above: its cue sheet, its scene and its sound
 - `films/`, `studies/` — generated film workspaces and reference studies (local only, ignored by git)
+
+## License
+
+[MIT](LICENSE). Sounds, instruments, motion and models that scripts download keep their own licences, listed in `engine/sound/SOURCES.md`, `engine/stage/library/SOURCES.md` and `studio/audio/archive.blood`.

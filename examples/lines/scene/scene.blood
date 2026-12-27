@@ -1,0 +1,77 @@
+/// Lines: a room that is four calls, and what is left of it as they are deleted. The film is one take, drawn
+/// here from [[Motion]] (where things are), [[eye]] (where from), the set, and the card over it.
+namespace scene
+
+struct Lines { cue: cues.Cue, open: cues.Event, motion: Motion, claim: str, what: str, made: str, where_: str }
+
+/// Works the fall and the floating out once, and looks up every word.
+fn setup(move f: film.Film) -> Lines fails { cues.Error } {
+    Lines { motion: Motion.new(), claim: f.words("open")?, what: f.words("name")?, made: f.words("name", "made")?, where_: f.words("name", "where")?, open: f.cue.event("open")?, cue: f.cue }
+}
+
+/// The room at a second of the story.
+fn stage(m: Motion, t: f64) -> world.Scene needs { world.World, draw.Stage } {
+    // The function on the card, and this is it: a line that is gone is a call that isn't made
+    let room = Room.new(eye(t), t, RoomHas { sunshine: sun(t) > 0.0, table: table_there(t), gravity: t < GRAVITY_OFF || t >= GRAVITY_ON, music: true })
+    corner(mut room)
+    let s = room.scene
+    name_on_wall(mut s, if t >= LANDED { 1.0 } else { 0.0 })
+    for thing in THINGS {
+        let place = m.where_is(thing, t)
+        if thing == .Coffee {
+            match coffee_is(t) {
+                .InMug => draw_thing(mut s, thing, place, Pose { t })
+                .Loose => {
+                    s.add(coffee_shape(t), brew(), place)
+                    s.crowd(world.ball(1.0), brew(), LOOSE_DROPS) { i => world.One { place: m.loose_drop(i, t) } }
+                }
+                .Spilt => spilt(mut s, m, t)
+            }
+        } else { draw_thing(mut s, thing, place, Pose { open: if thing == .BookLow || thing == .BookHigh { book_open(thing, t) } else { 0.0 }, t }) }
+    }
+    // Always as many corners, so the string blurs like everything else
+    s.add(world.built(world.tube(m.string(t), 0.0009).mesh()), cotton())
+    s
+}
+
+/// Steam over the mug while it stands: puffs that rise, widen and thin out, drawn over the picture.
+fn steam(mut c: draw.Canvas, t: f64) needs { draw.Stage } {
+    let there = 1.0 - ramp(t, 5.7, TABLE_OFF) + ramp(t, 9.7, 10.4) * (1.0 - ramp(t, GRAVITY_OFF, 11.5)) + ramp(t, 19.6, 20.6)
+    if there <= 0.0 { return }
+    let (cup, view) = (Thing.Mug.rest(), eye(t))
+    for i in 0..PUFFS {
+        // Each goes up again and again, every one at its own moment
+        let u = std.f64.fract(t / 2.6 + i.to_f64() / PUFFS.to_f64())
+        let sway = u * (0.020 * std.f64.sin(7.0 * u - 1.9 * t) + 0.012 * std.f64.sin(13.0 * u - 3.1 * t + 1.0))
+        let p = view.project(cup.point(0.010 * (kit.dice(41, i) - 0.5) + sway, 0.047 + 0.20 * u, 0.0), c.w, c.h)
+        let r = 5.0 + 20.0 * u
+        c.path(draw.Path.circle(p.0, p.1, r), draw.ink(draw.hex(0xFFFDF8, 0.15 * there * std.f64.sin(std.f64.PI * std.f64.pow(u, 0.6)))), draw.Soft { blur: r * 0.7 })
+    }
+}
+const PUFFS: u64 = 26
+
+/// Thin on the floor, it is a dark stain more than a drink.
+fn stain() -> world.Material { world.Material { color: draw.hex(0x2A1409), rough: 0.08, wear: 0.0 } }
+
+/// The coffee on the floor: drops, and a puddle that spreads from where the mug struck.
+fn spilt(mut s: world.Scene, m: Motion, t: f64) {
+    s.crowd(world.ball(1.0), stain(), DROPS_OF_COFFEE) { i => world.One { place: m.drop_at(i, t) } }
+    let k = std.f64.max(puddle(t), 0.01)
+    let where_ = middle(m.falling(.Mug, SPILL))
+    s.add(world.built(world.cylinder(0.10, 0.0016, 0.0007).mesh().each { p =>
+        let a = std.f64.atan2(p.2, p.0)
+        let edge = k * (1.0 + 0.16 * std.f64.sin(3.0 * a + 0.6) + 0.09 * std.f64.sin(5.0 * a + 2.0))
+        (p.0 * edge * 1.25, p.1, p.2 * edge)
+    }), stain(), world.at(where_.0 + 0.06, 0.0008, where_.2 + 0.02))
+}
+
+fn paint(s: Lines, at: cues.Time, mut c: draw.Canvas) needs { draw.Stage, world.World } {
+    let picture = world.shot("room", at, c.w, c.h, samples: 64, optics: .Clean) { at => stage(s.motion, since_open(s.cue.since(at, s.open))) }
+    c.image(picture, draw.rect(0.0, 0.0, c.w, c.h))
+    let t = since_open(s.cue.since(kit.crisp(at), s.open))
+    steam(mut c, t)
+    words(mut c, t, s.claim, s.what, s.made, s.where_)
+    card(mut c, t)
+}
+
+pub fn main() -> u8 { provide { film.Live } { film.run({ move f => try setup(move f) }, paint) } }

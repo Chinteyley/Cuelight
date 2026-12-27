@@ -1,0 +1,83 @@
+/// The corner the film plays in, and the function on the card. Metres, y up; floor 0, table's top 0.74, its
+/// middle at x = 0, z = 0. The wall is at z = -0.50.
+namespace scene
+
+pub const WALL: f64 = -0.50
+pub const TABLE_W: f64 = 1.50
+pub const TABLE_D: f64 = 0.74
+
+/// The room at one moment. Each call puts its part in: a line gone from the card is a call that does nothing.
+///
+/// ```blood
+/// let room = Room.new(eye(t), t, RoomHas { sunshine: sun(t) > 0.0, table: table_there(t) })
+/// corner(mut room)
+/// draw_thing(mut room.scene, .Mug, place)
+/// ```
+pub struct Room { scene: world.Scene, t: f64, has: RoomHas, heavy: bool = false, sounding: bool = false }
+/// Which of the four lines are there.
+@derive(Copy)
+pub struct RoomHas { pub sunshine: bool = true, pub table: bool = true, pub gravity: bool = true, pub music: bool = true }
+
+/// The function on the card.
+pub fn corner(mut room: Room) needs { world.World } {
+    room.sunshine()
+    room.table()
+    room.gravity()
+    room.music()
+}
+
+/// Four walls' worth of nothing yet: plaster, boards and the night.
+pub fn Room.new(camera: world.Camera, t: f64, has: RoomHas = RoomHas {}) -> Room needs { world.World } {
+    let scene = world.Scene.new(camera)
+    if !has.sunshine { daylight(mut scene, 0.0, t) }
+    walls(mut scene)
+    Room { scene, t, has }
+}
+pub fn Room.sunshine(mut room: Room) needs { world.World } { if room.has.sunshine { daylight(mut room.scene, 1.0, room.t) } }
+pub fn Room.table(mut room: Room) needs { world.World } { if room.has.table { oak_table(mut room.scene) } }
+/// Things keep to the table; without it they drift. Whoever places them asks `heavy`.
+pub fn Room.gravity(mut room: Room) { room.heavy = room.has.gravity }
+/// The record turns. Whoever turns it asks `sounding`.
+pub fn Room.music(mut room: Room) { room.sounding = room.has.music }
+
+/// The room without its table: a plaster wall, its skirting, and oak boards.
+pub fn walls(mut s: world.Scene) needs { world.World } {
+    let plaster = world.Material { color: draw.hex(0xD9CDBB), rough: 0.95, shine: 0.2, chalk: 0.8, wear: 0.0, shader: .Some(world.shader("scene/plaster.metal")) }
+    s.add(world.poster(7.0, 3.4), plaster, world.at(0.0, 1.7, WALL))
+    s.add(world.block(7.0, 0.110, 0.018, 0.004), world.Material { color: draw.hex(0xE6DDCE), rough: 0.5, shine: 0.6, coat: 0.15, coat_rough: 0.3, wear: 0.4 }, world.at(0.0, 0.055, WALL + 0.009))
+    s.add(world.floor(7.0, 5.0), wood(0.145, 5.0, 0.0, 1.9, 0.38, 0.52), world.at(0.0, 0.0, WALL + 2.5))
+}
+
+/// Oak in staves `wide` metres across, the grain along x (0), y (1) or z (2). `long` is where boards end, 0 never.
+priv fn wood(wide: f64, seed: f64, way: f64, long: f64, dark: f64, rough: f64) -> world.Material needs { world.World } {
+    world.Material { rough, shine: 0.62, chalk: 0.35, wear: 0.35, shader: .Some(world.shader("scene/oak.metal", 0.0, [wide, seed, way, long, dark])) }
+}
+
+/// The oak table; leave the call out and it is gone.
+pub fn oak_table(mut s: world.Scene, where_: world.Place = world.HERE) needs { world.World } {
+    s.group(where_) { s =>
+        s.add(world.block(TABLE_W, 0.030, TABLE_D, 0.0035), wood(0.124, 2.0, 0.0, 0.0, 0.0, 0.46), world.at(0.0, TOP - 0.015, 0.0))
+        // An apron set back under the edge, and four legs
+        for z in [-1.0f64, 1.0] { s.add(world.block(1.26, 0.075, 0.020, 0.002), wood(0.2, 7.0 + z, 0.0, 0.0, 0.05, 0.5), world.at(0.0, TOP - 0.030 - 0.0375, z * 0.292)) }
+        for x in [-1.0f64, 1.0] {
+            s.add(world.block(0.020, 0.075, 0.55, 0.002), wood(0.2, 11.0 + x, 2.0, 0.0, 0.05, 0.5), world.at(x * 0.642, TOP - 0.030 - 0.0375, 0.0))
+            for z in [-1.0f64, 1.0] { s.add(world.block(0.052, TOP - 0.030, 0.052, 0.004), wood(0.2, 21.0 + x + 3.0 * z, 1.0, 0.0, 0.04, 0.5), world.at(x * 0.660, (TOP - 0.030) * 0.5, z * 0.300)) }
+        }
+    }
+}
+
+/// "Cuelight" on the wall: letters cut from pale wood, held a few millimetres off the plaster, so the lamp
+/// catches their edges and draws their shadow. `on` is 0 or 1.
+pub fn name_on_wall(mut s: world.Scene, on: f64 = 1.0) needs { world.World, draw.Stage } {
+    if on <= 0.0 { return }
+    let mark = world.letters("Cuelight", draw.font("system", 100.0, weight: 700.0, tracking: -0.02)).centered().tall(0.248)
+    let place = world.at(NAME.0, NAME.1, WALL + 0.0160)
+    s.add(world.slab(move mark, 0.020, 0.0018), world.Material { color: draw.hex(0xFFFAF0), rough: 0.55, shine: 0.7, wear: 0.3, glow: 0.42, glow_color: world.kelvin(3000.0) }, place)
+    // What comes up out of the shade, aimed: from the lamp's own opening
+    let from = Thing.Lamp.rest().point(0.0, 0.185, 0.0)
+    s.spot(160.0, from, (NAME.0 + 0.30, NAME.1 + 0.10, WALL), world.Light { level: 0.75, color: world.kelvin(2750.0) }, 0.030)
+    // And a little of it back from the room, or the letters' faces would be dark
+    s.spot(52.0, (0.10, 1.55, 1.40), (NAME.0 + 0.10, NAME.1, WALL), world.Light { level: 0.22, color: world.kelvin(3000.0) }, 0.20)
+}
+/// The middle of the name on the wall; two small lines have room under it, right of the lamp, down to 1.05.
+pub const NAME: (f64, f64) = (-0.010, 1.295)
