@@ -132,6 +132,12 @@ struct ActBuild {
     apart: f64
     /// The middle of a foot from its ankle, and how thick it is.
     instep: math.Vec3, thick: f64
+    /// The joint the chest bends on, or the chest itself.
+    spine: math.Vec3
+    /// From the middle of a hand to the side that is turned to the body.
+    thin: f64
+    /// The corners of all of it, which is what [[Scene.model]] stands and centres it by.
+    low: math.Vec3, high: math.Vec3
 }
 
 /// Which part of a body a node belongs to: 1 head, 2 trunk, 3 hand, 4 foot, 0 none of them.
@@ -176,10 +182,12 @@ fn act_build_of(g: std.json.Value, who: Actor, bin: [u8]) -> Result<ActBuild, st
         if spots.len() > 9 { spots.push(places[up[i]].translation); spots.push(places[up[up[i]]].translation) }
     }
     let flesh: [Vec<math.Vec3>; 5] = [[], [], [], [], []]
+    let whole_ = Bounds {}
     for p in all {
         let .Some(prim) = prim_of(g, p) else { continue }
         let m = posed(g, prim, bin, still[p.node].weights, bones(g, p, bin, places))
         let owner = part_of(who, nodes, up, p.node)
+        for v in m.verts { whole_.hold(if p.skin.is_none() { p.m.transform_point3(v.p) } else { v.p }) }
         if p.skin.is_none() { for v in m.verts { flesh[owner].push(p.m.transform_point3(v.p)) }; continue }
         let .Some(attrs) = prim.get_view("attributes") else { continue }
         let .Some(js) = named(g, attrs, "JOINTS_0", bin) else { continue }
@@ -204,6 +212,8 @@ fn act_build_of(g: std.json.Value, who: Actor, bin: [u8]) -> Result<ActBuild, st
     let head_ = if flesh[1].is_empty() { ActEgg { c: spots[2].add(v3(0.0, 0.07 * who.tall, 0.0)), r: math.Vec3.splat((0.07 * who.tall).to_f32()) } } else { egg_of(flesh[1]) }
     let trunk = if flesh[2].is_empty() { ActEgg { c: spots[0].add(spots[1]).scale(0.5), r: v3(0.08 * who.tall, 0.18 * who.tall, 0.06 * who.tall) } } else { egg_of(flesh[2]) }
     let round_ = [p for p in flesh[2] if p.y > spots[10].y]
+    let (low, high) = if hands.is_empty() { (math.Vec3.ZERO, v3(0.0, who.tall, 0.0)) } else { whole_.ends() }
+    let inward = hand_inward(along)
     let lap = if round_.is_empty() { ActEgg { c: trunk.c, r: trunk.r.scale(0.8) } } else { egg_of(round_) }
     .Ok(ActBuild {
         hips: spots[0], chest: spots[1], head: spots[2]
@@ -215,8 +225,14 @@ fn act_build_of(g: std.json.Value, who: Actor, bin: [u8]) -> Result<ActBuild, st
         apart: if feet.is_empty() { limb * 0.4 } else { foot.r.x.to_f64() * 1.9 }
         instep: if feet.is_empty() { v3(0.0, 0.0, limb * 0.4) } else { math.Vec3.new(0.0, foot.c.y - spots[9].y, foot.c.z - spots[9].z) }
         thick: if feet.is_empty() { limb * 0.15 } else { foot.r.y.to_f64() }
+        spine: if node_named(nodes, who.spine) is .Some(i) { places[i].translation } else { spots[1] }
+        thin: if hands.is_empty() { limb * 0.2 } else { ranked([p.sub(spots[7]).dot(inward).to_f64() for p in hands], 0.97) }
+        low, high
     })
 }
+
+/// The way a left hand's palm looks when the arm hangs along `along`: to the body.
+priv fn hand_inward(along: math.Vec3) -> math.Vec3 { sideways(math.Vec3.X.neg(), along) ?? math.Vec3.Z }
 
 priv fn joint_nodes(g: std.json.Value, skin: u64) -> Option<Vec<u64>> {
     let l = g.get_view("skins")?.at_view(skin)?.get_view("joints")?
