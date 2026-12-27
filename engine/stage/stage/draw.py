@@ -43,11 +43,13 @@ def _quality(st, size, samples, preview=False):
         for name in dir(r):
             if name.startswith("use_stamp_"):
                 setattr(r, name, name == "use_stamp_note")
-        r.stamp_font_size = max(12, round(r.resolution_y * size / 24))
+        r.stamp_font_size = max(14, round(r.resolution_y * size / 20))
+        r.stamp_foreground, r.stamp_background = (1, 1, 1, 1), (0, 0, 0, .75)
 
 
 def still(st, a):
     _quality(st, a.size or 1, st.samples)
+    st.scene.render.image_settings.color_depth = '8'  # stills are for looking at, and viewers posterise 16 bits
     for ref in a.times or [(st.start + st.end) / 2]:
         t = st.at(_ref(ref))
         path = _folder(st) / f"still-{t:.2f}.png"

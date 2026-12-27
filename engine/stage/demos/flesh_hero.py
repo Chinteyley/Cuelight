@@ -25,7 +25,7 @@ def skyline(st):
     bpy.ops.mesh.primitive_uv_sphere_add(radius=2.65, location=(-8.1,24,3.9))
     sun = bpy.context.object
     sun.data.materials.append(look.mat("emissive","ffdc91",strength=5))
-    lights = [look.mat("emissive", c, strength=3) for c in ("ffb955", "fd715f", "82beff")]
+    lights = [look.mat("emissive", c, strength=3) for c in ("ff9a4a", "fd715f", "82beff")]
     for depth, tone, haze in [(19,"c37486",.92), (13,"835681",.7), (8,"433762",.5), (4,"222042",.3)]:
         wall = look.mat("clay",tone,strength=haze)
         for i in range(-10,11):
@@ -53,57 +53,68 @@ def skyline(st):
         look._box(st,"Seam",(i*.88,-.83,.001),(.008,3.75,.002),edge)
 
 
+WIND = (-4.6, .2, 1.6)
+
+
 def landing(a):
     def pose(f, x, elevation, left, right, style="ease", **p):
         a.key(f/24, dict(place=(x,0), up=elevation, foot_l=left, foot_r=right, **p), style)
 
-    left, right = (.035,-.055,0), (-.05,.06,0)
-    pose(0,-1.44,1.35,(0,-.14,1.45),(0,.13,1.49),turn=54, bend=10, nod=3, tilt=-8,
-         hand_l=(.57,-.3,.26), hand_r=(-.63,.21,-.1), face={"brow_down":.85,"look_y":-.7})
-    pose(11,-.65,1.47,(0,-.16,1.6),(0,.17,1.59),"linear",turn=48, bend=7, head=-18, nod=12,
-         hand_l=(.73,-.12,.33), hand_r=(-.65,.18,.14))
-    pose(20,.03,.94,(0,-.13,1.01),(0,.15,1.09),"linear",turn=47,bend=4,nod=15,
-         hand_l=(.74,-.1,.26), hand_r=(-.77,-.06,.19))
-    pose(26,.39,0,left,right,"linear",turn=42,bend=8,lean=-3,head=-12,nod=6,
-         hand_l=(.69,-.16,-.06), hand_r=(-.62,-.35,-.16), face={"blink":1})
-    pose(28,.39,-.145,left,right,"linear",bend=32,tip=5,lean=-11,coil=-17,nod=16,
-         hand_l=(.63,.13,-.13), hand_r=(-.36,-.51,-.17))
-    pose(34,.39,-.12,left,right,face={"blink":.12},bend=22,tip=0,nod=11,lean=-7,
-         hand_r=(-.45,-.45,-.31),hand_l=(.61,.16,-.2))
-    pose(41,.39,-.12,left,right,head=1,nod=-11, face={"blink":0,"look_y":.6,"look_x":.6})
-    pose(58,.39,-.015,left,right,"overshoot",bend=-4,lean=3,coil=5,nod=-6,head=-13,tilt=3,
-         hand_l=(.55,-.21,-.12),hand_r=(-.56,-.25,-.14),face={"look_y":.2,"brow_down":.25})
-    pose(70,.39,-.02,left,right,bend=-2,head=-8,nod=-6,face={"look_x":.1})
-    pose(80,.39,-.02,left,right,"snap",head=-45,tilt=-7,nod=2,coil=-6,
-         face={"look_x":-.45,"big_smile":.3,"brow_down":0})
-    pose(93,.39,0,left,right,head=-21,tilt=5,nod=-8,lean=1,coil=-3,
-         hand_l=(.53,-.23,-.09),hand_r=(-.53,-.26,-.06),face={"look_x":.35,"big_smile":.85})
-    a.hold(4,5)
+    # One foot ahead, the other trailing on its toes. Nearly in profile, the
+    # near paw leading, so that the cape flies clear of him behind.
+    left, right = (.06,.22,0), (-.07,-.2,0)
+    pose(0,-1.75,1.55,(0,.34,1.7),(0,.1,1.6),turn=58, tip=30, bend=14, nod=-26, head=-14, tilt=-6,
+         hand_r=(-.5,-.5,-.02), hand_l=(.6,.3,.1), heel_r=30, heel_l=48, face={"brow_down":.85,"flat":.4})
+    pose(11,-.86,1.72,(0,.24,1.9),(0,-.1,1.86),"linear",tip=14, bend=8, turn=60, nod=-8,
+         hand_r=(-.56,-.44,.04), hand_l=(.72,.2,.2))
+    pose(20,-.1,.98,(0,.2,1.1),(0,-.24,1.02),"linear",turn=58,tip=-4,bend=2,nod=8,head=-20,
+         hand_r=(-.78,-.12,.1), hand_l=(.76,.06,.3),heel_r=0,heel_l=20)
+    pose(25,.3,0,left,right,"linear",turn=52,tip=6,bend=14,nod=0,head=-26,heel_l=26,
+         hand_r=("world",.62,-.88,.5), hand_l=(.72,.1,.24), face={"blink":1})
+    down = ("world",.74,-.6,.147)
+    pose(27,.36,-.2,left,right,"linear",tip=24,bend=32,lean=-10,coil=12,turn=55,nod=-14,head=-44,tilt=2,heel_l=42,
+         hand_r=down, grip_r="fist", hand_l=(.6,.36,.3))
+    # Held: eight frames of nothing but cloth and ears. Then the eyes come up first.
+    pose(29,.36,-.17,left,right,bend=28,nod=-19,hand_l=(.6,.4,.34))
+    pose(39,.36,-.17,left,right,nod=-21)
+    pose(45,.36,-.16,left,right,nod=-38,head=-44,tilt=5,face={"blink":0,"look_y":.2,"flat":0})
+    pose(52,.36,-.17,left,right,bend=33)
+    fist = dict(hand_l=(.5,-.2,-.3), hand_r=(-.5,-.2,-.3), elbow_l=(1,.5,0), elbow_r=(-1,.5,0),
+                grip_l="fist", grip_r="fist")
+    stand = (.03,-.05,0), (-.05,.05,0)
+    pose(66,.36,.0,*stand,"overshoot",turn=38,tip=-5,bend=-9,coil=4,nod=-3,head=2,tilt=0,lean=0,heel_l=0,
+         **fist, face={"look_y":0,"brow_down":.35})
+    pose(82,.36,0,*stand,bend=-7,nod=-2)
+    pose(92,.36,0,*stand,"snap",head=-26,tilt=-5,nod=-5,coil=0,
+         face={"look_x":-.1,"big_smile":.75,"brow_down":0,"happy":0})
+    a.hold(4.2,5)
 
 
 def shot(st):
     a = st.actor("hero")
     landing(a)
-    flesh.alive(a)
-    cape = flesh.cape(a, length=1.58, width=1.65, wind=(-845,360,380))
-    cape.data.materials[0] = look.mat("satin","df102a")
-    look.light(st,"golden",backdrop=False)
-    st.scene.view_settings.exposure = -.65
+    flesh.alive(a, wind=WIND)
+    flesh.cape(a, wind=WIND, color=look.mat("satin","df102a"))
+    lamps = look.light(st,"golden",backdrop=False)
+    lamps["key"].data.color, lamps["key"].data.energy = (1,.36,.13), 900
+    st.scene.view_settings.exposure = -.35
     skyline(st)
     cam = st.link(bpy.data.objects.new("Arrival",bpy.data.cameras.new("Arrival")))
-    cam.data.lens = 44
     cam.data.dof.use_dof = True
-    cam.data.dof.aperture_fstop = 1.5
+    cam.data.dof.aperture_fstop = 2
     st.scene.camera = cam
-    for f, pos, focus in [
-        (0,(-2.2,-6.3,1.35),(-1.5,0,2.28)), (15,(-1.25,-6.25,1.08),(-.48,0,2.13)),
-        (26,(-.85,-5.95,.64),(.02,0,1.06)), (28,(-.77,-5.83,.52),(.02,0,.82)),
-        (33,(-.68,-5.75,.59),(.02,0,.99)), (59,(-.23,-5.48,.55),(.03,0,1.07)),
-        (94,(.56,-4.45,.62),(.19,0,1.19)), (120,(.92,-3.85,.78),(.23,0,1.29))]:
-        cam.location = pos
+    # Down with him, still while he holds, then low and round as he stands up into the sky.
+    for f, lens, pos, focus in [
+        (0,40,(-1.9,-6.3,1.5),(-1.65,0,2.35)), (15,40,(-1.2,-6.1,1.1),(-.6,0,2.2)),
+        (21,40,(-.95,-5.8,.76),(-.1,0,1.72)), (25,40,(-.75,-5.6,.55),(0,0,1.0)), (27,42,(-.7,-5.4,.36),(0,0,.74)),
+        (29,43,(-.7,-5.4,.46),(0,0,.89)), (32,43,(-.69,-5.4,.41),(0,0,.83)),
+        (50,43,(-.62,-5.25,.4),(0,0,.86)), (74,29,(.35,-4.2,.2),(-.2,0,1.3)),
+        (120,29,(.7,-4,.17),(-.22,0,1.36))]:
+        cam.location, cam.data.lens = pos, lens
         aim = Vector(focus)-cam.location
         cam.rotation_euler = aim.to_track_quat("-Z","Y").to_euler()
-        cam.data.dof.focus_distance = aim.length-.28
+        cam.data.dof.focus_distance = (Vector((.36,-.3,1))-cam.location).length
         cam.keyframe_insert("location",frame=f+1)
         cam.keyframe_insert("rotation_euler",frame=f+1)
+        cam.data.keyframe_insert("lens",frame=f+1)
         cam.data.dof.keyframe_insert("focus_distance",frame=f+1)

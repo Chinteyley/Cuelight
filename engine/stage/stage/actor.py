@@ -10,54 +10,73 @@ Cast uses native bone units (eyes 1.33 m, top of curl 2.02 m).
 
 a.key(time, pose, arrive="ease", late=None, arc=None) carries omitted values
 forward, including individual face properties. Arrivals: ease, snap (settle),
-slam (accelerate into impact), drift, overshoot, linear. late overrides delays
-in seconds for hips, chest, head, arms, hands, feet, ears, face or any control.
-Default lead: face 2 frames early, hips on time, chest, head, hands, ears follow.
-arc is a midway offset per control (head in degrees, hand_l etc in metres), or
-a number for both hands' vertical arc. Keys bake onto a.rig at finish, order 10.
-a.bones maps control names to pose bones. a.st is the stage.
+slam (accelerate into impact), drift, overshoot, linear, and through: a
+breakdown he passes at speed without stopping (the next key: ease, drift or
+through). late overrides delays in seconds for hips, chest, head, arms, hands,
+feet, ears, face or any control. Default lead: face 2 frames early, hips on
+time, chest, head, hands, ears follow. arc is a midway offset per control
+(head in degrees, hand_l etc in metres), or a number for both hands' vertical
+arc. Keys bake onto a.rig at finish, order 10. a.bones maps control names to
+pose bones. a.st is the stage.
 
 place=(x,y) world, turn positive towards +X. up, side (+X), fwd (-Y) shift
 the hips. tip/roll/twist hips, bend/lean/coil spine, nod/tilt/head relative
 head angles: positive forward/down, towards +X, around Z towards +X.
 squash, head_squash are fractional height changes (negative compresses).
 ears in degrees outward, one number or (L,R).
+Crouch: up down to -.25, the trousers bulge and the belly settles by itself.
+Sit on the floor: up=-.235, tip=-6, foot_l/r=(+-.05,-.24,0), toe_l/r=30.
+
 hand_l/r = paw centre relative to rest chest origin, follows chest rotation.
-For the bear try (±.58,-.1,-.27) relaxed, (±.22,-.55,.01) on belly.
-elbow_l/r = pole direction (x,y,z) or swivel degrees, wrist_l/r = (pitch,
-roll,yaw) or twist degrees. foot_l/r = offset from rest ankle in actor axes,
-heel_l/r lifts heel about toes, toe_l/r lifts toes about heel (degrees).
+Left out, the arms hang close as at rest: about (+-.59,-.08,-.34). On the
+belly (+-.22,-.55,.01). Keep them close; hold them out only for a reason.
+The paw continues the forearm and its palm turns by itself: back to the body
+when hanging, to the front when raised, down when pushed out. palm_l/r =
+(x,y,z) faces it elsewhere, in chest axes, (0,-1,0) to the front; None lets go.
+wrist_l/r = (bend to the palm, to the thumb, twist), or twist alone. It bends
+40 degrees, 22 to the palm when closed, 22 to the thumb.
+grip_l/r = "relaxed", "open", "fist", "point", "thumb", or a part of one:
+{"fist": .5}; None spreads the paw as the arm goes up or right out.
+elbow_l/r = pole direction (x,y,z) or swivel degrees.
+foot_l/r = offset from rest ankle in actor axes, heel_l/r lifts heel
+about toes, toe_l/r lifts toes about heel (degrees).
 Hands and feet also take ("world",x,y,z). look = world point, Blender object
 or None to release. face = rig face properties (blink.L/R, half.L/R, happy.L/R,
 wide, look_x/y, big_smile, flat, frown, small_o, yawn, blush, brow_*); blink,
 half, happy address both sides. smile_bias lifts one corner (-1..1).
 
-a.hold(start,end) breathes, drifts and blinks. a.plant("l"|"r",start,end)
-pins the foot at start in world space. a.lock("l"|"r",start,end,target,
-offset=(0,0,0)) pins a paw to an object or own bone name in its local frame.
+a.hold(start,end) breathes, drifts and blinks.
+a.plant("l"|"r",start,end,on=None) pins the foot where it is at start, in the
+world or riding on a moving object.
+a.lock("l"|"r",start,end,target,offset=(0,0,0)) pins a paw, palm inwards, to an
+object (offset in its local axes) or to his own "head", "chest" or "hips"
+(offset from that bone's rest origin: cheek +-.62,-.4,.2 from the head, mouth
++-.13,-.62,.1 with nod 12, waist +-.5,-.1,.15 from the hips).
 a.balance("l"|"r",pose) returns a pose weighted over one foot. mirror(pose)
 or a.mirror(pose) reflects a pose across X. For other FK rigs use
 st.actor("Rig", file="...blend", mapping={"hips":"Pelvis", "thigh.L":...})
 with a Z-up, -Y facing rest pose, applied transforms and two-bone limbs.
 """
-from math import atan2, degrees, radians, sin, pi, sqrt, tanh
+from math import atan2, cos, degrees, pi, radians, sin, sqrt, tanh
 from pathlib import Path
 import bpy
-from mathutils import Vector, Euler, Quaternion
+from mathutils import Euler, Matrix, Quaternion, Vector
 
 
 CAST = Path("/tmp/cl/ms/cast/cast.blend")
 SIDES = {"l": 1, "r": -1}
+PALM = Vector((-.868, 0, -.497))  # where a left palm faces at rest, on a rig that doesn't say
 GROUPS = {
     "hips": "place turn up side fwd tip roll twist squash",
     "chest": "bend lean coil",
     "head": "nod tilt head head_squash look",
     "arms": "elbow_l elbow_r",
-    "hands": "hand_l hand_r wrist_l wrist_r",
+    "hands": "hand_l hand_r wrist_l wrist_r palm_l palm_r grip_l grip_r",
     "feet": "foot_l foot_r heel_l heel_r toe_l toe_r",
     "ears": "ears",
     "face": "face",
 }
+GRIPS = "open", "fist", "point", "thumb"
 GROUP = {key: group for group, keys in GROUPS.items() for key in keys.split()}
 
 
@@ -72,9 +91,7 @@ def mirror(pose):
             value = -value
         elif key == "ears" and isinstance(value, (list, tuple)):
             value = value[::-1]
-        elif key.startswith("wrist_") and not isinstance(value, (int, float)):
-            value = value[0], -value[1], -value[2]
-        elif key in ("place", "look") or key.startswith(("hand_", "foot_", "elbow_")):
+        elif key in ("place", "look") or key.startswith(("hand_", "foot_", "elbow_", "palm_")):
             if isinstance(value, (tuple, list, Vector)):
                 value = ("world", -value[1], *value[2:]) if value[0] == "world" else (-value[0], *value[1:])
         result[key] = value
@@ -82,7 +99,7 @@ def mirror(pose):
 
 
 def _spacing(style, t):
-    if style == "ease":
+    if style in ("ease", "through"):
         return t*t*(3-2*t)
     if style == "snap":
         return 1-(1-t)**4 + .055*sin(pi*t)**3
@@ -161,17 +178,17 @@ def _trousers(rig):
         cuffs = [groups.new(name="cuff."+s) for s in "LR"]
         for v in obj.data.vertices:
             x,y,z = v.co
-            if z > .48:
+            if z > .57:
                 continue
             ring = name=="Turn-ups"
-            if name=="Suit" and z < .095:
-                continue
-            weight = 1 if ring else _spacing("ease", min(1.,max(0.,(.48-z)/.285)))
+            # Even spacing up the leg: an eased one lets the middle overtake the hem in a crouch.
+            t = min(1.,max(0.,(.57-z)/.37))
+            weight = 1 if ring else .75*t+.25*_spacing("ease", t)
             side = 1 if ring else _spacing("ease",min(1.,abs(x)/.095))
             for g in [vg.group for vg in v.groups]:
                 groups[g].remove([v.index])
             if z < .16 and name=="Suit":
-                sole = _spacing("ease", (.16-z)/.065)
+                sole = _spacing("ease", min(1.,(.16-z)/.065))
                 groups["foot.L" if x>0 else "foot.R"].add([v.index], sole, "REPLACE")
             else:
                 sole = 0.
@@ -181,6 +198,28 @@ def _trousers(rig):
                 blend = .5+.5*side*(1 if (j==0)==(x>0) else -1)
                 if blend:
                     group.add([v.index],blend*(weight-sole),"REPLACE")
+
+
+def _folds(rig):
+    """Where the cloth goes when a leg shortens: out all round on a standing leg, over the knee on a lifted one."""
+    result = {s: [] for s in SIDES}
+    for obj in rig.children:
+        if obj.name.split("/")[-1].split(".")[0] not in {"Overalls", "Suit"}:
+            continue
+        if not obj.data.shape_keys:
+            obj.shape_key_add(name="rest", from_mix=False)
+        for s, sign in SIDES.items():
+            fold, knee = (obj.shape_key_add(name=n+s.upper(), from_mix=False) for n in ("Fold.", "Knee."))
+            for v, w in zip(fold.data, knee.data):
+                x,y,z = v.co
+                if .17 < z < .56:
+                    side = _spacing("ease", max(0, min(1, .5+sign*x/.2)))
+                    bell = side * sin(pi*((z-.17)/.39)**.6)**2
+                    v.co += Vector((x,y,0)).normalized() * .09 * bell
+                    front = _spacing("ease", max(0, min(1, .5-y/.3)))
+                    w.co += Vector((0,-.1*front-.13*(1-front),.03*front)) * bell
+            result[s].append((fold, knee))
+    return result
 
 
 def _smirk(rig):
@@ -198,6 +237,15 @@ def _smirk(rig):
         yield shape
 
 
+def _paw(rig, bone):
+    """How far the middle of the left paw lies from its wrist, measured on the mesh."""
+    mesh = next(o for o in rig.children if o.name.split("/")[-1].split(".")[:2] == ["Hand", "L"])
+    along = (bone.tail_local-bone.head_local).normalized()
+    bpy.context.view_layer.update()
+    into = rig.matrix_world.inverted() @ mesh.matrix_world
+    return max((into@v.co-bone.head_local).dot(along) for v in mesh.data.vertices)/2
+
+
 def _position(p):
     return Vector((*p["place"], 0)), _rotation(yaw=p["turn"])
 
@@ -208,27 +256,37 @@ class Actor:
     def __init__(self, st, name, place, turn, file, mapping):
         self.st, self.name = st, name
         self.rig = rig = _load(st, name, file)
+        self.folds = {}
         if file is None:
             _trousers(rig)
+            self.folds = _folds(rig)
         self.bones = bones = {p.name: p for p in rig.pose.bones}
         bones.update({k: bones[v] for k,v in (mapping or {}).items()})
         self.rest = {k:b.bone.head_local.copy() for k,b in bones.items()}
         self.bear = file is None
         self.keys, self.holds, self.plants, self.locks = {}, [], [], []
         self.base = dict.fromkeys(GROUP, 0.)
-        self.base.update(place=place, turn=turn, look=None, ears=(0,0), face={})
+        self.base.update(place=place, turn=turn, look=None, ears=(0,0), face={},
+                         palm_l=None, palm_r=None, grip_l=None, grip_r=None)
+        rig.rotation_mode = "XYZ"
         rig.location = (*place, 0)
         rig.rotation_euler.z = radians(turn)
         for b in bones.values():
             for constraint in b.constraints:
-                if constraint.type in ("LIMIT_ROTATION", "IK", "COPY_ROTATION"):
+                # The cast keeps the limits on its wrists; _arm stays inside them.
+                if constraint.type in ("IK", "COPY_ROTATION") or constraint.type == "LIMIT_ROTATION" and not (
+                        self.bear and b.name.startswith("hand.")):
                     constraint.mute = True
             if "ik" in b:
                 b["ik"] = 0.
-        for s, sign in SIDES.items():
+        # hand_l and hand_r place the middle of the paw; on another rig they place the wrist.
+        self.paw = _paw(rig, bones["hand.L"].bone) if self.bear else 0
+        for s in SIDES:
             end = "." + s.upper()
             self.base["foot_"+s] = (0,0,0)
-            self.base["hand_"+s] = (sign*.584,-.107,-.245) if self.bear else tuple(self.rest["hand"+end]-self.rest["chest"])
+            bone = bones["hand"+end].bone
+            along = (bone.tail_local-bone.head_local).normalized()
+            self.base["hand_"+s] = tuple(self.rest["hand"+end]+along*self.paw-self.rest["chest"])
             for part in ("thigh", "shin", "foot", "upper_arm", "forearm", "hand"):
                 bones[part+end].bone.inherit_scale = "NONE"
         if "face" in bones:
@@ -265,8 +323,8 @@ class Actor:
             self.keys.setdefault(self.st.frame(t), ({}, "ease", {}, {}))
         return self
 
-    def plant(self, side, start, end):
-        self.plants.append((side.lower(), self.st.frame(start), self.st.frame(end)))
+    def plant(self, side, start, end, on=None):
+        self.plants.append((side.lower(), self.st.frame(start), self.st.frame(end), on))
         return self
 
     def lock(self, side, start, end, target, offset=(0,0,0)):
@@ -313,26 +371,34 @@ class Actor:
 
     def _sample(self, k, f):
         track = self.tracks[k]
+        choice = k.startswith(("palm_", "grip_"))
         if not track:
-            return self.base[k]
-        t0, a, *_ = track[0]
+            return (None, None, 1) if choice else self.base[k]
+        t0, a, before, _ = track[0]
         if f <= t0:
-            return a
-        for t1, b, style, arc in track[1:]:
+            return (a,a,1) if choice else a
+        for i, (t1, b, style, arc) in enumerate(track[1:], 1):
             if f >= t1:
-                t0, a = t1,b
+                t0, a, before = t1, b, style
                 continue
-            if a == b and arc is None and k != "nod":
-                return a
             t = (f-t0)/(t1-t0)
             u = _spacing(style, t)
+            if choice:
+                return a, b, u
+            carry = None
+            if before == "through" and style in ("ease", "drift", "through"):
+                carry = self._speed(track, i-1, (t1-t0)*t*(1-t)**2, carry)
+            if style == "through":
+                carry = self._speed(track, i, (t0-t1)*t*t*(1-t), carry)
+            if a == b and arc is None and carry is None and k != "nod":
+                return a
             if k == "face":
                 return {n: _mix(a.get(n,0),v,u) for n,v in b.items()}
             if k == "look":
                 # A saccade takes about two frames. The head follows the new fixation.
                 return b if f >= min(t0+1, t1) else a
             if k.startswith(("hand_", "foot_")):
-                return a,b,u,arc
+                return a,b,u,arc,carry
             if k.startswith(("elbow_", "wrist_")) and type(a) != type(b) and not (isinstance(a,(int,float)) and isinstance(b,(int,float))):
                 return a if u < .5 else b
             value = _mix(a,b,u)
@@ -340,20 +406,42 @@ class Actor:
                 arc = min(5, abs(self._sample("head",t1)-self._sample("head",t0))*.085)
             if arc is not None:
                 value = value + arc*4*u*(1-u) if isinstance(value, (int,float)) else tuple(Vector(value)+Vector(arc)*(4*u*(1-u)))
+            if carry is not None:
+                value = value+carry if isinstance(value, (int,float)) else tuple(x+y for x,y in zip(value,carry))
             return value
-        return a
+        return (a,a,1) if choice else a
+
+    def _speed(self, track, i, amount, carry):
+        """What the pace of travel through breakdown i adds, on top of `carry`."""
+        if not 0 < i < len(track)-1:
+            return carry
+        (t0,a,*_), (t1,b,*_) = track[i-1], track[i+1]
+        if isinstance(a, (int,float)) and isinstance(b, (int,float)):
+            return (carry or 0) + (b-a)/(t1-t0)*amount
+        if not (isinstance(a, (tuple,list)) and isinstance(b, (tuple,list)) and len(a)==len(b)==len(track[i][1])):
+            return carry
+        if a[0] == "world":
+            a, b = a[1:], b[1:]
+        return tuple(c + (y-x)/(t1-t0)*amount for x,y,c in zip(a, b, carry or (0,)*len(a)))
 
     def _pose(self, f):
         p = {k:self._sample(k,f) for k in GROUP}
         p["face"] = p["face"].copy()
         for start, end in self.holds:
             if start < f < end:
-                t = (f-start)/(end-start)
-                rise = sin(pi*t)**2
-                p["bend"] -= 1.15*rise
-                p["tilt"] += .8*rise
-                p["up"] += .004*rise
-                p["squash"] += .009*rise
+                # He breathes and his weight wanders. Both fade in and out, so neither edge shows.
+                t, whole = (f-start)/self.st.fps, (end-start)/self.st.fps
+                fade = min(.45, whole/2)
+                fade = _spacing("ease", min(1, t/fade, (whole-t)/fade))
+                breath = fade*(1-cos(2*pi*t/max(1.6, min(whole, 2.4))))/2
+                drift = fade*sin(2*pi*t/max(2.6, 1.7*whole))
+                p["bend"] -= 1.3*breath
+                p["up"] += .005*breath
+                p["squash"] += .012*breath
+                p["nod"] += .8*breath
+                p["lean"] += .9*drift
+                p["tilt"] += 1.3*drift
+                p["side"] += .006*drift
         for shape in self.smile:
             self._write(shape, "value", p["face"].get("smile_bias", 0))
         for blink in self.blinks:
@@ -361,7 +449,8 @@ class Actor:
             for side in "LR":
                 amount = max(0, 1 - abs(dt)/(1.5 if dt<0 else 2.7))
                 k = "blink."+side
-                p["face"][k] = max(p["face"].get(k,0), _spacing("ease", amount))
+                # Eyes that are shut with joy have nothing to blink.
+                p["face"][k] = max(p["face"].get(k,0), _spacing("ease", amount)*(1-min(1, max(0, p["face"].get("happy."+side, 0)))))
                 dt -= .17
         return p
 
@@ -401,7 +490,7 @@ class Actor:
         parent = bone.parent
         kwargs = {}
         if parent:
-            kwargs = dict(parent_matrix=self.matrices.get(parent.name, parent.bone.matrix_local),
+            kwargs = dict(parent_matrix=self._parent_pose(parent),
                           parent_matrix_local=parent.bone.matrix_local)
         mat = bone.bone.convert_local_to_pose(bone.matrix_basis, rest, **kwargs)
         self.matrices[bone.name] = mat
@@ -409,12 +498,19 @@ class Actor:
         self.deform[name] = deform
         return deform
 
+    def _parent_pose(self, bone):
+        # A mapped skeleton can have extra spine or shoulder bones between controls.
+        if bone.name in self.matrices:
+            return self.matrices[bone.name]
+        if not bone.parent:
+            return bone.bone.matrix_local
+        return self._parent_pose(bone.parent) @ bone.parent.bone.matrix_local.inverted() @ bone.bone.matrix_local
+
     def _origin(self, name):
-        b = self.bones[name]
-        parent = b.parent
-        if parent is None or parent.name not in self.matrices:
+        parent = self.bones[name].parent
+        if parent is None:
             return self.rest[name].copy()
-        return self.matrices[parent.name] @ parent.bone.matrix_local.inverted() @ self.rest[name]
+        return self._parent_pose(parent) @ parent.bone.matrix_local.inverted() @ self.rest[name]
 
     def _target(self, value, local, s=None):
         def convert(v):
@@ -423,9 +519,12 @@ class Actor:
             return local(Vector(v))
         if len(value) == 3 or value[0] == "world":
             return convert(value)
-        a,b,u,arc = value
+        a,b,u,arc,carry = value
         start, end = convert(a), convert(b)
         target = start.lerp(end,u)
+        if carry is not None:
+            on = ("world", *(x+y for x,y in zip(a[1:],carry))) if a[0]=="world" else tuple(x+y for x,y in zip(a,carry))
+            target += convert(on)-start
         if arc is None:
             arc = (.13*SIDES[s],-.09,.11) if s else (0,0,0)
             arc = Vector(arc)*(end-start).length
@@ -435,55 +534,58 @@ class Actor:
         rest = self.rest["foot."+s.upper()]
         target = self._target(p["foot_"+s], lambda v: rest+v)
         yaw = Quaternion()
-        for side, start, end in self.plants:
+        for side, start, end, on in self.plants:
             if side == s and start <= self.frame <= end:
+                ground = on.matrix_world if on else Matrix.Identity(4)
                 if (s,start) not in self.anchors:
-                    self.anchors[s,start] = self.place+self.turn@target, self.turn
+                    self.anchors[s,start] = ground.inverted() @ (self.place+self.turn@target), ground.to_quaternion().inverted() @ self.turn
                 pin, facing = self.anchors[s,start]
+                pin, facing = ground @ pin, ground.to_quaternion() @ facing
+                self.slack[s] = self.frame, pin-(self.place+self.turn@target), self.turn.inverted()@facing
                 target = self.turn.inverted() @ (pin-self.place)
                 yaw = self.turn.inverted() @ facing
+                break
+        else:
+            if s in self.slack:
+                since, gap, facing = self.slack[s]
+                rest_of = _spacing("ease", max(0, 1-(self.frame-since)/4))
+                target = target + self.turn.inverted()@gap*rest_of
+                yaw = yaw.slerp(facing, rest_of)
         pitch = p["heel_"+s]-p["toe_"+s]
-        pivot = Vector((0, -.23 if pitch>0 else .17, -rest.z))
+        pivot = Vector((0, (-.23 if pitch>0 else .17)-rest.y, -rest.z))
         roll = _rotation(pitch)
         return target + yaw @ (pivot-roll@pivot), yaw @ roll
 
     def _length(self, name):
         return self.bones[name].bone.length
 
-    def _chain(self, first, second, tip, target, pole, parent, rotation, palm=None):
-        """Solve to the paw centre, including wrist rotation, not just the wrist."""
-        start = self._origin(first)
+    def _joint(self, start, target, pole, a, b, sharpest):
+        """The knee or elbow between start and target, and the target it can really reach."""
         ray = target-start
         axis = ray.normalized()
-        upper = self.rest[second]-self.rest[first]
-        lower = self.rest[tip]-self.rest[second]
-        grip = rotation@palm if palm is not None else Vector()
-        stretch = min(1.17,max(1., (ray.length-grip.length)/(upper.length+lower.length)))
-        for _ in range(2):
-            bottom = lower*stretch+grip
-            stretch = min(1.17, max(1.,stretch + (ray.length-bottom.length-upper.length*stretch)/(upper.length+lower.length)))
-        bottom = lower*stretch+grip
-        a,b = upper.length*stretch,bottom.length
-        reach = max(.001,min(ray.length,a+b))
-        a = min(a, reach+b-.004)
+        near = sqrt(a*a+b*b-2*a*b*cos(radians(sharpest)))
+        reach = max(near, min(ray.length, a+b))
         along = (a*a-b*b+reach*reach)/(2*reach)
         height = sqrt(max(0, a*a-along*along))
-        centre = start + axis*along
         normal = (pole-pole.dot(axis)*axis).normalized()
-        joint = centre+normal*height
-        if self.bear and palm is not None:
-            for _ in range(3):
-                mid = joint.lerp(target,.53)
-                push = self._clear(joint,-.03)-joint + 2*(self._clear(mid,-.025)-mid)
-                if push.length < .001:
-                    break
-                normal = (normal*height+push-axis*push.dot(axis)).normalized()
-                joint = centre+normal*height
-        top_rot = (parent@upper).rotation_difference(joint-start)@parent
-        low_rot = (parent@bottom).rotation_difference(start+axis*reach-joint)@parent
-        self._bone(first,parent.inverted()@top_rot,a/upper.length)
-        self._bone(second,top_rot.inverted()@low_rot,stretch)
-        self._bone(tip,rotation if palm is not None else low_rot.inverted()@rotation)
+        return start+axis*along, normal*height, axis, start+axis*reach
+
+    def _leg(self, end, target, hip, rotation):
+        first, second = "thigh"+end, "shin"+end
+        start = self._origin(first)
+        upper = self.rest[second]-self.rest[first]
+        lower = self.rest["foot"+end]-self.rest[second]
+        length = (target-start).length
+        stretch = min(1.17, max(1., length/(upper.length+lower.length)))
+        a, b = upper.length*stretch, lower.length*stretch
+        a = min(a, length+b-.004)
+        centre, out, _, tip = self._joint(start, target, Vector((.24 if end==".L" else -.24,-1,0)), a, b, 0)
+        joint = centre+out
+        top = (hip@upper).rotation_difference(joint-start)@hip
+        low = (hip@lower).rotation_difference(tip-joint)@hip
+        self._bone(first, hip.inverted()@top, a/upper.length)
+        self._bone(second, top.inverted()@low, stretch)
+        self._bone("foot"+end, low.inverted()@rotation)
 
     def _clear(self, point, radius=0):
         """Project a paw or sleeve out of the animated belly, bib and cheeks."""
@@ -507,9 +609,11 @@ class Actor:
         for side,start,finish,obj,offset in self.locks:
             if s == side and start<=self.frame<=finish:
                 if isinstance(obj,str):
-                    target = self.matrices[self.bones[obj].name] @ offset
+                    centre = (self.bones[obj].bone.tail_local-self.rest[obj])/2
+                    target, middle = (self.deform[obj] @ (self.rest[obj]+v) for v in (offset, centre))
                 else:
-                    target = self.turn.inverted() @ (obj.matrix_world @ offset-self.place)
+                    target, middle = (self.turn.inverted() @ (obj.matrix_world @ v-self.place) for v in (offset, Vector()))
+                self.held[s] = middle-target
         return self._clear(target) if self.bear else target
 
     def _arm(self, p, s, sign, target):
@@ -525,28 +629,119 @@ class Actor:
                 swing = Quaternion().slerp(towards, min(.46, max(0, (ray.length-.48)*2.3)))
             self._bone(clavicle,parent.inverted()@swing@parent)
             parent = swing@parent
+        first, second, hand = "upper_arm"+end, "forearm"+end, "hand"+end
+        start = self._origin(first)
         pole = p["elbow_"+s]
         if isinstance(pole,(int,float)):
-            axis = (target-self._origin("upper_arm"+end)).normalized()
-            pole = Quaternion(axis,radians(sign*pole)) @ self.deform["chest"].to_quaternion() @ Vector((sign*.8,.8,-.6))
+            axis = (target-start).normalized()
+            pole = Quaternion(axis,radians(sign*pole)) @ self.deform["chest"].to_quaternion() @ Vector((sign*.8,.62,-.75))
         else:
             pole = parent @ Vector(pole)
+        upper = self.rest[second]-self.rest[first]
+        lower = self.rest[hand]-self.rest[second]
+        way = (self.bones[hand].bone.tail_local-self.rest[hand]).normalized()
+        # Our cast has the palm on the hand bone's X.
+        inside = sign*self.bones[hand].bone.matrix_local.to_3x3().col[0] if self.bear else PALM*Vector((sign,1,1))
+        inside = (inside-inside.dot(way)*way).normalized()
         wrist = p["wrist_"+s]
         if isinstance(wrist,(int,float)):
-            wrist = (0,sign*wrist,0)
-        palm = Vector((sign*.029,-.02,-.052)) if self.bear else Vector()
-        self._chain("upper_arm"+end,"forearm"+end,"hand"+end,target,pole,parent,
-                    _rotation(*wrist), palm)
+            wrist = 0,0,wrist
+        shape = self._shape(p["grip_"+s], target)
+        # Shut fingers would go into the cuff.
+        shut = min(1, max(0, sum(shape.values())-shape["open"])) if wrist[0] > 0 else 0
+        flex = Quaternion(way.cross(inside), radians(_soft(wrist[0],40-18*shut)))
+        thumb = Quaternion(inside*sign, radians(_soft(wrist[1],22)))
+        turned = Quaternion(way, radians(sign*wrist[2]))
+        bend = thumb @ flex @ turned
+        grip = way*self.paw
+        held = lower.normalized()*lower.length+bend@grip
+        stretch = min(1.17, max(1., (target-start).length/(upper.length+held.length)))
+        a, b = upper.length*stretch, held.length+lower.length*(stretch-1)
+        centre, out, axis, target = self._joint(start, target, pole, a, b, 58 if self.bear else 0)
+        joint = centre+out
+        if self.bear:
+            for _ in range(3):
+                mid = joint.lerp(target,.45)
+                push = self._clear(joint,-.03)-joint + 2*(self._clear(mid,-.025)-mid)
+                if push.length < .001:
+                    break
+                out = (out+push-axis*push.dot(axis)).normalized()*out.length
+                joint = centre+out
+        # The paw goes on where the forearm points; a bent wrist moves the forearm, never the paw.
+        along = (target-joint).normalized()
+        for _ in range(6):
+            aim = self._facing(p, s, sign, along, target, way, inside)
+            along = (target-joint-aim@bend@grip).normalized()
+        aim = self._facing(p, s, sign, along, target, way, inside, True)
+        top = (parent@upper).rotation_difference(joint-start)@parent
+        low = (parent@lower).rotation_difference(along)@parent
+        now, want = low@inside, aim@turned@inside
+        now, want = now-now.dot(along)*along, want-want.dot(along)*along
+        twist = atan2(now.cross(want).dot(along), now.dot(want))
+        last = self.twists.get(s, 0)
+        self.twists[s] = twist = twist+2*pi*round((last-twist)/(2*pi))
+        low = Quaternion(along, twist-min(1.48, max(-1.48, .5*twist)))@low
+        self._bone(first,parent.inverted()@top,a/upper.length)
+        self._bone(second,top.inverted()@low,stretch)
+        self._bone(hand,low.inverted()@aim@bend)
+        if "open" in self.bones[hand]:
+            for name, amount in shape.items():
+                self._prop(self.bones[hand], name, amount)
+
+    def _facing(self, p, s, sign, along, target, way, inside, settle=False):
+        """Turn a paw that points along `along` so its palm faces the natural way, or where the pose says."""
+        chest = self.deform["chest"].to_quaternion()
+        d = chest.inverted()@along
+        # Hanging: to the body. Raised: to the front. Pushed forward or out: down. Across the front: to himself.
+        auto = Vector()
+        for size, face in ((-d.z,(-.75*sign,.6,-.1)), (d.z,(-.15*sign,-1,0)), (-d.y,(-.75*sign,0,-.65)), (d.y,(-sign,0,-.3)),
+                           (sign*d.x,(0,-.55,-.8)), (-sign*d.x,(0,.9,-.45))):
+            auto += max(0,size)**2*Vector(face)
+        if s in self.held:
+            # Round what he holds.
+            auto = chest.inverted()@self.held[s]
+        a, b, u = p["palm_"+s]
+        a, b = (Vector(v).normalized() if v is not None else auto.normalized() for v in (a,b))
+        face = chest@a.lerp(b,min(1,max(0,u)))
+        if s in self.palms:
+            face = face.lerp(chest@self.palms[s], .3)
+        if settle:
+            self.palms[s] = chest.inverted()@face
+        face = face-face.dot(along)*along
+        if face.length < .02:
+            face = chest@Vector((-sign,0,0))
+            face = face-face.dot(along)*along
+        face.normalize()
+        rest = Matrix((way, inside, way.cross(inside))).transposed()
+        now = Matrix((along, face, along.cross(face))).transposed()
+        return (now@rest.transposed()).to_quaternion()
+
+    def _shape(self, value, target):
+        """How much of each hand shape, between two values of grip_l or grip_r."""
+        a, b, u = value
+        local = self.deform["chest"].inverted()@target-self.rest["chest"]
+        # Left alone, a paw spreads as the arm goes up or right out.
+        spread = _spacing("ease", max(0,min(1,max((local.z-.02)/.3, (abs(local.x)-.66)/.16))))
+        a, b = ({"open": spread} if v is None else {v: 1} if isinstance(v, str) else v for v in (a,b))
+        return {name: _mix(a.get(name,0), b.get(name,0), min(1.1,max(-.1,u))) for name in GRIPS}
 
     def _body(self, p):
         feet = {s:self._foot(p,s) for s in SIDES}
         lift = feet["l"][0].z - feet["r"][0].z
-        roll = p["roll"] - _soft(92*lift,18) if self.bear else p["roll"]
+        roll = p["roll"] - _soft(46*lift,6) if self.bear else p["roll"]
         hip = _rotation(_soft(p["tip"],45),_soft(roll,40),_soft(p["twist"],55))
         shift = Vector((p["side"],-p["fwd"],p["up"]))
         if self.bear:
             shift.z += min(.062, abs(lift)*.32)
-        height = 1+_soft(p["squash"],.22)
+        # A deep crouch settles the belly too, or the trousers fold up like a telescope.
+        drop = (feet["l"][0].z+feet["r"][0].z)/2-self.rest["foot.L"].z-shift.z if self.bear else 0
+        if self.bear:
+            # Short legs stop folding; what is left of a squat goes into the body. Sitting back is free.
+            under = max(0, 1-sum(abs(f.y-shift.y) for f,_ in feet.values())/2/.2)
+            deep = max(0,drop-.13)*under
+            shift.z += .75*deep
+            drop += 1.2*deep
+        height = 1+_soft(p["squash"]-.7*max(0,drop-.06),.24)
         for s,(foot,_) in feet.items():
             end = "."+s.upper()
             delta = self.rest["thigh"+end]-self.rest["hips"]
@@ -555,15 +750,29 @@ class Actor:
             limit = 1.12*(self._length("thigh"+end)+self._length("shin"+end))
             shift.z -= max(0,hip_to_foot.z-sqrt(max(.001,limit**2-hip_to_foot.xy.length_squared)))
         self._bone("hips",hip,height,shift)
+        low = min(f.z for f,_ in feet.values())
         for s,(target, rotation) in feet.items():
             end = "."+s.upper()
-            pole = Vector((.24*SIDES[s],-1,0))
-            self._chain("thigh"+end,"shin"+end,"foot"+end,target,pole,hip,rotation)
             if self.bear:
-                ankle = self._origin("foot"+end)
-                axis = self._origin("thigh"+end)-ankle
+                # A foot held clear of the other one hangs from its leg and turns with it.
+                axis = self._origin("thigh"+end)-target
+                length = axis.length/(self.rest["thigh"+end]-self.rest["foot"+end]).length
                 swing = Vector((0,0,1)).rotation_difference(axis)
-                cuff = rotation.slerp(swing, .36)
+                lifted = _spacing("ease", max(0,min(1,(target.z-low-.05)/.13)))
+                follow = lifted*_spacing("ease", max(0,min(1,(length-.2)/.5)))
+                # Keep a planted foot rigid even on stairs or a rotating platform.
+                if s not in self.slack or self.slack[s][0] != self.frame:
+                    rotation = Quaternion().slerp(swing, .45*follow) @ rotation
+            self._leg(end, target, hip, rotation)
+            if self.bear:
+                short = _soft(max(0,1-length)/.55, 1)
+                for fold, knee in self.folds[s]:
+                    self._write(fold, "value", short*(1-lifted))
+                    self._write(knee, "value", short*lifted)
+                ankle = self._origin("foot"+end)
+                # A leg that sticks out, as in sitting, takes its cuff with it.
+                out = degrees(swing.rotation_difference(Quaternion()).angle)
+                cuff = rotation.slerp(swing, .36+max(.4*follow, .2*_spacing("ease", max(0,min(1,(out-35)/35)))))
                 self._bone("cuff"+end,cuff,shift=ankle-self.rest["cuff"+end])
         spine = _rotation(_soft(p["bend"],65),_soft(p["lean"],55),_soft(p["coil"],75))
         half = Quaternion().slerp(spine,.5)
@@ -606,15 +815,16 @@ class Actor:
 
     def _bake(self):
         self._tracks()
-        self.previous, self.anchors, self.gaze = {}, {}, None
+        self.previous, self.anchors, self.slack, self.palms, self.twists, self.gaze = {}, {}, {}, {}, {}, None
         scene = self.st.scene
         current = scene.frame_current
         animated = any(isinstance(o,bpy.types.Object) for _,_,_,o,_ in self.locks) or any(
+            on for *_,on in self.plants) or any(
             isinstance(p.get("look"),bpy.types.Object) for p,*_ in self.keys.values())
         for self.frame in range(1,scene.frame_end+1):
             if animated:
                 scene.frame_set(self.frame)
-            self.matrices, self.deform = {}, {}
+            self.matrices, self.deform, self.held = {}, {}, {}
             p = self._pose(self.frame)
             self.place,self.turn = _position(p)
             self._write(self.rig, "location", self.place)

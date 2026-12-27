@@ -8,6 +8,17 @@ Run this after the big moves work and before the final render. Leave as much tim
 
 Three words for the hero and a list of what it never does ("greedy, proud, clumsy; never sits politely, never smiles at us for free"). Throw takes away by "is it still *them*?", not by "is it clean?". Then one line for what it wants, what taking it costs, and what it gives up at the end. A second character who receives one small kindness moves people more than one cute character alone.
 
+## Before any detail: can a stranger retell it?
+
+A film with 68 cuts in 28 seconds and ten projects measured perfectly and lost its owner's audience: "too fast for normal person, they won't understand what's going on at all". Pace is judged by someone who has never seen the thing.
+
+- Write the one or two sentences a stranger should tell a friend afterwards. Cut every event that isn't in them.
+- One shot, one thing. At least 1 second, most 1.5 to 2.5. At most three quick accents in the whole film.
+- Show the thing whole for about 0.7 s, then one action, then the result for about 0.7 s.
+- Moves stay snappy, the story slows down. Energy comes from acting and a travelling camera, not from cuts.
+- Too much in it? Make it longer or take something out. Never shorten everything.
+- **Test:** give two frames a second, without sound or explanation, to somebody (or a fresh agent) who knows nothing, and ask what happens. A scene they get wrong is wrong.
+
 ## Ten laws, each with a yes or no test
 
 1. **Touch, then effect.** Contact is visible, the thing dents or moves 1-3 frames later, then the flash. *Is there a frame where they touch and no effect shows yet?*

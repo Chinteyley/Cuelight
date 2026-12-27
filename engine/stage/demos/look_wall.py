@@ -1,29 +1,31 @@
-"""sheet 12 compares one pose. See look_turntable for the rotation."""
+"""Every lighting plan on the same bear in the same pose, half a second each.
+
+sheet 12 is the wall. look_turntable turns him once through all of them."""
 from stage import lens, look
 
 FROM, TO = 0, 6
 
+POSE = dict(tilt=-7, head=-6, roll=3, side=.03, bend=-3, lean=3, coil=6, ears=5,
+            hand_l=(.66,-.27,.33), hand_r=(-.55,-.16,-.27), foot_r=(-.03,-.04,0),
+            face={"big_smile":.75, "blush":.7})
+
+
+def one(st, name, during=None, a=None):
+    """One plan on its own, for a still."""
+    if a is None:
+        a = st.actor("hero", turn=8)
+        a.key(0, POSE)
+        lens.shot(st, a, "poster", angle=4, lens=58, aperture=2.8)
+    return look.light(st, name, a, during=during)
+
 
 def shot(st, turn=False):
-    a = st.actor("hero", turn=10)
-    a.key(0, dict(tilt=-7, head=-6, hand_l=(.71,-.19,.24), hand_r=(-.56,-.1,-.25),
-                  face={"big_smile":.62,"blush":.74}))
-    if turn:
-        a.key(TO, {"turn":370}, arrive="linear")
     look.quality(st, "final")
-    lens.shot(st, a, angle=5, lens=65)
+    a = st.actor("hero", turn=8)
+    a.key(0, POSE)
+    if turn:
+        a.key(TO, {"turn":368}, arrive="linear")
+    lens.shot(st, a, "poster", angle=4, lens=58, aperture=2.8)
+    step = (TO-FROM)/len(look.PLANS)
     for i, name in enumerate(look.PLANS):
-        before = set(st.scene.objects)
-        parts = look.light(st, name, a)
-        start, end = st.frame(i/2), st.frame((i+1)/2)
-        bg = st.scene.world.node_tree.nodes["Background"].inputs["Color"]
-        for f in (start,end-1):
-            bg.keyframe_insert("default_value", frame=f)
-        items = set(st.scene.objects)-before
-        grade = parts["grade"]
-        for f, on in ((start-1,False),(start,True),(end,False)):
-            for obj in items:
-                obj.hide_render = not on
-                obj.keyframe_insert("hide_render",frame=f)
-            grade.enable_for_render = on
-            grade.keyframe_insert("enable_for_render",frame=f)
+        one(st, name, (i*step, (i+1)*step), a)
