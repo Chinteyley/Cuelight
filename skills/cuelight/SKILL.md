@@ -86,7 +86,7 @@ Choose the sound world before writing notes (`references/sound.md`), so this fil
 - **Tempo:** chosen from the brand (a whole number of frames per beat).
 - **Harmony:** a key and mode from the mood, with fresh voicings.
 - **Signature sound:** one generated or recorded sound for the product: `cue gen sfx "..." --out assets/sfx/x.wav`, then `audio.file`.
-- **Music source:** produced music by default: `cue gen music <dir> --takes 3`, composed per act with on-screen directions. Keep the synthesized score (with `score.arrange: true`) for drafts and hit-dense edits, or fit a licensed file with `cue track`. After the render, `cue audition <dir>` lays each candidate under the same picture so the owner can choose.
+- **Music source:** produced music by default: `cue gen music <dir> --takes 3`, composed per act with on-screen directions. Keep the synthesized score (with `score.arrange: true`) for drafts and hit-dense edits, or fit a licensed file with `cue track`. Without a key or a paid call: a `score.json` in the film has a band performed on this Mac, several takes, the best one picked by measurement and cut to the acts (`engine/sound/SOURCES.md`). After the render, `cue audition <dir>` lays each candidate under the same picture so the owner can choose.
 - **Voice:** text-only by default for X launches. Add voice when it carries what text can't (demo cuts over ~40 s, founder stories, voice products): `audio.voice` lines, then `cue voice`, with captions from `cue.words`. Each line says what the picture can't (`references/sound.md`, "What a line says"). The ElevenLabs commands need `ELEVENLABS_API_KEY`.
 
 Make the music and the picture one score:
@@ -128,6 +128,10 @@ cue sheet <film> win.1-3f..win.1+0.6/12
 ```
 
 Open each picture with `Read` and fix framing, legibility, or crop faults before a full render. Judge motion from a sheet over the move, not from one still.
+
+### The detail pass (never skip it)
+
+When the big moves work, stop and make the film feel made by somebody: `references/life.md`. Ten laws with a yes or no test for each shot (touch before effect, the thing answers, the face after the hit, eyes before body, marks that stay), less sound before the biggest hits, a surprise after the name, then a third of it taken out again. `engine/life/meter <film.mp4>` finds dead stretches and draws `posters.png`, the frames either side of every cut. Finish with the review in the same file (`engine/life/review` makes the pictures): four fresh reviewers kept apart, then one director who kills, fixes or keeps each shot.
 
 ---
 
