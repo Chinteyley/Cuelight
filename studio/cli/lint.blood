@@ -147,12 +147,12 @@ fn treatment_rules(mut r: Report, s: Script) {
     if silent && speaks { r.fails("treatment.voice says none, but events have audio.voice") }
     if voice != "" && !silent && !speaks { r.fails("treatment.voice declares a voice, but no event has audio.voice (write \"none\" for text-only)") }
 
-    let has_track = is_set(s.raw, "score.track")
+    let has_track = is_set(s.raw, "score.track") || is_set(s.raw, "score.mix")
     let music = text_at(tr, "musicSource")
     let source = opening(music, ":,(—-")
     if music != "" && !one_of(["synth", "track", "generated"], source) { r.fails("treatment.musicSource must start with synth, track or generated (got \"$music\")") }
-    if (source == "track" || source == "generated") && !has_track { r.fails("treatment.musicSource names a track, but score.track is not set (`cue track` / `cue gen music`)") }
-    if source == "synth" && has_track { r.fails("treatment.musicSource says synth, but score.track is set") }
+    if (source == "track" || source == "generated") && !has_track { r.fails("treatment.musicSource names a track, but neither score.track (`cue track` / `cue gen music`) nor score.mix is set") }
+    if source == "synth" && has_track { r.fails("treatment.musicSource says synth, but score.track or score.mix is set") }
     let shape = text_at(tr, "payoffShape")
     if shape != "" && !one_of(["lift", "release", "hold"], shape) { r.fails("treatment.payoffShape must be lift, release or hold") }
     if source == "generated" && text_at(tr, "musicBrief").trim() == "" {
@@ -210,7 +210,7 @@ fn music_rules(mut r: Report, s: Script) {
     if sheet.acts.len() > 1 && sheet.acts.all({ a => a.shaped }) {
         r.warns("energy: no act sets `energy`, so every such film gets the same default arc (mid → build → peak → settle) — set it from this story")
     }
-    let has_track = is_set(s.raw, "score.track")
+    let has_track = is_set(s.raw, "score.track") || is_set(s.raw, "score.mix")
     if !has_track {
         let turns: Vec<i64> = []
         for x in sheet.score.sections { turns.push(x.from_frame) }

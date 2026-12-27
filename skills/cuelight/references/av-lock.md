@@ -77,6 +77,7 @@ Every timestamp is written once as `"bar:beat"` (1-indexed, e.g. `"1:1"` = 0.0 s
 ### Score (`score.*`)
 - `score.style`: the sound palette (`cue palettes`; `sound.md`).
 - `score.track`: a music file fitted to the grid by `cue track` or `cue gen music` (`{ file, gain, startSec, fadeOutSec }`).
+- `score.mix`: a finished WAV, mixed and mastered elsewhere, that is the whole soundtrack as it is. The sheet's sounds then only drive the scene.
 - `score.voiceDuckDb`: music ducking under voice, in dB (default 8).
 - `score.dynamics`: `[{ from, to, gainDb, lowpassHz? }]` breaths and lifts on the whole score. Foley and voice are untouched, and edges ramp over 60 ms.
 - `audio.tune`: `"root" | "third" | "fifth"` retunes a tonal built-in cue (`confirm.chime`, `ember.ping`, `ui.pop`, `impact.boom`, `sub.drop`) onto the chord under it.
