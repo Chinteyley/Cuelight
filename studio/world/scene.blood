@@ -27,6 +27,13 @@ pub fn Place.pitch(p: Place, degrees: f64) -> Place { Place { m: p.m.mul(math.Tr
 pub fn Place.roll(p: Place, degrees: f64) -> Place { Place { m: p.m.mul(math.Transform.from_rotation_z(rad(degrees))) } }
 pub fn Place.size(p: Place, by: f64) -> Place { p.stretch(by, by, by) }
 pub fn Place.stretch(p: Place, x: f64, y: f64, z: f64) -> Place { Place { m: p.m.mul(math.Transform.from_scale(v3(x, y, z))) } }
+/// Part of the way to another place, turning the short way: a bag that hops into somebody's arms is
+/// `counter.toward(show.held(t), k)`.
+pub fn Place.toward(p: Place, q: Place, k: f64) -> Place {
+    let u = k.to_f32()
+    Place { m: math.Transform.from_scale_rotation_translation(p.size_of().lerp(q.size_of(), u), facing_of(p.m).slerp(facing_of(q.m), u), p.m.translation.lerp(q.m.translation, u)) }
+}
+priv fn Place.size_of(p: Place) -> math.Vec3 { v3(p.m.x_axis.length().to_f64(), p.m.y_axis.length().to_f64(), p.m.z_axis.length().to_f64()) }
 /// Where a point of the thing ends up in the world.
 pub fn Place.point(p: Place, x: f64, y: f64, z: f64) -> (f64, f64, f64) {
     let q = p.m.transform_point3(v3(x, y, z))
