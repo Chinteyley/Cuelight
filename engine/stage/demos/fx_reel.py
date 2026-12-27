@@ -45,7 +45,7 @@ def shot(st):
     pose(1.76,z=1.14,r=.74,tilt=-.24)
     pose(1.96,z=.92,r=.72)
     # Lift, then dive.
-    fx.balloons(st,1.76,amount=17,duration=1.56)
+    fx.balloons(st,1.76,amount=17,duration=1.56,place=(0,1.12,0))
     pose(2.36,z=1.74,tilt=.32,turn=.71)
     pose(2.85,z=2.39,r=.47,tilt=-.21)
     pose(3.04,z=1.19,r=.51,tilt=.12)
