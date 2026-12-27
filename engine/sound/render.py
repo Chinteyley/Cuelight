@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from audio import add, duck, edges, ffmpeg, filter_audio, harmonics, master, meter, read, samples, width, write
+from audio import add, duck, edges, ffmpeg, filter_audio, harmonics, master, meter, samples, width, write
 from effects import Design
 from score import arrange, perform
 

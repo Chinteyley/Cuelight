@@ -10,7 +10,7 @@ import numpy as np
 from scipy import ndimage
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from audio import FILES, RATE, add, db, duck, edges, filter_audio, harmonics, master, read, rms, samples, width, write
+from audio import FILES, RATE, add, duck, edges, filter_audio, harmonics, master, read, rms, samples, width, write
 from effects import find
 from render import design
 from score import ace, balance, chroma, judge, polish

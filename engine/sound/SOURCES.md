@@ -109,6 +109,10 @@ Prompts and act times for this one film are at the top of the file; `examples/so
   Weights from the [GGUF conversion](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF) (MIT), run by
   [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) (MIT) on Metal. Pinned in `install`. A lock shared with the
   other renderers on this Mac keeps one generation in memory at a time.
+- **Stable Audio 3** was excluded on 27 December 2026. The [small music checkpoint](https://huggingface.co/stabilityai/stable-audio-3-small-music)
+  requires a login and acceptance of the licence and Gemma terms. The public [Community License](https://stability.ai/community-license-agreement)
+  describes free access for “people or organizations generating annual revenue of less than US $1,000,000 (or local currency equivalent).”
+  The checkpoint's own `LICENSE.md` also requires authentication. No weights were downloaded or run.
 - **Judges**: [AudioBox Aesthetics](https://huggingface.co/facebook/audiobox-aesthetics), CC BY 4.0 weights, and
   [CLAP](https://huggingface.co/Xenova/clap-htsat-unfused), a conversion of LAION's Apache 2.0 model. Neither puts anything into the sound.
 - **Effects** (`sources.tsv` names each file; none are in Git):

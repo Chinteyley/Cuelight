@@ -12,13 +12,12 @@ import numpy as np
 import onnxruntime as ort
 import soundfile as sf
 import torch
+from audiobox_aesthetics.model.aes import AesMultiOutput
 from scipy import signal
+from transformers import AutoTokenizer, ClapFeatureExtractor
 
 warnings.filterwarnings("ignore")
 logging.disable(50)
-from audiobox_aesthetics.model.aes import AesMultiOutput
-from transformers import AutoTokenizer, ClapFeatureExtractor
-
 HERE = Path(__file__).resolve().parent / "files/judge"
 LIVE = ["a professional live recording of real musicians playing acoustic instruments in a concert hall",
         "high quality studio recording of an orchestra"]
