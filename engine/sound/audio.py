@@ -92,6 +92,13 @@ def width(x, amount):
     return np.hstack((mid + side, mid - side))
 
 
+def harmonics(x):
+    """Bass a phone can't play, heard through its overtones."""
+    low = filter_audio(x.mean(axis=1, keepdims=True), 130, "lowpass")
+    warm = filter_audio(np.tanh(low * (1.6 / (3 * rms(low)))) * 3 * rms(low) / 1.6, 180, "highpass")
+    return x + .7 * warm
+
+
 def duck(trigger, depth):
     top = ndimage.maximum_filter1d(abs(trigger).max(axis=1), samples(.045))
     smooth = ndimage.uniform_filter1d(top, samples(.105), origin=samples(.033))
@@ -104,18 +111,17 @@ def master(x, path, silence=()):
         x[samples(a):samples(b)] = 0
     if rms(x) < 1e-6:
         raise ValueError("Empty mix")
-    x = 1.6 * np.tanh(x * (.13 / rms(x)) / 1.6)
-    # Linked gain keeps the stereo image fixed. A 5 ms lookahead catches
-    # attacks; short release lets the next stroke through.
-    top = ndimage.maximum_filter1d(abs(x).max(axis=1), samples(.09), origin=samples(.04))
-    ceiling = db(-2.2)
-    gain = 1.
-    for _ in range(6):
-        reduction = np.minimum(1., ceiling / np.maximum(1e-8, gain * top))
+    x = x * (.13 / rms(x))
+    ceiling, gain = db(-2.2), 1.
+    for _ in range(14):
+        # Loudness comes from rounding the peaks first, then from a limiter. Linked gain keeps
+        # the stereo image fixed, and a 5 ms lookahead catches what the curve let through.
+        y = 1.1 * np.tanh(x * gain / 1.1)
+        top = ndimage.maximum_filter1d(abs(y).max(axis=1), samples(.09), origin=samples(.04))
+        reduction = np.minimum(1., ceiling / np.maximum(1e-8, top))
         attack = ndimage.uniform_filter1d(reduction, samples(.008))
         release = ndimage.uniform_filter1d(reduction, samples(.055), origin=samples(.027))
-        envelope = np.minimum(attack, release)
-        y = x * (gain * envelope[:, None])
+        y *= np.minimum(attack, release)[:, None]
         write(path, y, "PCM_24")
         m = meter(path)
         if abs(m["LUFS"] + 14) < .12 and m["dBTP"] <= -1.5:

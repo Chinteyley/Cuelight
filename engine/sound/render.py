@@ -6,9 +6,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from audio import add, duck, edges, ffmpeg, filter_audio, master, meter, read, samples, width, write
+from audio import add, duck, edges, ffmpeg, filter_audio, harmonics, master, meter, read, samples, width, write
 from effects import Design
-from score import ace, arrange, plan
+from score import arrange, perform
 
 
 def design(sheet, settings, film):
@@ -29,7 +29,7 @@ def design(sheet, settings, film):
             kind = {"impact.boom": "impact", "cinema.hit": "impact", "whoosh.short": "whoosh",
                     "wood.knock": "impact wood", "ui.pop": "cartoon pop",
                     "switch.flip": "click switch", "confirm.chime": "ui confirmation",
-                    "bell.strike": "impact bell", "": "impact"}.get(name, name.replace(".", " "))
+                    "bell.strike": "bell", "": "impact"}.get(name, name.replace(".", " "))
             layers = [dict(kind=kind, gain=a.get("gain", .5), pan=a.get("pan", 0),
                            pitch=a.get("pitch", 1))]
         for layer in layers:
@@ -37,11 +37,11 @@ def design(sheet, settings, film):
     return d
 
 
-def mix(sheet, out, take, settings, film):
-    notes, drums = arrange(sheet, read(take), out)
+def mix(sheet, out, music, own_ending, settings, film):
+    notes, drums = arrange(sheet, music, own_ending)
     d = design(sheet, settings, film)
     # A low, centered foundation and a little space around the foreground.
-    music = width(notes, 1.12)
+    music = width(harmonics(notes), 1.12)
     drums = width(drums, .86)
     fx = width(d.fx, 1.0)
     for delay, gain, pan in ((.018, .085, [.6, 1]), (.029, .06, [1, .6]), (.051, .04, [.8, 1])):
@@ -54,13 +54,17 @@ def mix(sheet, out, take, settings, film):
     for name, bus in stems.items():
         for start, end in silence:
             a, b = samples(start), samples(end)
+            if name == "room" and settings.get("room_in_silence"):
+                # A place doesn't stop when the music does.
+                bus[a:b] *= settings["room_in_silence"]
+                continue
             edges(bus[:a], 0, .012)
             bus[a:b] = 0
-        edges(bus, .001, .035)
+        edges(bus, .001, .2)
         write(out / (name + ".wav"), bus)
     write(out / "score.wav", music + drums)
     (out / "layers.json").write_text(json.dumps(d.log, indent=2))
-    return master(sum(stems.values()), out / "master.wav", silence)
+    return master(sum(stems.values()), out / "master.wav", () if settings.get("room_in_silence") else silence)
 
 
 def picture(video, out):
@@ -75,17 +79,15 @@ def main():
     p.add_argument("sheet", type=Path)
     p.add_argument("out", type=Path)
     p.add_argument("--design", type=Path)
-    p.add_argument("--take", type=Path, help="reuse an existing performance")
+    p.add_argument("--takes", type=int, default=4, help="performances to choose from, for each movement")
     p.add_argument("--video", type=Path)
     args = p.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     sheet = json.loads(args.sheet.read_text())
     settings = json.loads(args.design.read_text()) if args.design else {}
-    if brief := settings.get("brief"):
-        sheet.setdefault("treatment", {})["musicBrief"] = brief
-    take = args.take or ace(plan(sheet), out)
-    levels = {"wav": mix(sheet, out, take, settings, args.sheet.resolve().parent)}
+    music, own_ending = perform(sheet, settings.get("score"), out / "takes", args.takes)
+    levels = {"wav": mix(sheet, out, music, own_ending, settings, args.sheet.resolve().parent)}
     if args.video:
         levels["aac"] = picture(args.video, out)
         if levels["aac"]["dBTP"] > -1 or not -16 <= levels["aac"]["LUFS"] <= -13:

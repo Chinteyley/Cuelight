@@ -25,9 +25,14 @@ def fetch(row):
         if shutil.disk_usage(BANK).free < 8 * 1024**3:
             raise RuntimeError("Keep 7 GiB free plus working space")
         raw = BANK / (name + ".part")
-        subprocess.run(["curl", "--retry", "3", "-fsSL", "-C", "-", "--max-time", "1200",
-                        "--max-filesize", "140000000", "-o", raw,
-                        "https://gamesounds.xyz/" + quote(source)], check=True)
+        url = source if source.startswith("https:") else "https://gamesounds.xyz/" + quote(source)
+        subprocess.run(["curl", "--retry", "3", "-fsSL", "-C", "-", "--max-time", "1200", "-A", "sound-tools/1.0",
+                        "--max-filesize", "140000000", "-o", raw, url], check=True)
+        try:
+            sf.info(raw)
+        except sf.LibsndfileError:
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-f", "wav", "-c:a", "pcm_f32le", raw.with_suffix(".wav")], check=True)
+            raw = raw.with_suffix(".wav").replace(raw)
         with sf.SoundFile(raw) as f:
             if f.channels > 2 or f.samplerate > 192000 or f.frames > 100_000_000:
                 raise ValueError(source)

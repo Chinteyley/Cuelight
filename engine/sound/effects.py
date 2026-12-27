@@ -7,14 +7,25 @@ from functools import cache
 import numpy as np
 from scipy import signal
 
-from audio import FILES, RATE, add, edges, peak, read, samples, stereo
+from audio import FILES, INSTRUMENTS, RATE, add, edges, peak, read, samples, stereo
+from score import recorded
 
 BANK = FILES / "fx"
 
 
 @cache
 def index():
-    return json.loads((BANK / "index.json").read_text())
+    rows = json.loads((BANK / "index.json").read_text())
+    # The studio's recorded band brought small sounds of its own.
+    for name in "paper page coins card key latch switch slide snap pop crash swell chimes flexatone slapstick tick ocean".split():
+        for path in sorted((INSTRUMENTS / name).glob("*.wav")):
+            x = read(path)
+            f, p = signal.welch(x.sum(axis=1), RATE, nperseg=min(4096, len(x)))
+            rows.append(dict(file=str(path), source=f"instruments/{name}/{path.name}",
+                             tags=dict(swell="cymbal swell riser", crash="cymbal crash").get(name, name),
+                             length=round(len(x) / RATE, 3), peak=peak(x), weight=round(float(p[f < 240].sum() / p.sum()), 4),
+                             brightness=round(float(p @ f / p.sum()))))
+    return rows
 
 
 def rank(query, length):
@@ -33,7 +44,12 @@ def rank(query, length):
 
 
 def find(query, length=None):
-    return rank(query, length)[0]
+    """The best recording for the words. The nearest thing to nothing is refused, not played."""
+    row = rank(query, length)[0]
+    kinds = set(re.findall("[a-z0-9]+", query.lower())) - set("heavy light soft bright dark fast slow small big medium".split())
+    if kinds and not kinds & set(re.findall("[a-z0-9]+", (row["tags"] + " " + row["source"].split("/")[-1]).lower())):
+        raise LookupError(f"No recording for {query!r}. Tags: " + ", ".join(sorted({w for r in index() for w in r["tags"].split()})))
+    return row
 
 
 def clip(row, rate=1.):
@@ -60,6 +76,7 @@ class Design:
         self.log = []
 
     def choose(self, query, length, variants=1):
+        find(query, length)
         rows = rank(query, length)
         if query.startswith("footstep "):
             matches = [r for r in rows if r["tags"] == query]
@@ -108,7 +125,7 @@ class Design:
         self.log.append(dict(source=name, cue=t, start=start, peak=peak(x), gain=gain))
 
     def layer(self, kind, t, gain=.6, *, pan=0., length=.4, surface=None,
-              speed=None, pitch=1., decay=0):
+              speed=None, pitch=1., decay=0, key=91):
         def hit(query, level, rate=1., lag=0., variants=1, before=.035, after=length, fall=decay):
             row = self.choose(query, after, variants)
             self.place(t + lag, clip(row, rate * pitch), gain * level, pan,
@@ -122,6 +139,9 @@ class Design:
         elif kind == "step":
             hit("footstep " + (surface or "wood"), 1., self.rng.uniform(.89, 1.08), variants=4)
             hit("cloth", .22, 1.16, -.025, variants=4)
+        elif kind == "bell":
+            # The one effect with a note in it: `key` is what it rings, so it can agree with the music.
+            self.place(t, recorded("glock", key + 12 * math.log2(pitch)), gain, pan, "instruments/glock", decay=decay)
         elif kind == "whoosh":
             row = self.choose("whoosh organic airy", length, 3)
             x = clip(row)
