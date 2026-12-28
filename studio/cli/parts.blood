@@ -16,7 +16,7 @@ pub fn parts(move args: Vec<str>) needs { std.sys.Env, std.sys.Process, std.sys.
     if args.is_empty() { return say(SHELVES)? }
     let studio = "${home()?}/studio"
     for a in args {
-        let words: Vec<str> = if a.contains(".") { ["--db", ".build/db", "show", a.clone()] } else { ["--db", ".build/db", "map", "--docs", "$a.*"] }
+        let words: Vec<str> = if a.contains(".") { ["--db", ".build/store", "show", a.clone()] } else { ["--db", ".build/store", "map", "--docs", "$a.*"] }
         if !run("blood", words, studio)? { fail Stop { why: "there is no part called $a" } }
     }
 }
