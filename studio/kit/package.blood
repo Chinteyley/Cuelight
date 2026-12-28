@@ -2,6 +2,7 @@
 /// charts, captions. Everything here is drawn with `draw`'s canvas.
 Package {
     name: "kit"
+    version: "0.1.0"
     caps: []
     test_caps: [.Fs, .Env, .Process, .Stdio]
     deps: [

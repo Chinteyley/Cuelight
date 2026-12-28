@@ -10,7 +10,7 @@ studio=$(cd "$(dirname "$self")" && pwd -P)
 export LAUNCH_HOME="${LAUNCH_HOME:-$(dirname "$studio")}"
 bin=$studio/.build/cue
 # Names and contents, not dates: a checkout or a copy can change a file and keep its date
-sum=$(cd "$studio" && find cues audio qa cli package.lock workspace.blood -type f \( -name '*.blood' -o -name '*.[mh]' -o -name package.lock \) -print0 | LC_ALL=C sort -z | xargs -0 shasum | shasum)
+sum=$(cd "$studio" && find cues audio qa cli ../package.lock ../workspace.blood -type f \( -name '*.blood' -o -name '*.[mh]' -o -name package.lock \) -print0 | LC_ALL=C sort -z | xargs -0 shasum | shasum)
 stale() { [ ! -x "$bin" ] || [ "$sum" != "$(cat "$bin.sum" 2>/dev/null)" ]; }
 if [ -n "$CUE_BUILD_ONLY" ]; then
     stale || exit 0
