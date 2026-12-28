@@ -2,6 +2,7 @@
 /// the frame loop (`film.blood`), and the Metal host that turns lists into pixels (`host/`).
 Package {
     name: "draw"
+    version: "0.1.0"
     caps: []
     test_caps: [.Fs, .Env, .Process, .Stdio]
     deps: [

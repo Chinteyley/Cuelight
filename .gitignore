@@ -7,9 +7,13 @@
 !/engine/
 !/studio/
 !/examples/
+!/SECURITY.md
+!/workspace.blood
+!/package.lock
 
 __pycache__/
 node_modules/
+.blood/
 .DS_Store
 .env*
 

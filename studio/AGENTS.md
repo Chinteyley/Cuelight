@@ -17,6 +17,8 @@ Cuelight's native engine, written in Blood. It turns `cues.json` plus a scene fu
 
 `cue` (the file next to this one) builds `cli` when its sources changed and runs it. A film lives in its own folder with a `scene/` package; `cue` copies the engine and that package into one build tree and compiles them together. `cue parts` prints the engine's public parts from their doc comments, so write those for someone who has never seen the source.
 
+The workspace is the whole repo: `workspace.blood` and `package.lock` are at its root and also cover `examples/lines/scene`. Blood allows the compiler version only there, not in a package.
+
 ## Rules
 
 - **Pure core.** Library code takes data and returns data. Only `main`s and tests provide `std.sys.Host`. A scene function may need only `draw.Stage` (measure text, open a picture or a video) and `world.World` (3D), so clocks, files and randomness don't compile. Never add `needs` to work around that.

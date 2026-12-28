@@ -3,6 +3,7 @@
 /// turns them into a picture the 2D canvas can draw.
 Package {
     name: "world"
+    version: "0.1.0"
     // No `caps`: soft bodies are worked out on all cores, and a cap would have to be granted by every film
     test_caps: [.Fs, .Env, .Process, .Stdio, .Clock, .Scheduler]
     deps: [
