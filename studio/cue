@@ -14,8 +14,9 @@ sum=$(cd "$studio" && find cues audio qa cli ../package.lock ../workspace.blood 
 stale() { [ ! -x "$bin" ] || [ "$sum" != "$(cat "$bin.sum" 2>/dev/null)" ]; }
 if [ -n "$CUE_BUILD_ONLY" ]; then
     stale || exit 0
+    # `store`, not `db`: a checkout from before the workspace moved to the root has a `db` Blood refuses
     # Built aside and moved into place, so a `cue` that is running keeps its own program
-    if ! log=$(cd "$studio" && blood pkg fetch 2>&1 && blood --db .build/db build studio.cli.main -o "$bin.$$" 2>&1); then
+    if ! log=$(cd "$studio" && blood pkg fetch 2>&1 && blood --db .build/store build studio.cli.main -o "$bin.$$" 2>&1); then
         printf '%s\ncue: the engine in %s does not build\n' "$log" "$studio" >&2
         exit 1
     fi
