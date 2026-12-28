@@ -14,12 +14,40 @@ cue-stage demos <shot> ...                      the same for demos/<shot>.py, no
 
 A shot is `<film>/stage/<shot>.py`: `FROM`, `TO` (cue or seconds), optionally `FPS` (24), `SIZE`, `SAMPLES`, and `def shot(st)`. Time is always the film's seconds or a cue (`"tap.1+0.2"`, `"b12"` is beat 12). `st.frame(t)` is the Blender frame, `st.later(work, order)` runs baking after the shot is described.
 
+## Only what changed, on every Mac you have
+
+```
+farm <scene.py> <out folder> <frames> --draft    360 wide, in <out>/draft: judge the movement here first
+farm <scene.py> <out folder> <frames>            900 wide, 4 samples, in <out>
+```
+
+`<frames>` is like `0-342/2,372-515`. `--with <file or folder>` sends something else the scene reads, `--here` stays on this Mac, `--fresh` forgets what was drawn, `--size` and `--samples` change the final.
+
+The script is any Blender scene that takes `<out folder> <width> <samples> <frames>` and loops like this:
+
+```python
+import frames                        # engine/stage/frames.py
+for f in frames.asked(spec):
+    ...                              # pose the scene for f, frame_set included
+    frames.draw(scene, folder, f)
+```
+
+- Each frame gets a mark made from everything it shows. The same mark as last time means it isn't drawn again.
+- A final compares the new draft with the draft of a finished frame, and draws only the part that differs. The rest comes from the finished one, with the light adjusted. If a flat surface seems to jump where one run of frames ends, use `--samples 8`.
+- Other Macs are lines in `~/.config/launch/farm`: `<ssh host> <folder this repo is in there>`. They need Blender, and `ssh <host>` has to work without a password. One that is off, stops or hangs only costs time.
+- The parts come in nine sizes. The first time a Mac meets one, its denoiser compiles for 2 to 30 s, so the first final on a new Mac is slow.
+- A final that doesn't fit its draft is drawn again, because Blender can leave things out when memory runs short.
+- Geometry nodes always count as changed.
+
+`cue-stage` doesn't use it yet.
+
 ## Modules
 
 | module | what it owns |
 |---|---|
 | `stage/core.py` | clock, scene, order of finishing |
 | `stage/draw.py`, `run.py`, `cue-stage`, `bl` | commands, frames, movies, the queue |
+| `farm`, `farm.py`, `frames.py` | drawing only what changed, on every Mac |
 | `stage/actor.py` | a character: controls, keys, spacing, contacts, lip and eye |
 | `stage/moves.py`, `library/` | performances: acting beats, gaits, mocap put on our rigs |
 | `stage/flesh.py` | what follows by itself: overlap, jiggle, squash, cloth, hair |
