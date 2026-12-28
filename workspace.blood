@@ -1,0 +1,6 @@
+/// Cuelight's native engine and the example film. One package per job; `studio/cli` is the only one
+/// that touches the host.
+Workspace {
+    toolchain: "0.0.23"
+    members: ["studio/cues", "studio/audio", "studio/qa", "studio/draw", "studio/film", "studio/world", "studio/kit", "studio/cli", "examples/lines/scene"]
+}

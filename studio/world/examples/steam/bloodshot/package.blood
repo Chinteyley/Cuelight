@@ -1,2 +1,2 @@
 /// Keeps this folder out of the engine's own build: Bloodshot compiles what is in it.
-Package { name: "steam.bloodshot", caps: [] }
+Package { name: "steam.bloodshot", version: "0.1.0", caps: [] }
