@@ -14,9 +14,8 @@ import numpy as np
 
 job = None  # What farm asked for: the frame's last mark and the part of the picture to draw.
 last = 0  # Samples of the frame drawn before.
-override = None  # Optional (folder, width, samples) when farm reuses a running Blender for another round.
-base_asked = None  # Initial samples from argv, so per-frame sample multipliers scale cleanly across rounds.
-aspect = None  # Initial resolution_y / resolution_x, preserved when switching width across rounds.
+other = None  # Folder, width and samples when farm wants others than this Blender was started with.
+sizes = {}  # By scene: the picture's size as the script made it, and as it was set here.
 SKIP = {"rna_type", "name_full", "session_uid", "persistent_uid", "users", "tag", "is_evaluated", "original", "filepath", "filepath_raw",
         "select", "show_viewport", "is_editmode", "bound_box", "frame_current", "frame_current_final",
         "frame_subframe", "frame_float", "stamp_note_text", "is_updated", "is_updated_data", "use_crop_to_border",
@@ -43,34 +42,52 @@ def span(text):
         yield from range(int(a), int(b or a) + 1, int(step or 1))
 
 
-def _mute_viewport():
-    """Headless renders never use the viewport depsgraph; muting viewport modifiers avoids evaluating them twice."""
-    if not bpy.app.background:
-        return
+def rest():
+    """Turns modifiers off outside the render, which has its own copy of the scene. Otherwise every frame_set works them
+    out a second time for nobody. Things with a simulation keep all of theirs, because the render takes over what was
+    worked out here."""
     for o in bpy.data.objects:
+        if any(m.type in UNSURE | {"COLLISION", "SURFACE"} for m in o.modifiers):
+            continue
         for m in o.modifiers:
-            if m.show_viewport and m.type not in ("ARMATURE", "NODES"):
+            if m.show_viewport and m.type != "ARMATURE":
                 m.show_viewport = False
 
 
+def fit(scene):
+    """Gives the picture the size that farm wants, in the shape the script gave it, once or on every frame."""
+    r = scene.render
+    full, ours = sizes.get(scene.name, (None, None))
+    if (r.resolution_x, r.resolution_y) != ours:
+        full = r.resolution_x, r.resolution_y
+    share = other[1] / int(sys.argv[-3])
+    ours = full if share == 1 else tuple(round(n * share / 2) * 2 for n in full)
+    sizes[scene.name] = full, ours
+    r.resolution_x, r.resolution_y = ours
+
+
 def asked(text):
-    global job, override
-    _mute_viewport()
+    """Measure shapes before the loop: in it, an evaluated mesh comes without most of its modifiers."""
+    global job, other
+    if bpy.app.background:
+        rest()
     if text != "farm":
         yield from span(text)
         return
     while True:
         tell("ready")
         while True:
-            line = sys.stdin.readline().split()
+            line = sys.stdin.readline().rstrip("\n")
             if not line:
                 return
-            if line[0] == "SET":
-                override = line[1], int(line[2]), int(line[3])
-                continue
-            break
-        f, mark, *box = line
+            if not line.startswith("SET "):
+                break
+            _, size, samples, folder = line.split(" ", 3)
+            other = folder, int(size), int(samples)
+        f, mark, *box = line.split()
         job = mark, [float(v) for v in box]
+        if other:
+            fit(bpy.context.scene)  # Before the script poses the frame, because it may look at the size.
         yield int(f)
 
 
@@ -81,20 +98,12 @@ def tell(words):
 
 
 def draw(scene, folder, f):
-    global last, base_asked, aspect
-    r = scene.render
-    if aspect is None:
-        aspect = r.resolution_y / r.resolution_x
-        base_asked = float(sys.argv[-2]) if job else float(scene.cycles.samples)
-    saved_samples = scene.cycles.samples
-    if override:
-        folder, size, samples = override
-        os.makedirs(folder, exist_ok=True)
-        if r.resolution_x != size:
-            r.resolution_x = size
-            r.resolution_y = round(size * aspect / 2) * 2
-        if samples != base_asked:
-            scene.cycles.samples = max(1, round(saved_samples * samples / base_asked))
+    global last
+    r, own = scene.render, scene.cycles.samples
+    if other:
+        folder, _, samples = other
+        fit(scene)
+        scene.cycles.samples = max(1, round(own * samples / float(sys.argv[-2])))
     if job:
         known, box = job
         if known == ".":
@@ -102,7 +111,7 @@ def draw(scene, folder, f):
         else:
             now = mark(scene)
             if now == known:
-                scene.cycles.samples = saved_samples
+                scene.cycles.samples = own
                 tell(f"same {f} {now}")
                 return
         r.use_border = bool(box)
@@ -116,7 +125,7 @@ def draw(scene, folder, f):
     last = scene.cycles.samples
     bpy.ops.render.render(write_still=True)
     r.use_persistent_data = keep
-    scene.cycles.samples = saved_samples
+    scene.cycles.samples = own
     os.replace(bpy.path.abspath(r.filepath), f"{folder}/{f:04d}.png")
     if job:
         tell(f"done {f} {now} {time.time() - began:.2f}")
@@ -129,7 +138,7 @@ def mark(scene):
     bpy.context.view_layer.update()  # A thing placed after frame_set still has its old matrix.
     look = Look()
     look.words += bpy.app.version_string, scene.frame_float
-    asked = float(override[2]) if override else float(sys.argv[-2])  # A final has more pixels and maybe samples than its draft, and still the same mark.
+    asked = other[2] if other else float(sys.argv[-2])  # A final has more pixels and maybe samples than its draft, and still the same mark.
     look.numbers += round(scene.render.resolution_y / scene.render.resolution_x, 2), scene.cycles.samples / asked
     for part in (scene.render, scene.cycles, scene.cycles_curves, scene.eevee, scene.view_settings, scene.display_settings, *scene.view_layers):
         look.dig(part)
@@ -303,10 +312,15 @@ class Look:
             self.pulled.add(o)
             self.moves(o)
             self.moves(o.data)
+            if o.parent_type.startswith("VERTEX"):
+                self.link(o.parent)  # Carried by its surface, so by its shape too.
             for c in (*o.constraints, *(c for b in (o.pose.bones if o.pose else ()) for c in b.constraints)):
                 self.own(c)
                 for t in (c, *getattr(c, "targets", ())):
-                    self.pull(getattr(t, "target", None))
+                    target = getattr(t, "target", None)
+                    if target and target.type == "MESH" and (c.type == "SHRINKWRAP" or getattr(t, "subtarget", "")):
+                        self.link(target)
+                    self.pull(target)
             o = o.parent
 
     def tree(self, tree):

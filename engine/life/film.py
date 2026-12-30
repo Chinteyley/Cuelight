@@ -21,22 +21,25 @@ def read_png(p):
 
 
 def pngs(path):
-    """Sorted {frame_number: Path} for a folder of 0000.png."""
+    """{number: file} for a folder of 0000.png, in order"""
     if not path.exists():
         raise SystemExit(f"{path} isn't there")
-    found = dict(sorted((int(p.stem), p) for p in path.glob("*.png") if p.stem.isdigit()))
-    if not found:
+    files = sorted((int(p.stem), p) for p in path.glob("*.png") if p.stem.isdigit())
+    if not files:
         raise SystemExit(f"{path}: no frames")
-    return found
+    for (n, one), (m, two) in zip(files, files[1:]):
+        if n == m:
+            raise SystemExit(f"{path}: {one.name} and {two.name} are both frame {n}")
+    return dict(files)
 
 
 def frames(path, pick=None):
-    """(number, picture) for every frame, in order"""
+    """(number, picture) for every frame, in order. From a folder only the ones that `pick` wants, because reading takes the time"""
     path, n = Path(path), None
     if not path.exists():
         raise SystemExit(f"{path} isn't there")
     if path.is_dir():
-        for n, p in sorted((int(p.stem), p) for p in path.glob("*.png") if p.stem.isdigit()):
+        for n, p in pngs(path).items():
             if pick is None or pick(n):
                 yield n, read_png(p)
     else:
