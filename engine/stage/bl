@@ -3,7 +3,7 @@
 # Callers take turns: whoever queues sixteen jobs at once gets one slot, then lets the others by.
 # The second slot opens only while enough memory is free.
 # Left alone, Cycles takes half of the memory it thinks is free, and the whole Mac swaps.
-export CYCLES_CONCURRENT_STATES_MAX="${CYCLES_CONCURRENT_STATES_MAX:-4194304}"
+export CYCLES_CONCURRENT_STATES_MAX="${CYCLES_CONCURRENT_STATES_MAX:-2097152}"
 queue=/tmp/cuelight-blender-turns
 mkdir -p "$queue"
 caller=$(($(ps -o pgid= -p $$)))
