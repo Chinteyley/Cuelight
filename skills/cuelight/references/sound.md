@@ -86,7 +86,7 @@ A lead line is a motif: 3–5 notes, repeated and varied. Land its highest note 
 ## Arc
 
 - **Opening:** the first 2 s are heard. A cue, a bed, or the music reaches within 3 LU of the film's level on the hook, so a muted-then-unmuted viewer hears something right away.
-- **Peak:** the product at its most capable lands on the loudest bars, on a downbeat. Lift into it with a section change (for example `groove` → `drive`), a chord change, or a held breath before it (`editing.md` §4: drop the music before the reveal).
+- **Peak:** the product at its most capable lands on the loudest bars, on a downbeat. Lift into it with a section change (for example `groove` → `drive`), a chord change, or a held breath before it (`editing.md` §4: pull the music back before the reveal).
 - **Declare it:** `treatment.payoffShape` is `lift`, `release` or `hold`, and `cue qa` checks the score stems (not the whole mix) for that shape on the payoff.
 - **Release:** a film whose payoff is relief (calm, sleep, a burden lifted) can drop out of its loudest bars onto the peak instead. Put a cue on that downbeat so the moment is still heard.
 - **Lockup:** the closing lockup lands on the final downbeat. The picture holds through the ring-out: at most 4 s, with the name at rest for at least 2 s. A fade only starts after the last beat, never over a beat.
@@ -149,7 +149,7 @@ Most X launches stay **text-first**: the feed autoplays muted, and fast type rea
 | Hackathon and demo cuts over ~40 s, where judges listen | 20–30 s X launches with fewer than about 12 words of copy |
 | Founder or human-story films, where tone is the point | Fast kinetic proof, where the UI does the talking |
 | Voice, audio, or AI-assistant products: the voice *is* the product | Films whose rhythm comes from cuts and foley |
-| Explaining a mechanism needs more than ~15 words | Anything that reads fine muted |
+| Explaining a mechanism needs more than ~15 words | Mascot and joke films, and anything that reads fine muted |
 
 ### What a line says
 
@@ -172,6 +172,8 @@ Read the script without the picture: it should sound like a person talking about
 `cue lint` warns when a line opens like an announcer, and when at least 80% of its words are already on screen while it plays ("eight" matches "8"). It skips the line's own caption (`visual.kind: "caption"`, or `visual.text` on the voice event itself) and one-word lines.
 
 ### Producing it
+
+**One line first.** Play it over the draft for the owner before making the rest.
 
 **Always burn in captions when there's voice.** Most viewers start muted, and the captions are copy (`type.md`).
 

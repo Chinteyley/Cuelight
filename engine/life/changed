@@ -1,0 +1,4 @@
+#!/bin/bash
+# changed <new> <old> [--allow 100-160] [--out sheet.jpg]: what a repair really changed, and which frames are missing. Films or folders of 0000.png. See skills/cuelight/references/life.md.
+here=$(cd "$(dirname "$0")" && pwd)
+exec uv run -q --no-project --with numpy --with opencv-python-headless python "$here/changed.py" "$@"

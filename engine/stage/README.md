@@ -26,7 +26,13 @@ farm <scene.py> <out folder> <frames>            900 wide, 4 samples, in <out>
 The script is any Blender scene that takes `<out folder> <width> <samples> <frames>` and loops like this:
 
 ```python
+import os, sys, bpy
+sys.path.insert(0, os.path.join(os.getcwd(), "engine/stage"))   # a farm starts in the repo's folder on every Mac
 import frames                        # engine/stage/frames.py
+folder, width, samples, spec = sys.argv[sys.argv.index("--") + 1:]
+prefs = bpy.context.preferences.addons["cycles"].preferences     # Blender starts with factory settings: without this Cycles draws on the CPU
+prefs.compute_device_type = "METAL"; prefs.get_devices()
+...                                  # scene, its size from width, cycles.device = "GPU", cycles.samples = int(samples)
 for f in frames.asked(spec):
     ...                              # pose the scene for f, frame_set included
     frames.draw(scene, folder, f)

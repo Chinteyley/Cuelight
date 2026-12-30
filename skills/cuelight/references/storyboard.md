@@ -12,6 +12,12 @@ Built to stop a stranger's thumb, trigger emotion or delight, and make the brand
 4. **Act IV — The Climax / Rewatch Hook (4–6 s):** Land the emotional payoff, visual surprise, or interactive twist that rewards rewatching and sharing.
 5. **Act V — The Brand Close (2.5–4.0 s):** Clean, unmistakable brand lockup + one sharp line that resolves cleanly into the loop.
 
+### Stories without words
+
+A character film is watched muted, so one picture has to hold three things: what he wants, what stops him, and him failing. Put the camera where the goal and the obstacle are both visible; the staging that did this scored clear 8 of 10 where two others got 5 to 7.
+
+Then show ten stills to somebody who knows nothing and ask: **"Why doesn't he just...?"** Close every easy way out they name, or change the obstacle. Do this on drawings or rough stills, before any set is built.
+
 ## Branch B: Product Proof / Demo Narrative
 
 Built for developer tools, SaaS launches, and hackathon demos where real product output is the proof (**22–38 s**):
