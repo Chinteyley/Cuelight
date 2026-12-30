@@ -45,7 +45,8 @@ for f in frames.asked(spec):
 - A final that doesn't fit its draft is drawn again, because Blender can leave things out when memory runs short.
 - Geometry nodes, cloth, soft bodies, fluid, particles, dynamic paint, multires and strips in the sequencer always count as changed.
 - The frames come in any order, two Blenders share them. So set everything a frame shows each time: what is left from another frame gives another picture and another mark.
-- Up to two Blenders draw on each Mac, the second only while enough memory is free. While someone else waits in `bl`, this Mac's farm gives one of them up after 90 s and queues again for it, and its last one after 5 minutes. So a still gets in between.
+- Up to two Blenders draw on each Mac, the second only while enough memory is free. `bl` sets `CYCLES_CONCURRENT_STATES_MAX=2000000` by default (override via the environment) so two Metal renders fit in memory without crowding each other. While someone else waits in `bl`, this Mac's farm gives one of them up after 90 s and queues again for it, and its last one after 5 minutes. So a still gets in between.
+- `farm` keeps each Mac's Blender workers open from the draft round into the final round and any retries (re-targeting them with `SET <folder> <width> <samples>`), restarting them only if input files changed during the draft. In headless runs `frames.asked()` mutes viewport-only modifiers (`show_viewport = False`, leaving armatures and geometry nodes alone) so `frame_set()` skips work only the viewport uses. On `--whole` runs, finished frames skip a second `mark()` pass when inputs did not change and hard-link into place when on the same volume.
 
 `cue-stage` doesn't use it yet.
 
