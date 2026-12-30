@@ -46,6 +46,9 @@ for f in frames.asked(spec):
 - Geometry nodes, cloth, soft bodies, fluid, particles, dynamic paint, multires and strips in the sequencer always count as changed.
 - The frames come in any order, two Blenders share them. So set everything a frame shows each time: what is left from another frame gives another picture and another mark.
 - Up to two Blenders draw on each Mac, the second only while enough memory is free. While someone else waits in `bl`, this Mac's farm gives one of them up after 90 s and queues again for it, and its last one after 5 minutes. So a still gets in between.
+- Cycles takes half of the memory it thinks is free, so `bl` holds it to `CYCLES_CONCURRENT_STATES_MAX=2097152`, and two renders fit side by side. Set that yourself for another limit.
+- The Blenders that drew the draft go on with the finals, so a scene is built once per Blender, with the final's width and samples. Only a file edited in between makes `farm` start new ones.
+- Measure shapes before the loop. In it, `frames.asked` has most modifiers turned off outside the render, so an evaluated mesh, a ray cast or `dimensions` gives the bare shape. Armatures stay on, and everything on a thing with geometry nodes or a simulation. If a script has to measure in the loop, it turns `show_viewport` on again for the modifiers it needs, as that is not part of a mark.
 
 `cue-stage` doesn't use it yet.
 

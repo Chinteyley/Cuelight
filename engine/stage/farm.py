@@ -113,17 +113,49 @@ def machines(here):
     return macs
 
 
+def close_pool(pool):
+    """Ends the Blenders kept from the last round, which gives their turns in `bl` back."""
+    for p, _, _ in pool.values():
+        try:
+            p.stdin.close()
+        except OSError:
+            pass
+    for p, _, _ in pool.values():
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):  # Gone, or just going.
+                pass
+    pool.clear()
+
+
+def chunk(fs, n_macs):
+    """Contiguous runs sized to stay inside shots while still balancing across all Macs."""
+    if not fs:
+        return []
+    step = max(1, min(64, math.ceil(len(fs) / (n_macs * 2))))
+    return [(None, fs[i:i + step]) for i in range(0, len(fs), step)]
+
+
 class Round:
-    """Runs of frames that share one part of the picture. Each Mac works through a run, then takes the next."""
+    """Runs of frames that share one part of the picture. Each Mac works through a run, then takes the next.
+
+    `start` is the folder, width and samples every Blender is started with, whatever this round draws. They are the
+    final's, so that its size and quality are what the scene script makes of them, and a draft is a smaller one of it.
+    With `keep`, Blenders that are free at the end wait in `pool` for the next round. As long as `untouched()`, they show
+    the scene of the draft, so no frame's mark is read a second time."""
     stopped = False  # Someone wants farm to end. Only looked at between frames, so that nothing breaks off while it is written down.
 
-    def __init__(self, macs, script, folder, size, samples, runs, marks):
+    def __init__(self, macs, script, start, folder, size, samples, runs, marks, pool, keep=False, untouched=lambda: False):
         self.lock, self.runs, self.marks = threading.Lock(), [[box, list(fs)] for box, fs in runs], marks
         self.now, self.drawn, self.same, self.errors = {}, {}, {}, {}
         self.crew, self.awake = {}, set()
         self.busy, self.took, self.twice = {}, [], set()
         self.lent, self.shut, self.lost = 0, False, set()
-        self.args, self.macs, self.folder = (script, folder, size, samples), macs, folder
+        self.script, self.start, self.want, self.macs, self.folder = script, start, (folder, size, samples), macs, folder
+        self.pool, self.keep, self.untouched, self.sure = pool, keep, untouched, untouched()
         self.total = sum(len(fs) for _, fs in runs)
 
     def go(self):
@@ -139,13 +171,27 @@ class Round:
         finally:
             with self.lock:
                 self.shut = True
-            for mac, p in self.crew.items():
+            keep, ended = self.keep and not Round.stopped and self.over(), set()
+            for mac, p in list(self.crew.items()):
+                if keep and p in self.awake and mac not in self.busy:
+                    continue
+                ended.add(p)
                 try:
                     p.stdin.close()
                 except OSError:  # It is gone, and the last words to it never left.
                     pass
                 if p.poll() is None and (p not in self.awake or mac in self.busy):  # Waiting for its turn, or on a frame someone else made.
-                    os.killpg(p.pid, signal.SIGKILL if p in self.awake else signal.SIGTERM)
+                    try:
+                        os.killpg(p.pid, signal.SIGKILL if p in self.awake else signal.SIGTERM)
+                    except (ProcessLookupError, PermissionError):  # Gone, or just going.
+                        pass
+            if keep:
+                until = time.time() + 5
+                for t in crew:
+                    t.join(max(0, until - time.time()))
+                with self.lock:
+                    for mac in [m for m, (p, _, _) in self.pool.items() if p in ended]:
+                        del self.pool[mac]
             self.lost = {f for f, (_, who) in self.drawn.items() if who.host}
             try:
                 for mac in self.macs:
@@ -221,9 +267,43 @@ class Round:
         with self.lock:
             if self.shut or self.over():
                 return False
-            self.crew[mac] = p = subprocess.Popen(mac.command(*self.args), cwd=REPO, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                                  stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
-        doing, tail, since = None, [], None
+            p, draws, since = self.pool.pop(mac, (None, self.start, None))
+            waits = p and p.poll() is None
+            if waits:
+                self.awake.add(p)
+            else:
+                draws, since = self.start, None
+                p = subprocess.Popen(mac.command(self.script, *self.start), cwd=REPO, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
+            self.crew[mac] = p
+        doing, tail = None, []
+
+        def give():
+            """The next frame for this Blender, or its place in the pool. False if there is no frame left."""
+            nonlocal doing, draws
+            while not (doing := self.next(mac)) and not self.over() and not self.shut:
+                time.sleep(0.1)  # Another Blender may stop, and its frames come back.
+            if not doing:
+                if self.keep:
+                    with self.lock:
+                        self.pool[mac] = p, draws, since
+                return False
+            f, box = doing
+            with self.lock:
+                self.busy[mac] = f, box, time.time()
+            words = f"{f} {'.' if self.sure else self.marks.get(f, '-')} {' '.join(f'{v:.5f}' for v in box or ())}\n"
+            if draws != self.want:
+                folder, size, samples = draws = self.want
+                words = f"SET {size} {samples} {rel(folder)}\n{words}"
+            p.stdin.write(words)
+            return True
+
+        if waits:
+            try:
+                if not give():
+                    return False
+            except OSError:  # It died between the rounds. Its silence ends the loop below, and the frame goes back.
+                pass
         for line in p.stdout:
             word = line.split()
             if word[:1] != ["FARM"]:
@@ -241,18 +321,16 @@ class Round:
                         left = self.now.pop(mac, None)
                         self.runs[:0] = [left] if left and left[1] else []
                     return True
-                while not (doing := self.next(mac)) and not self.over():
-                    time.sleep(0.1)  # Another Blender may stop, and its frames come back.
-                if not doing:
-                    return
-                f, box = doing
-                with self.lock:
-                    self.busy[mac] = f, box, time.time()
                 try:
-                    p.stdin.write(f"{f} {self.marks.get(f, '-')} {' '.join(f'{v:.5f}' for v in box or ())}\n")
+                    if not give():
+                        return False
                 except OSError:  # It died while it had nothing to do.
                     break
             else:
+                if word[3] == "." and self.sure and not self.untouched():
+                    self.sure = False
+                if word[3] == "." and not self.sure:
+                    word[3] = "?"  # Nobody knows whether this frame still showed the scene of its draft.
                 with self.lock:
                     f = int(word[2])
                     self.took.append(time.time() - self.busy.pop(mac)[2])
@@ -472,70 +550,80 @@ def main():
 
     marks = {f: known["draft"][str(f)] for f in todo if str(f) in known["draft"] and (drafts / f"{f:04d}.png").exists()}
     print(f"draft: {len(todo)} frames", flush=True)
-    runs = [(None, todo[i:i + 12]) for i in range(0, len(todo), 12)]
-    small = Round(macs, script, drafts, *SMALL, runs, marks)
+    workers = {}
     try:
-        small.go()
-    finally:
-        swapped = any(p.suffix.lower() in PICTURES for p in edited(before, dates()))
-        known["draft"].update({str(f): "-" if swapped else m for f, (m, _) in small.drawn.items() if (drafts / f"{f:04d}.png").exists()})
-        for f in small.lost:  # The old draft may lie there, or already the new one.
-            known["draft"].pop(str(f), None)
-        save()
-    if a.draft:
-        print(f"{drafts} in {time.time() - began:.0f} s")
-        again(before, dates())
-        return
+        start = raw, a.size, a.samples
+        small = Round(macs, script, start, drafts, *SMALL, chunk(todo, len(macs)), marks, workers, keep=not a.draft)
+        try:
+            small.go()
+        finally:
+            swapped = any(p.suffix.lower() in PICTURES for p in edited(before, dates()))
+            known["draft"].update({str(f): "-" if swapped else m for f, (m, _) in small.drawn.items() if (drafts / f"{f:04d}.png").exists()})
+            for f in small.lost:  # The old draft may lie there, or already the new one.
+                known["draft"].pop(str(f), None)
+            save()
+        if a.draft:
+            print(f"{drafts} in {time.time() - began:.0f} s")
+            again(before, dates())
+            return
 
-    kind = f"{a.size}x{a.samples}"
-    want = {f: f"{kind} {known['draft'][str(f)]}" for f in todo}
-    fresh = {int(f) for f, m in known["final"].items() if m.startswith(kind + " ") and (out / f"{int(f):04d}.png").exists()
-             and (seen / f"{int(f):04d}.png").exists()}
-    there = {f: m if a.whole else m.removesuffix(JOINED) for f, m in known["final"].items()}
-    dirty = [f for f in todo if f not in fresh or there[str(f)] != want[f] or known["draft"][str(f)] == "-"]
-    if not dirty:
-        print(f"nothing changed, {time.time() - began:.0f} s")
-        again(before, dates())
-        return
-    seen.mkdir(exist_ok=True)
-    look = lambda d, fs: dict(zip(fs, pool.map(lambda f: tiled(load(d / f"{f:04d}.png")), fs)))
-    with ThreadPoolExecutor() as pool:
-        now, then = look(drafts, dirty), look(seen, sorted(fresh))
-    whole, runs, cost = (dirty, [], len(dirty)) if a.whole else plan(dirty, now, then)
-    small = load(drafts / f"{dirty[0]:04d}.png")
-    def border(box):  # Blender counts from the bottom and cuts off fractions, and one pixel more is another size.
-        x0, y0, x1, y1 = share(box, small)
-        return [min(1, v + 1e-4) if v else 0 for v in (x0, 1 - y1, x1, 1 - y0)]
-    parts = [(border(box), list(fs)) for box, fs in runs if box]
-    print(f"final: {len(whole)} whole, {sum(len(fs) for _, fs in parts)} in part, "
-          f"{sum(len(fs) for box, fs in runs if not box)} with only the light moved, the work of {cost:.0f}", flush=True)
-    draw = lambda runs: Round(macs, script, raw, a.size, a.samples, runs, {})
-    big = draw([(None, whole[i:i + 12]) for i in range(0, len(whole), 12)] + sorted(parts, key=lambda r: (r[0][2] - r[0][0], r[0][3] - r[0][1], -len(r[1]))))
-    boxes = {f: None for f in whole} | {f: box for box, fs in runs if box for f in fs}
-    check = lambda fs: odd({f: boxes[f] for f in fs}, now, raw, {f: (out, then[f]) for f in fresh})
-    bad = None
-    try:
-        big.go()
-        bad = check(boxes)
-        if bad:
-            print(f"{len(bad)} came out unlike their draft, drawing them again: {bad}", flush=True)
-            more = draw([(boxes[f] and border(boxes[f]), [f]) for f in bad])
-            try:
-                more.go()
-            finally:
-                big.drawn |= more.drawn
-                bad = [f for f in bad if f not in more.drawn]
+        kind = f"{a.size}x{a.samples}"
+        want = {f: f"{kind} {known['draft'][str(f)]}" for f in todo}
+        fresh = {int(f) for f, m in known["final"].items() if m.startswith(kind + " ") and (out / f"{int(f):04d}.png").exists()
+                 and (seen / f"{int(f):04d}.png").exists()}
+        there = {f: m if a.whole else m.removesuffix(JOINED) for f, m in known["final"].items()}
+        dirty = [f for f in todo if f not in fresh or there[str(f)] != want[f] or known["draft"][str(f)] == "-"]
+        if not dirty:
+            print(f"nothing changed, {time.time() - began:.0f} s")
+            again(before, dates())
+            return
+        if edited(before, dates()):
+            close_pool(workers)  # They have read the old files.
+        seen.mkdir(exist_ok=True)
+        look = lambda d, fs: dict(zip(fs, pool.map(lambda f: tiled(load(d / f"{f:04d}.png")), fs)))
+        dirty_set = set(dirty)
+        need_seen = [f for f in sorted(fresh) if (f not in dirty_set or len(dirty) == 1) and any(abs(f - k) < 4 for k in dirty)] if a.whole else sorted(fresh)
+        with ThreadPoolExecutor() as pool:
+            now, then = look(drafts, dirty), look(seen, need_seen)
+        whole, runs, cost = (dirty, [], len(dirty)) if a.whole else plan(dirty, now, then)
+        small = load(drafts / f"{dirty[0]:04d}.png")
+        def border(box):  # Blender counts from the bottom and cuts off fractions, and one pixel more is another size.
+            x0, y0, x1, y1 = share(box, small)
+            return [min(1, v + 1e-4) if v else 0 for v in (x0, 1 - y1, x1, 1 - y0)]
+        parts = [(border(box), list(fs)) for box, fs in runs if box]
+        print(f"final: {len(whole)} whole, {sum(len(fs) for _, fs in parts)} in part, "
+              f"{sum(len(fs) for box, fs in runs if not box)} with only the light moved, the work of {cost:.0f}", flush=True)
+        draw = lambda runs: Round(macs, script, start, *start, runs, {}, workers, untouched=lambda: dates() == before)
+        big = draw(chunk(whole, len(macs)) + sorted(parts, key=lambda r: (r[0][2] - r[0][0], r[0][3] - r[0][1], -len(r[1]))))
+        boxes = {f: None for f in whole} | {f: box for box, fs in runs if box for f in fs}
+        check = lambda fs: odd({f: boxes[f] for f in fs}, now, raw, {f: (out, then[f]) for f in then})
+        bad = None
+        try:
+            big.go()
+            bad = check(boxes)
+            if bad:
+                print(f"{len(bad)} came out unlike their draft, drawing them again: {bad}", flush=True)
+                close_pool(workers)  # A Blender that has read the scene anew, not the one that got it wrong.
+                more = draw([(boxes[f] and border(boxes[f]), [f]) for f in bad])
+                try:
+                    more.go()
+                finally:
+                    big.drawn |= more.drawn
+                    bad = [f for f in bad if f not in more.drawn]
+        finally:
+            close_pool(workers)
+            done = {f for f in big.drawn if (raw / f"{f:04d}.png").exists()}
+            if bad is None:  # Stopped before anyone looked at them, and one alone has nothing to be compared with.
+                bad = check(done) if len(done) > 1 else done
+            done -= set(bad)
+            made = finish(out, seen, raw, drafts, whole, runs, done)
+            after = dates()
+            late = {f for f, (m, _) in big.drawn.items() if after != before and m not in (".", known["draft"][str(f)])}  # Not the scene of their draft.
+            late |= {f for _, fs in runs for f, base in fs.items() if base in late}
+            known["final"].update({str(f): "" if f in late else want[f] + JOINED * (f not in whole) for f in made})
+            save()
     finally:
-        done = {f for f in big.drawn if (raw / f"{f:04d}.png").exists()}
-        if bad is None:  # Stopped before anyone looked at them, and one alone has nothing to be compared with.
-            bad = check(done) if len(done) > 1 else done
-        done -= set(bad)
-        made = finish(out, seen, raw, drafts, whole, runs, done)
-        after = dates()
-        late = {f for f, (m, _) in big.drawn.items() if after != before and m != known["draft"][str(f)]}  # Not the scene of their draft.
-        late |= {f for _, fs in runs for f, base in fs.items() if base in late}
-        known["final"].update({str(f): "" if f in late else want[f] + JOINED * (f not in whole) for f in made})
-        save()
+        close_pool(workers)
     (out / "changed.txt").write_text(",".join(map(str, dirty)))
     print(f"{out} in {time.time() - began:.0f} s")
     again(before, after)

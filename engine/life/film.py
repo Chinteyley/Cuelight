@@ -6,24 +6,42 @@ from pathlib import Path
 import cv2
 
 
-def frames(path):
-    """(number, picture) for every frame, in order"""
+def read_png(p):
+    im = cv2.imread(str(p), cv2.IMREAD_UNCHANGED)
+    if im is None:
+        raise SystemExit(f"{p}: not a whole picture")
+    if im.dtype != "uint8":
+        im = (im / 257).round().astype("uint8")
+    if im.ndim == 2:
+        im = cv2.cvtColor(im, cv2.COLOR_GRAY2BGR)
+    if im.shape[2] == 4:  # What is clear shows as middle grey, so that a changed outline is seen.
+        k = im[..., 3:] / 255
+        im = (im[..., :3] * k + 128 * (1 - k)).round().astype("uint8")
+    return im
+
+
+def pngs(path):
+    """{number: file} for a folder of 0000.png, in order"""
+    if not path.exists():
+        raise SystemExit(f"{path} isn't there")
+    files = sorted((int(p.stem), p) for p in path.glob("*.png") if p.stem.isdigit())
+    if not files:
+        raise SystemExit(f"{path}: no frames")
+    for (n, one), (m, two) in zip(files, files[1:]):
+        if n == m:
+            raise SystemExit(f"{path}: {one.name} and {two.name} are both frame {n}")
+    return dict(files)
+
+
+def frames(path, pick=None):
+    """(number, picture) for every frame, in order. From a folder only the ones that `pick` wants, because reading takes the time"""
     path, n = Path(path), None
     if not path.exists():
         raise SystemExit(f"{path} isn't there")
     if path.is_dir():
-        for n, p in sorted((int(p.stem), p) for p in path.glob("*.png") if p.stem.isdigit()):
-            im = cv2.imread(str(p), cv2.IMREAD_UNCHANGED)
-            if im is None:
-                raise SystemExit(f"{p}: not a whole picture")
-            if im.dtype != "uint8":
-                im = (im / 257).round().astype("uint8")
-            if im.ndim == 2:
-                im = cv2.cvtColor(im, cv2.COLOR_GRAY2BGR)
-            if im.shape[2] == 4:  # What is clear shows as middle grey, so that a changed outline is seen.
-                k = im[..., 3:] / 255
-                im = (im[..., :3] * k + 128 * (1 - k)).round().astype("uint8")
-            yield n, im
+        for n, p in pngs(path).items():
+            if pick is None or pick(n):
+                yield n, read_png(p)
     else:
         film = cv2.VideoCapture(str(path))
         while (got := film.read())[0]:
