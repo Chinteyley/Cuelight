@@ -1,0 +1,4 @@
+#!/bin/bash
+# pause <film.mp4 or folder of 0000.png> <new-folder> [--every 12] [--also 120,130-136]: big stills to look for flaws in, three a page. See skills/cuelight/references/life.md.
+here=$(cd "$(dirname "$0")" && pwd)
+exec uv run -q --no-project --with numpy --with opencv-python-headless python "$here/pause.py" "$@"

@@ -1,6 +1,6 @@
 # Capturing the product
 
-The product's own run is the film's evidence (`storyboard.md` Branch B). Capture it so it reads at the film's size, plays at the film's rate, and shows every word it needs. 
+The product's own run is the film's evidence (`storyboard.md` Branch B), and a brand or mascot film that shows a screen shows the real one too, however good an invented card looks. Capture it so it reads at the film's size, plays at the film's rate, and shows every word it needs.
 
 ## Size it at the capture
 
@@ -36,6 +36,10 @@ mkdir -p clips && ffmpeg -framerate 60 -i work/cap/f%05d.png -vf "scale=trunc(iw
 ```
 
 The clock drives `Date`, timers and `requestAnimationFrame`. CSS animations and transitions, and responses arriving over the network, keep real time, so a live run is screen-recorded and re-encoded as above.
+
+## An app you have the code of
+
+Work on a copy of the branch that is live. Run it on a simulator against a small fake server with a made-up customer, never against real accounts, and hide what a stranger shouldn't see. Photograph the screen and use the same one in every film of the series. Leave out what the app can't do on the day the film goes out. Inside a Blender shot it goes on with `stage.md`, "A screen inside the shot".
 
 ## Check its edges
 

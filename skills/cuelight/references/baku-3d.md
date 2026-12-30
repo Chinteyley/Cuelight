@@ -1,6 +1,6 @@
 # Baku 3D Engine (Headless Blender 5.3 + Psychoscript)
 
-New films get their 3D from the studio's own path tracer (`native.md`, "3D"): no Blender, one process, and the shot sits in the scene. Use **Baku** (`ba` CLI + `cue baku`) for a browser film, or for what the path tracer can't do: characters and rigs, cloth, smoke and fluids, or an existing `.blend`. A native film can place a Baku clip with `draw.Stage.footage`.
+New films get their 3D from the studio's own path tracer (`native.md`, "3D"): no Blender, one process, and the shot sits in the scene. Use **Baku** (`ba` CLI + `cue baku`) for a browser film, or for what the path tracer can't do: smoke, fluids, or an existing `.blend`. A character that acts in Blender goes through `engine/stage` (`stage.md`). A native film can place a Baku clip with `draw.Stage.footage`.
 
 ## 0. Built-in Reusable Stage Kit (`stage-kit.js`)
 
@@ -53,7 +53,7 @@ In a native film `Scene.rig` follows these rules already (`native.md`, "3D"). Th
 
 - **Light comes from the scene.** Name each light's source: a window, a lamp, a screen, the sky. A light with no source goes.
 - **Large and soft first.** Start with one big area light (`addAreaLight`, `sizeX` and `sizeY` at least as wide as the subject). Add a small hard light only when the story has one, such as sun through blinds.
-- **One side is dark.** Light from the side and a little behind, never from the camera, and leave the far side 2 to 4 stops down. Filling it in is what makes a shot flat. The wall behind falls off into shade too.
+- **One side is dark.** Light from the side and a little behind, never from the camera, and leave the far side 2 to 4 stops down. Filling it in is what makes a shot flat. The wall behind falls off into shade too. A mascot's face is the exception: it gets a soft light of its own, so that both eyes and the outline read at 100 px and a light character stays light.
 - **Lights and highlights hold still** unless something visible moves them: the object turns, a door opens, a car passes. No highlight sweeps.
 - **Bloom is off.** Turn it on only when the shot has a real glowing source (a neon sign, a flame, a screen in the dark): `initStudioScene({ bloom: true })`. Keep `bloomThreshold >= 2.2`, `bloomSize <= 0.4`, `bloomStrength <= 0.5`; `cue lint` warns with file and line past those.
 - **Exposure:** the subject sits a little above middle grey, white things keep their shape, and only lamps burn out. Check a still with `world.zones`.

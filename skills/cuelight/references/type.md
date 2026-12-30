@@ -45,7 +45,7 @@ Between its rest and its exit, a line keeps one opacity and the same outlines. I
 
 ## Choosing the face
 
-The brand's own family comes first, from its site's CSS. Without one, the treatment's type voice picks the face: a neo-grotesk reads neutral and exact, a humanist sans warm, a geometric sans friendly, a serif editorial, a mono technical, a condensed display loud, a rounded face soft. A product in two languages takes a family that sets both scripts (for example Kantumruy Pro or Noto Sans Khmer beside Latin).
+The brand's own family comes first: find the font file in its app or site, name it and its licence in the treatment, and ask the owner when it isn't an open one. It goes on signs, props and 3D letters too, a little heavier than on screen; check from the farthest camera that the holes in `e` and `a` stay open. Without a brand family, the treatment's type voice picks the face: a neo-grotesk reads neutral and exact, a humanist sans warm, a geometric sans friendly, a serif editorial, a mono technical, a condensed display loud, a rounded face soft. For a product in two languages, ask the owner: one in the picture and the other in the post text is the calmer default. For both in the picture, take a family that sets both scripts (Noto has one for nearly every script).
 
 - Put the font files in `assets/fonts/` (`.ttf`, `.otf` or `.woff2`) and use them by family name: `font("Kantumruy Pro", 96.0, weight: 700.0)`. Keep the OFL license beside them.
 - Check the hook snapshot for fallback glyphs (a serif `g`, or wrong digit shapes). A missing family stops the render, but a face without the script you set borrows another one silently.

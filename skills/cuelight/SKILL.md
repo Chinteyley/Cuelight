@@ -1,6 +1,6 @@
 ---
 name: cuelight
-description: "Drop-in viral video toolkit for X product launches, hackathon demo videos, cold-open UI proofs, 3D hardware drops, and soulful brand films. One native `cue` CLI does it all on the GPU: 2D scenes, path-traced 3D, score and sound design, and QA, locked to one cue sheet. Formerly launch-studio. Use whenever the user drops a project, repo, URL, or screen recording and wants a launch video, hackathon demo, X promo video, showcase film, or AV-sync audit."
+description: "Drop-in viral video toolkit for X product launches, hackathon demo videos, cold-open UI proofs, 3D hardware drops, soulful brand films, and mascot films and series for Reels, TikTok and Facebook. One native `cue` CLI does it all on the GPU: 2D scenes, path-traced 3D, score and sound design, and QA, locked to one cue sheet. Formerly launch-studio. Use whenever the user drops a project, repo, URL, or screen recording and wants a launch video, hackathon demo, X promo video, mascot or character film, showcase film, or AV-sync audit."
 ---
 
 # Cuelight
@@ -23,12 +23,13 @@ Turn any project repo, live URL, or screen recording into a **finished, frame-lo
 | **`hackathon-demo`** | Online hackathon judging, Devpost/YouTube demos, deep technical proof | **16:9 (`1920×1080`)** · **45–90 s** | tempo from the brand | `references/hackathon.md` |
 | **`cold-open`** | Perplexity/v0-style zero-fluff UI proof: switch flips → prompt/action → live output → twist | **4:5** or **16:9** · **24–38 s** | tempo from the brand | `references/x-launch.md` |
 | **`soul`** | Anthropic/OpenAI/Apple-style hand-crafted manifesto, paper/ink/pointillism, poetic drop | **1:1 (`1080×1080`)** · **20–28 s** | slow, often 80–100 BPM | `references/soul.md` |
+| **`mascot`** | A character's joke or small story for a brand's page, alone or as a series | **9:16 (`1080×1920`)** · **20–30 s** | the action sets it, music fitted last | `references/stage.md`, `mascot.md`, `life.md` |
 
 Frame for the destination from the start: X feed, Reels/TikTok 9:16, YouTube 16:9 or an App Store preview, each with its own safe box and limits (`references/platforms.md`).
 
 Use whole-frame BPMs at 60 fps (80, 90, 100, 112.5, 120, 144, 150), picked from the brand and different from the last films (`cue siblings`).
 
-For a new film, run steps 1–6 straight through to the verified `.mp4` and `post-brief.md` without pausing for approval. Write output into `$LAUNCH_HOME/films/<slug>/` (or an explicit `--out` dir) — never pollute the user's project repo unless asked.
+For a new film, run steps 1–6 straight through to the verified `.mp4` and `post-brief.md`; the owner is asked once, to pick a direction (section 1), unless they already named one. Put every other question into that message: a font that isn't open, one language or two, a voice or none. A film that takes hours to draw, or a series, has a second stop: before the first full-size draw the owner says yes to the look (`references/stage.md`, step 5). Write output into `$LAUNCH_HOME/films/<slug>/` (or an explicit `--out` dir) — never pollute the user's project repo unless asked.
 
 ---
 
@@ -46,7 +47,7 @@ If the project needs fresh live-app footage, capture deterministic frames or cle
 
 Run `cue siblings <any film dir>` first. It shows what every film in the studio already used: palette, tempo, key, drums, foley, voice, typeface, accents, ground, layout, cut rhythm, cadence, force, camera and end card. This film should differ on most of those axes unless it's the same product (`references/treatment.md`). Its last line, `studio tells`, names house habits the recent films share (serif headlines, period-ended copy, no voice, payoff at 65–80%, ticking counters, a new picture every frame with everything eased, a name and a line on a plain card); break at least one it names.
 
-Before locking anything, find the film's **direction**: how it moves, what its camera may do, what it is made of and what it never does. Write the facts, about 40 seeds and the directions in one session. Then scaffold the film (section 2; its tempo and palette can still change) and let `cue pitch <film>` show six that really differ, the same three seconds side by side; the owner picks one by number (`references/treatment.md`, "Direction"). The first idea is usually the house style. Then choose the structure archetype, staging grammar and music source that serve that direction.
+Before locking anything, find the film's **direction**: how it moves, what its camera may do, what it is made of and what it never does. Write the facts, about 40 seeds and the directions in one session. Then scaffold the film (section 2; its tempo and palette can still change) and let `cue pitch <film>` show six that really differ, the same three seconds side by side; the owner picks one by number (`references/treatment.md`, "Direction"). A character who acts in Blender is pitched with drawn stills instead, and the chosen idea is written into `direction` by hand. The first idea is usually the house style. Then choose the structure archetype, staging grammar and music source that serve that direction.
 
 Then lock the creative choices:
 1. **The 0–3 s Hook:** Declare the old painful workflow dead, or cold-open straight on an undeniable anomaly/proof (`"1 seat. 2 confirmed buyers. Both tests passed."`). Never open on `"Introducing X"` or a floating logo.
@@ -70,7 +71,7 @@ cue new <slug> --bpm <tempo> --style <palette> --size <1080x1350|1080x1080|1920x
 A film is `cues.json` plus `scene/scene.blood`, a function that paints any moment. **Read `references/native.md` before writing the scene.** It has the loop, a scene to copy, and the traps.
 
 - **2D parts:** `cue parts kit` lists moving type, captions, windows, browsers, phones, terminals, editors, chats, cursor, camera, paper, charts, clocks, cuts and end cards. Look there before drawing something by hand.
-- **3D:** `cue parts world` lists objects, materials, lights and lenses. Shots are path traced on the GPU inside the same render, so an app screen can move from flat 2D onto a real device and back. No Blender.
+- **3D:** `cue parts world` lists objects, materials, lights and lenses. Shots are path traced on the GPU inside the same render, so an app screen can move from flat 2D onto a real device and back. Draw in Blender instead when a shot needs cloth, soft bodies, close grips between characters or a rig that only works there, or when the whole film is one character's story: `references/stage.md`.
 - **Mascots:** a rigged character in a `.glb` jumps, waves, dances and pulls faces on the beat, posed by the scene's code. Give him a part with `role`: he looks, walks, jumps and waves with the weight, delays and planted feet animators key by hand. A real dance, from a motion library or a video, goes on it with `cue act`. Read `references/mascot.md`; it also covers 3D words that letters can be knocked out of.
 
 **Films made for the browser** have `assets/scene.js` and no `scene/`. `cue render` and `cue qa` keep working on them; `references/hyperframes-engine.md` and `references/baku-3d.md` cover that engine. Don't start a new film there.
@@ -159,6 +160,8 @@ cue qa $LAUNCH_HOME/films/<slug>
    - **Siblings:** what this film shares with every other film, flagged `TOO CLOSE` when it shares more than half the axes with another product's film.
 
 `.build/qa.json` holds every finding with its frame and a suggested fix. `cue ship` only takes the exact video and cue sheet that passed, so run QA again after any change.
+
+Then search it as somebody who pauses: `engine/life/pause <film.mp4> <new folder>` lays out a big still every half second, and every page gets its line on a list of what somebody would draw a circle round (`references/life.md`, "Pause on it before the owner does"). A film with a character in it is done when every fault on that list is repaired or accepted by the owner.
 
 Inspect `qa-strip-hook.png`, `qa-strip.png`, `qa-strip-feed.png`, `qa-seams.png`, and `av-report.png` with `Read`.
 - **Seams:** fix any join that carries nothing (no `match`, `carried-motion`, `sound-leads`, or `bridged` tag), any unintended `audio-gap`, and any act change whose picture hasn't changed by the after-frame.

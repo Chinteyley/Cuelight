@@ -41,7 +41,7 @@ Other focus tools:
 
 - **Solo effects test.** Listen to `.build/qa-foley-solo.mp4`, which plays the picture with the effects stem only. Remove any effect that fights the action or marks nothing on screen. Three layered hits on every beat read as noise, not emphasis.
 - **Keep one pulse under uneven cuts.** Cuts can fall unevenly when the score's pulse stays steady. Keep `score.sections` drums continuous across act boundaries unless the drop is the point.
-- **Drop the music before the reveal.** Pull the score down (`drums: "none"`, no chords for a bar) where a real product sound can carry the beat by itself: a switch, a key, a confirm chime. The silence makes the reveal land.
+- **Pull the music back before the reveal,** softer and duller over about half a second (`score.dynamics`), where a real product sound can carry the beat by itself: a switch, a key, a confirm chime. Not to nothing: a hard stop is heard as a mistake (`life.md`, "Quiet").
 - **Sound bridges.** One unbroken sound (`whoosh.long`, `riser`, a held pad) over two or three angles of the same move joins them into one action. The seam tag is `bridged`. An `audio-gap` (a dip of 12 dB or more on the cut) reads as the film being cut off, so make sure it is a breath you meant.
 - **Move the sound with the object.** Pan follows the object's screen position (`audio.pan` from −1 to 1 at the cue's x position).
 - **Reverb only on the tail.** The first hit stays dry and sharp. Foley gets a light room that starts about 19 ms after the attack (`synth.ts`, FDN). Don't stack a `whoosh.long` tail over a click's attack.

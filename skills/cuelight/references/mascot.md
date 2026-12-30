@@ -1,5 +1,7 @@
 # Mascots, moves and words that stand up
 
+The code here is for the studio's own renderer. For a film acted in Blender, `stage.md` has the way of working. "Bend him first" and "Hands, arms and pulling" hold there for everybody, "A part to play" and "Not stiff" only for a soft actor.
+
 Any rigged character in a `.glb` can act in a film: it jumps, waves, dances and pulls faces on the cue sheet's beats, posed by the scene's own code. No clip has to be made elsewhere.
 
 ```blood
@@ -26,7 +28,8 @@ This sits in a scene file with `namespace world`; elsewhere every name starts wi
 - **From Mixamo:** any character converted to `.glb`, with `mixamo(tall)` for the actor.
 - **Any other rig:** say the names, `Actor { tall: 1.8, hips: "Pelvis", chest: "Spine2", head: "Head", arms: ("LArm", "RArm"), ... }`. A name that isn't in the file is answered with those that are.
 - `tall` is its height in the file's own units, `stands` its height in the film in metres: jumps and ears take their time from it. `room` is how far out a raised arm has to go to clear the head: 0.35 for a person, about 1 for a mascot that is mostly head.
-- **Look at the rest pose, a wave and a floss first** (`cue sheet`). Hands sinking into a belly or a head show there; widen `room` or aim the arm yourself.
+- **Bend him first** (`cue sheet`; in Blender a shot file `stage/_bend.py` and `cue stage <film> _bend sheet`, the underscore keeps it out of the film): stride, crouch, sit, lean, both arms up, looking up, head turned 60 degrees, a wave, a floss, each from the front, the side and behind. Look at hem, shoulder, collar and far eye, and for hands sinking into belly or head (widen `room` or aim the arm yourself). Repair the shared body, never one film: a patch in a film fights the later repair.
+- **Stiff toy or soft actor?** If the owner hasn't said, step through two films they love: how many frames a move takes, how long the pose then stands still, whether anything trails after it. Choose one. A soft actor follows everything below: no part parked, the face changing after each beat. A stiff toy with one fixed face works the other way: head and body as one piece, a pose in 2 to 4 frames at 24 a second, then a real hold with nothing trailing. He skips "A part to play" and "Not stiff".
 
 ## Acting
 
@@ -62,16 +65,29 @@ fn acting() -> Alive needs { World } {                                    // onc
 ```
 
 - **Write the story first, one thought at a time:** sees it, goes there, reads it, looks at us, does it, nothing happens, it happens. Each thought gets a look before the body does anything, and a hold after it. Half a second of him standing still and looking at the lens is the funniest thing he can do.
-- **Keep him the shape he is.** Poses drawn from long thin limbs, or a body squashed by half, were tried and look like another creature. Squash is 5 to 8%, an arm gets up to 1.4 times as long to clear the head, and the snap comes from timing: a quarter of a second to wind up, a tenth to go, a third to settle.
+- **Keep him the shape he is.** Poses drawn from long thin limbs, or a body squashed by half, were tried and look like another creature. Squash is 5 to 8%, a raised arm gets up to 1.4 times as long while it moves past the head (a held one keeps its length, see below), and the snap comes from timing: a quarter of a second to wind up, a tenth to go, a third to settle.
 - **`move_` takes parts there and leaves them.** `ease` is `.Quick` for most, `.Soft` for a thought, `.Past` for a gesture, `.Heavy` for weight. Poses to go to: `arms_down`, `arms_up`, `arms_back`, `arms_out`, `hand_up(side)`, `arm_to(side, upper, lower)`, and any `Pose` of yours. Faces are moves too.
-- **No part is ever parked.** Both arms hang from the shoulders and swing when the body moves, so give the body something to do: `lean(at, k, bow:)` puts his weight on one foot and belongs under every look that lasts longer than half a second, and a small shrug beats standing with both arms down. `wave` moves all of him.
+- **No part is ever parked.** Both arms hang from the shoulders and swing when the body moves, so give the body something to do: `lean(at, k, bow:)` puts his weight on one foot and belongs under every thinking look that lasts longer than half a second (a deadpan stop gets nothing: `life.md`, law 7), and a small shrug beats standing with both arms down. `wave` moves all of him.
 - **On the beat:** `r.strut(first, every, x:, z:, yaw:, steps:)` puts a foot down at `first` and every `every` seconds after it: chest out, a bounce, arms swinging. The last step closes, so for strides of 0.115 m go `0.115 * (steps - 1)` far. `r.turn(from, to, yaw:, steps:)` turns him round on the spot, eyes and head first; it goes through the numbers, 68 to -68 by the lens, 68 to 292 by his back. `r.contacts()` lists every second a foot comes down, for the sound. For both, give `role` the width his feet really are apart, `stance: 0.107` for the bear, or he steps beside himself when he is turned.
 - **Something in his hands:** `let bag = r.hold(from, to, size: (wide, high, deep), up:, tilt:)` has both paws on its sides from one second to the other, against his belly, whatever he does. `q.add(shape, paint, show.held(t, bag))` draws it there, for one drawn at `HERE` and as tall as `stands`; its middle is the thing's own zero. It comes from somewhere else with `counter.toward(show.held(t, bag), k)`, `k` 1 at `from`. `side: .Left` is one paw, `over: 0.16` snaps it up, and `r.one_hand(bag, at, .Left)` tucks it away so that the other can wave. Bring it from the front: from behind it goes through him.
 - **A crowd:** `r.follow(from, to) { t => (x, z) }` looks after what passes, eyes, head, chest, and lets go behind his back. `r.wait(from, to, seed: 3)` stands about, `r.tap(.Right, first, every: 0.5, times: 4)` taps a foot, `r.doze(from, wakes)` falls asleep on his feet and starts up. Give each one another `seed` and begin each `follow` a little after the last.
 - **Something throws him:** `jump(..., load: 0.0)` hits his knees as he leaves. A thing he stands on that sinks or shakes moves his place by as much: `at(0.0, -down, 0.0)`.
 - **A half to a whole second in the air** reads better on a small body than real gravity, which is over in a third.
-- **The thing he touches answers on the same frame**, and things near it a little later. That says how heavy he is.
+- **How late a thing answers says how heavy it is** (frames at 24 a second): a light one on the frame after the touch, a heavy one 2 or 3 frames after his body has gone into it, things near it later still.
 - **Look at every fourth frame, big enough to see his eyes,** and ask at each: where does he look, which foot has him, what is he thinking. Then the walk and each landing at every second frame.
+
+## Hands, arms and pulling
+
+What gets sent back most. Each rule has a picture to check it with.
+
+- **Every prop has a carrier.** Write which part of whose body holds it, from its first moving frame to its release, and count hands in the script: every verb needs a free one. A phone that rises by itself breaks the shot, and so does a hand the story says he doesn't have.
+- **A hand that doesn't reach moves everything else first:** turn or step the body, bring the prop nearer, move the camera. The arm's length comes last. A held arm visibly longer than in the shots around it reads as a hose.
+- **The same body on both sides of the cut.** Put the last still before the shot, the shot, and the first still after it in one row, his body at one height. Sleeve end, cuff, bare forearm, thickness and hand must match. *Can somebody fresh point to the repaired picture? Then the repair isn't finished.*
+- **A grip has two sides:** thumb on the near side, palm behind, one skin, the prop between them. Build it in the prop's own space so that both move together. Test it in a tight crop, and once more with the prop hidden.
+- **Something that is put away leaves in the hand that holds it:** it lies down in the palm, slides behind it and goes out of the picture with it, clear of chin and belly. Draw that exit frame by frame.
+- **A pull starts before the load moves.** He gathers low, throws his body 30 to 50 degrees away from it, and the load answers 2 or 3 frames later (at 24 a second). Each effort leans further than the last. Feet stay planted until a step or a visible slip. When it comes loose, he stumbles and catches himself with one step. Body and load starting together scored 4 of 10, this 8.
+- **Two whole eyes, or clearly one.** In every held pose the far eye has face colour all round it or is fully hidden; a sliver looks like a broken face. Turn the head less.
+- **A clean outline.** Shrink the still to 100 px: nothing of his own colour touches him (a red mitten on a red screen is gone), and nothing grows out of his head.
 
 ## A real dance
 
@@ -115,7 +131,7 @@ Stiff means that every part starts and stops on the same frame. These undo it:
 ## Making it a film people send on
 
 - One joke that a still explains. The character gets orders, and does them a little wrong.
-- The beat is the edit: the hit on the bar, silence before the biggest one. After two orders of the same length, the third is interrupted by what the second did: three demonstrations in a row are a list, not a joke.
+- The beat is the edit: the hit on the bar, the music softer and further away before the biggest one (`life.md`, "Quiet"). After two orders of the same length, the third is interrupted by what the second did: three demonstrations in a row are a list, not a joke.
 - In a crowd the viewer looks for the one they know. Keep it apart by place, colour or by being the one who does it wrong.
 - Text the viewer needs stays 2D over the shot. The 3D word is a prop.
 - Put the product's own name or screen in the character's world by the last third, not on a card only.

@@ -93,6 +93,7 @@ Give each move the cause first and the result after it: press, then the panel an
 Real cameras smear what moves. Without blur, fast movement at 60 fps strobes.
 
 - **Use it** on objects, camera moves and footage-like scenes that travel more than about 1% of the frame width per frame. The default is a 180 degree shutter: open for half of each frame.
+- **A character at 24 fps** takes less: about 0.4 of a frame for walks, 0.05 to 0.15 for turns, hits, flying props and faces. Set it by the fastest thing on the face, not by the head's turn: with a walk's blur, a blink disappears. The last still frame before a move has to be sharp: in Blender `scene.render.motion_blur_position` says whether the blur starts at the frame, is centred on it or ends there.
 - **Don't use it** on UI text, cursors over UI, held copy, logos, or anything the viewer reads while it moves.
 - It is on by default and samples only what moves, as finely as it needs. Pass `crisp(at)` instead of `at` to whatever must stay sharp. In 3D, `Shot.shutter` is the same setting.
 
