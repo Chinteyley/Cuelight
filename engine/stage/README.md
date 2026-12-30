@@ -21,7 +21,7 @@ farm <scene.py> <out folder> <frames> --draft    360 wide, in <out>/draft: judge
 farm <scene.py> <out folder> <frames>            900 wide, 4 samples, in <out>
 ```
 
-`<frames>` is like `0-342/2,372-515`. `--with <file or folder>` sends something else the scene reads, `--here` stays on this Mac, `--fresh` forgets what was drawn, `--size` and `--samples` change the final.
+`<frames>` is like `0-342/2,372-515`. `--with <file or folder>` sends something else the scene reads, `--here` stays on this Mac, `--fresh` forgets what was drawn, `--whole` draws every final in full (without it small movements can stand still for a few frames), `--size` and `--samples` change the final.
 
 The script is any Blender scene that takes `<out folder> <width> <samples> <frames>` and loops like this:
 
@@ -34,10 +34,12 @@ for f in frames.asked(spec):
 
 - Each frame gets a mark made from everything it shows. The same mark as last time means it isn't drawn again.
 - A final compares the new draft with the draft of a finished frame, and draws only the part that differs. The rest comes from the finished one, with the light adjusted. If a flat surface seems to jump where one run of frames ends, use `--samples 8`.
-- Other Macs are lines in `~/.config/launch/farm`: `<ssh host> <folder this repo is in there>`. They need Blender, and `ssh <host>` has to work without a password. One that is off, stops or hangs only costs time.
+- Other Macs are lines in `~/.config/launch/farm`: `<ssh host> <folder this repo is in there>`. They need Blender, and `ssh <host>` has to work without a password. One that is off or hangs only costs time. If one stops halfway, run it again.
 - The parts come in nine sizes. The first time a Mac meets one, its denoiser compiles for 2 to 30 s, so the first final on a new Mac is slow.
 - A final that doesn't fit its draft is drawn again, because Blender can leave things out when memory runs short.
-- Geometry nodes always count as changed.
+- Geometry nodes, cloth, soft bodies, fluid, particles, dynamic paint, multires and strips in the sequencer always count as changed.
+- The frames come in any order, two Blenders share them. So set everything a frame shows each time: what is left from another frame gives another picture and another mark.
+- Up to two Blenders draw on each Mac, the second only while enough memory is free. While someone else waits in `bl`, this Mac's farm gives one of them up after 90 s and queues again for it, and its last one after 5 minutes. So a still gets in between.
 
 `cue-stage` doesn't use it yet.
 

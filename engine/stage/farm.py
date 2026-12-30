@@ -9,6 +9,7 @@ Other Macs are lines in ~/.config/launch/farm: `<ssh host> <folder this repo is 
 """
 import argparse, json, math, os, pathlib, shlex, shutil, signal, statistics, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
+from fnmatch import fnmatch
 
 import numpy as np
 from PIL import Image
@@ -27,6 +28,15 @@ PART, AREA, MOVE = 0.15, 0.85, 0.3
 # the Mac 2 to 12 s and now and then hangs for minutes. Moving a part of a known size costs nothing.
 WIDE, HIGH = (0.4, 0.7, 1), (0.3, 0.6, 1)
 REACH = 20  # How many frames away a finished one can be and still help.
+QUEUE = pathlib.Path("/tmp/cuelight-blender-turns")  # Where `bl` keeps who is waiting, as <since>.<caller>.<pid>.
+TURN = 90, 300  # Seconds one of our two Blenders, or our only one, keeps its slot while someone else waits.
+SKIP = "__pycache__", "*.mp4", "*.mov", "*.wav", "*.mp3"  # What no scene is made from.
+NOTES = "*.md", "*.sh"  # What people edit while a farm runs. Another Mac still gets them, a scene may read its words from one.
+NUMBER = "[0-9]" * 4
+MADE = "draft", "raw", "seen", "farm.json", "farm.new", "changed.txt", f"{NUMBER}*.png", f".{NUMBER}*.png"  # What a farm puts next to its farm.json.
+JOINED = " joined"  # In the book, behind the mark of a final that wasn't drawn whole.
+# Blender keeps a picture it has read, and the mark has the date of the file. So a draft can show the old one under the new one's mark.
+PICTURES = ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".exr", ".hdr"
 
 
 class Mac:
@@ -42,11 +52,12 @@ class Mac:
 
     def send(self, things, out):
         """Code and models go over, never the pictures being made or the sound."""
-        skip = [f"--exclude={x}" for x in ("__pycache__", "*.mp4", "*.mov", "*.wav", "*.mp3")]
+        skip = [f"--exclude={x}" for x in SKIP]
         folders = sorted({rel(d if d.is_dir() else d.parent) for d in things})
         subprocess.run([*SSH, self.host, "mkdir -p " + shlex.join(f"{self.home}/{d}" for d in folders)], check=True, stdin=subprocess.DEVNULL)
         def one(d):
-            own = [f"--exclude=/{out.relative_to(d).parts[0]}"] if out.is_relative_to(d) else []
+            # The rounds of another farm stay here, because it may have newer ones over there. Its finals go, a scene may show one.
+            own = [f"--exclude=/{folder.relative_to(d) / x}" for folder, _, made in walk(d, out) for x in made if "*" not in x]
             subprocess.run(["rsync", "-a", "-e", shlex.join(SSH), *skip, *own, f"{d}/" if d.is_dir() else str(d),
                             f"{self.host}:{self.home}/{rel(d)}{'/' if d.is_dir() else ''}"], check=True, stdin=subprocess.DEVNULL)
         with ThreadPoolExecutor() as pool:
@@ -63,6 +74,33 @@ def rel(path):
     return str(pathlib.Path(path).resolve().relative_to(REPO))
 
 
+def walk(thing, out):
+    """Every folder in here with its files, and what in it was made by this farm or another. Nothing, if it is a file."""
+    for folder, inside, names in os.walk(thing):
+        folder = pathlib.Path(folder)
+        made = MADE if "farm.json" in names else ()
+        if folder == thing != out and out.is_relative_to(thing):
+            made = *made, out.relative_to(thing).parts[0]
+        inside[:] = [d for d in inside if d not in (*SKIP, *made)]
+        yield folder, names, made
+
+
+def files(things, named, out):
+    """What the scene is made from, with dates. A Blender that starts later reads whatever is there by then."""
+    paths, found = [d for d in named if not d.is_dir()], {}
+    for thing in (*things, *named):
+        for folder, names, made in walk(thing, out):
+            if folder in named and folder != out:  # Even another farm's pictures, if they were asked for.
+                made = ()
+            paths += [folder / n for n in names if not any(fnmatch(n, x) for x in (*SKIP, *NOTES, *made))]
+    for p in paths:
+        try:
+            found[p] = p.stat().st_mtime_ns
+        except FileNotFoundError:  # Replaced just now, or a link to nowhere.
+            pass
+    return found
+
+
 def machines(here):
     macs = [Mac(), Mac()]  # Two Blenders each: one leaves the GPU idle while it gets the next frame ready.
     for line in MACS.read_text().splitlines() if MACS.exists() and not here else ():
@@ -77,37 +115,54 @@ def machines(here):
 
 class Round:
     """Runs of frames that share one part of the picture. Each Mac works through a run, then takes the next."""
+    stopped = False  # Someone wants farm to end. Only looked at between frames, so that nothing breaks off while it is written down.
 
     def __init__(self, macs, script, folder, size, samples, runs, marks):
         self.lock, self.runs, self.marks = threading.Lock(), [[box, list(fs)] for box, fs in runs], marks
         self.now, self.drawn, self.same, self.errors = {}, {}, {}, {}
         self.crew, self.awake = {}, set()
         self.busy, self.took, self.twice = {}, [], set()
+        self.lent, self.shut, self.lost = 0, False, set()
         self.args, self.macs, self.folder = (script, folder, size, samples), macs, folder
         self.total = sum(len(fs) for _, fs in runs)
 
     def go(self):
         self.folder.mkdir(parents=True, exist_ok=True)
         began, crew = time.time(), [threading.Thread(target=self.work, args=(m,), daemon=True) for m in self.macs]
-        for t in crew:
-            t.start()
         try:
+            for t in crew:
+                t.start()
             while any(t.is_alive() for t in crew):
                 time.sleep(0.05)
-                if self.over():
+                if self.over() or Round.stopped:
                     break  # A Blender still waiting for its turn in `bl` isn't needed any more.
         finally:
+            with self.lock:
+                self.shut = True
             for mac, p in self.crew.items():
-                p.stdin.close()
+                try:
+                    p.stdin.close()
+                except OSError:  # It is gone, and the last words to it never left.
+                    pass
                 if p.poll() is None and (p not in self.awake or mac in self.busy):  # Waiting for its turn, or on a frame someone else made.
                     os.killpg(p.pid, signal.SIGKILL if p in self.awake else signal.SIGTERM)
-            for mac in self.macs:
-                mac.fetch(self.folder, [f for f, (_, who) in self.drawn.items() if who is mac])
+            self.lost = {f for f, (_, who) in self.drawn.items() if who.host}
+            try:
+                for mac in self.macs:
+                    theirs = {f for f in self.lost if self.drawn[f][1] is mac}
+                    try:
+                        mac.fetch(self.folder, theirs)
+                        self.lost -= theirs
+                    except subprocess.CalledProcessError as e:
+                        self.errors[mac] = f"its frames didn't come over, rsync ended with {e.returncode}"
+            finally:
+                for f in self.lost:
+                    del self.drawn[f]
         left = self.total - len(self.drawn) - len(self.same)
         for mac, why in self.errors.items():
             print(f"{mac.name} stopped:\n{why}", file=sys.stderr)
         if left:
-            sys.exit(f"{left} frames were not drawn")
+            sys.exit("stopped" if Round.stopped else f"{left} frames were not drawn")
         names = [who.name for _, who in self.drawn.values()]
         share = ", ".join(f"{n} {names.count(n)}" for n in dict.fromkeys(m.name for m in self.macs))
         print(f"  {len(self.drawn)} drawn ({share}), {len(self.same)} unchanged, {time.time() - began:.0f} s", flush=True)
@@ -146,10 +201,29 @@ class Round:
                 self.twice.add(f)
                 return f, box
 
+    def lend(self, p, since):
+        """Whether this Blender should make way for someone else. Not both at once. Our own other one may be
+        next in line and get the slot, but then its turn ends too."""
+        waiting, now = {t.name.split(".")[1] for t in QUEUE.glob("*.*.*")}, time.time()
+        with self.lock:
+            alone = not any(o is not p and o in self.awake for m, o in self.crew.items() if not m.host)
+            if not waiting - {str(o.pid) for o in self.crew.values()} or now < since + TURN[alone] or now < self.lent + 20:
+                return False
+            self.lent = now
+            return True
+
     def work(self, mac):
-        p = subprocess.Popen(mac.command(*self.args), cwd=REPO, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
-        self.crew[mac], doing, tail = p, None, []
+        while self.turn(mac):
+            pass
+
+    def turn(self, mac):
+        """One Blender, from its place in the queue to its end. True if it made way for someone, so another has to go on."""
+        with self.lock:
+            if self.shut or self.over():
+                return False
+            self.crew[mac] = p = subprocess.Popen(mac.command(*self.args), cwd=REPO, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                  stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
+        doing, tail, since = None, [], None
         for line in p.stdout:
             word = line.split()
             if word[:1] != ["FARM"]:
@@ -157,6 +231,16 @@ class Round:
                 continue
             if word[1] == "ready":
                 self.awake.add(p)
+                since = since or time.time()
+                if not mac.host and self.lend(p, since):
+                    p.stdin.close()
+                    for _ in p.stdout:  # Until it is gone.
+                        pass
+                    with self.lock:
+                        self.awake.discard(p)
+                        left = self.now.pop(mac, None)
+                        self.runs[:0] = [left] if left and left[1] else []
+                    return True
                 while not (doing := self.next(mac)) and not self.over():
                     time.sleep(0.1)  # Another Blender may stop, and its frames come back.
                 if not doing:
@@ -164,21 +248,25 @@ class Round:
                 f, box = doing
                 with self.lock:
                     self.busy[mac] = f, box, time.time()
-                p.stdin.write(f"{f} {self.marks.get(f, '-')} {' '.join(f'{v:.5f}' for v in box or ())}\n")
+                try:
+                    p.stdin.write(f"{f} {self.marks.get(f, '-')} {' '.join(f'{v:.5f}' for v in box or ())}\n")
+                except OSError:  # It died while it had nothing to do.
+                    break
             else:
                 with self.lock:
                     f = int(word[2])
                     self.took.append(time.time() - self.busy.pop(mac)[2])
-                    if not self.made(f):
+                    if not self.made(f) and not self.shut:
                         if word[1] == "same":
                             self.same[f] = word[3]
                         else:
                             self.drawn[f] = word[3], mac
                 doing = None
-        if self.over():
+        if self.over() or self.shut:
             return
         self.errors[mac] = "".join(tail)
         with self.lock:  # Its frames go back, for the others.
+            self.awake.discard(p)
             self.busy.pop(mac, None)
             left = self.now.pop(mac, None)
             self.runs += [run for run in ([doing[1], [doing[0]]] if doing and not self.made(doing[0]) else None, left) if run and run[1]]
@@ -359,6 +447,7 @@ def main():
     p.add_argument("--draft", action="store_true", help="stop after the small frames, in <out>/draft")
     p.add_argument("--size", type=int, default=900)
     p.add_argument("--samples", type=int, default=4)
+    p.add_argument("--whole", action="store_true", help="draw every final whole. Joined ones hold small movements still for a few frames")
     p.add_argument("--with", dest="also", action="append", default=[], type=pathlib.Path, help="another file or folder the scene reads")
     p.add_argument("--here", action="store_true", help="only this Mac")
     p.add_argument("--fresh", action="store_true", help="forget what was drawn before")
@@ -372,10 +461,14 @@ def main():
     todo = sorted({f for part in a.frames.split(",") for f in span(part)})
     began = time.time()
 
-    macs = machines(a.here)
+    signal.signal(signal.SIGTERM, lambda *_: setattr(Round, "stopped", True))
+    save()  # Now, so that a farm beside this one knows the folder for ours.
+    macs, things, named = machines(a.here), [HERE, script.parent], [d.resolve() for d in a.also]
+    dates = lambda: files(things, named, out)
+    before = dates()
     with ThreadPoolExecutor() as pool:
         far = {m.host: m for m in macs if m.host}
-        list(pool.map(lambda m: m.send([HERE, script.parent, *(d.resolve() for d in a.also)], out), far.values()))
+        list(pool.map(lambda m: m.send([*things, *named], out), far.values()))
 
     marks = {f: known["draft"][str(f)] for f in todo if str(f) in known["draft"] and (drafts / f"{f:04d}.png").exists()}
     print(f"draft: {len(todo)} frames", flush=True)
@@ -384,25 +477,31 @@ def main():
     try:
         small.go()
     finally:
-        known["draft"].update({str(f): m for f, (m, _) in small.drawn.items() if (drafts / f"{f:04d}.png").exists()})
+        swapped = any(p.suffix.lower() in PICTURES for p in edited(before, dates()))
+        known["draft"].update({str(f): "-" if swapped else m for f, (m, _) in small.drawn.items() if (drafts / f"{f:04d}.png").exists()})
+        for f in small.lost:  # The old draft may lie there, or already the new one.
+            known["draft"].pop(str(f), None)
         save()
     if a.draft:
         print(f"{drafts} in {time.time() - began:.0f} s")
+        again(before, dates())
         return
 
     kind = f"{a.size}x{a.samples}"
     want = {f: f"{kind} {known['draft'][str(f)]}" for f in todo}
     fresh = {int(f) for f, m in known["final"].items() if m.startswith(kind + " ") and (out / f"{int(f):04d}.png").exists()
              and (seen / f"{int(f):04d}.png").exists()}
-    dirty = [f for f in todo if f not in fresh or known["final"][str(f)] != want[f]]
+    there = {f: m if a.whole else m.removesuffix(JOINED) for f, m in known["final"].items()}
+    dirty = [f for f in todo if f not in fresh or there[str(f)] != want[f] or known["draft"][str(f)] == "-"]
     if not dirty:
         print(f"nothing changed, {time.time() - began:.0f} s")
+        again(before, dates())
         return
     seen.mkdir(exist_ok=True)
     look = lambda d, fs: dict(zip(fs, pool.map(lambda f: tiled(load(d / f"{f:04d}.png")), fs)))
     with ThreadPoolExecutor() as pool:
         now, then = look(drafts, dirty), look(seen, sorted(fresh))
-    whole, runs, cost = plan(dirty, now, then)
+    whole, runs, cost = (dirty, [], len(dirty)) if a.whole else plan(dirty, now, then)
     small = load(drafts / f"{dirty[0]:04d}.png")
     def border(box):  # Blender counts from the bottom and cuts off fractions, and one pixel more is another size.
         x0, y0, x1, y1 = share(box, small)
@@ -412,20 +511,43 @@ def main():
           f"{sum(len(fs) for box, fs in runs if not box)} with only the light moved, the work of {cost:.0f}", flush=True)
     draw = lambda runs: Round(macs, script, raw, a.size, a.samples, runs, {})
     big = draw([(None, whole[i:i + 12]) for i in range(0, len(whole), 12)] + sorted(parts, key=lambda r: (r[0][2] - r[0][0], r[0][3] - r[0][1], -len(r[1]))))
+    boxes = {f: None for f in whole} | {f: box for box, fs in runs if box for f in fs}
+    check = lambda fs: odd({f: boxes[f] for f in fs}, now, raw, {f: (out, then[f]) for f in fresh})
+    bad = None
     try:
         big.go()
-        boxes = {f: None for f in whole} | {f: box for box, fs in runs if box for f in fs}
-        bad = odd(boxes, now, raw, {f: (out, then[f]) for f in fresh})
+        bad = check(boxes)
         if bad:
             print(f"{len(bad)} came out unlike their draft, drawing them again: {bad}", flush=True)
-            draw([(boxes[f] and border(boxes[f]), [f]) for f in bad]).go()
+            more = draw([(boxes[f] and border(boxes[f]), [f]) for f in bad])
+            try:
+                more.go()
+            finally:
+                big.drawn |= more.drawn
+                bad = [f for f in bad if f not in more.drawn]
     finally:
         done = {f for f in big.drawn if (raw / f"{f:04d}.png").exists()}
+        if bad is None:  # Stopped before anyone looked at them, and one alone has nothing to be compared with.
+            bad = check(done) if len(done) > 1 else done
+        done -= set(bad)
         made = finish(out, seen, raw, drafts, whole, runs, done)
-        known["final"].update({str(f): want[f] for f in made})
+        after = dates()
+        late = {f for f, (m, _) in big.drawn.items() if after != before and m != known["draft"][str(f)]}  # Not the scene of their draft.
+        late |= {f for _, fs in runs for f, base in fs.items() if base in late}
+        known["final"].update({str(f): "" if f in late else want[f] + JOINED * (f not in whole) for f in made})
         save()
     (out / "changed.txt").write_text(",".join(map(str, dirty)))
     print(f"{out} in {time.time() - began:.0f} s")
+    again(before, after)
+
+
+def edited(before, after):
+    return {p for p in before.keys() | after.keys() if before.get(p) != after.get(p)}
+
+
+def again(before, after):
+    if new := sorted({p.name for p in edited(before, after)}):
+        print(f"edited while this ran, so some frames may show the old scene: {', '.join(new[:5])}{' and more' * (len(new) > 5)}. Run this again")
 
 
 def odd(boxes, now, raw, finished):
