@@ -6,24 +6,39 @@ from pathlib import Path
 import cv2
 
 
-def frames(path):
+def read_png(p):
+    im = cv2.imread(str(p), cv2.IMREAD_UNCHANGED)
+    if im is None:
+        raise SystemExit(f"{p}: not a whole picture")
+    if im.dtype != "uint8":
+        im = (im / 257).round().astype("uint8")
+    if im.ndim == 2:
+        im = cv2.cvtColor(im, cv2.COLOR_GRAY2BGR)
+    if im.shape[2] == 4:  # What is clear shows as middle grey, so that a changed outline is seen.
+        k = im[..., 3:] / 255
+        im = (im[..., :3] * k + 128 * (1 - k)).round().astype("uint8")
+    return im
+
+
+def pngs(path):
+    """Sorted {frame_number: Path} for a folder of 0000.png."""
+    if not path.exists():
+        raise SystemExit(f"{path} isn't there")
+    found = dict(sorted((int(p.stem), p) for p in path.glob("*.png") if p.stem.isdigit()))
+    if not found:
+        raise SystemExit(f"{path}: no frames")
+    return found
+
+
+def frames(path, pick=None):
     """(number, picture) for every frame, in order"""
     path, n = Path(path), None
     if not path.exists():
         raise SystemExit(f"{path} isn't there")
     if path.is_dir():
         for n, p in sorted((int(p.stem), p) for p in path.glob("*.png") if p.stem.isdigit()):
-            im = cv2.imread(str(p), cv2.IMREAD_UNCHANGED)
-            if im is None:
-                raise SystemExit(f"{p}: not a whole picture")
-            if im.dtype != "uint8":
-                im = (im / 257).round().astype("uint8")
-            if im.ndim == 2:
-                im = cv2.cvtColor(im, cv2.COLOR_GRAY2BGR)
-            if im.shape[2] == 4:  # What is clear shows as middle grey, so that a changed outline is seen.
-                k = im[..., 3:] / 255
-                im = (im[..., :3] * k + 128 * (1 - k)).round().astype("uint8")
-            yield n, im
+            if pick is None or pick(n):
+                yield n, read_png(p)
     else:
         film = cv2.VideoCapture(str(path))
         while (got := film.read())[0]:

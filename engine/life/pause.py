@@ -36,7 +36,7 @@ def main():
         pages += 1
         page.clear()
 
-    for n, im in frames(a.film):
+    for n, im in frames(a.film, pick=lambda n: not (n % every) or n in a.also):
         if n % every and n not in a.also:
             continue
         seen.add(n)

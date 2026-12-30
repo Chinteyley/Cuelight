@@ -6,12 +6,14 @@ look at those yourself. Compare drawn frames: saving a film changes dots, and sm
 Ends with exit code 1 when a frame is missing, or, with --allow, when anything else differs.
 """
 import argparse
+import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from film import asked, frames, rate, told, width
+from film import asked, frames, pngs, rate, read_png, told, width
 
 SPOT, SHIFT = .02, 2
 
@@ -44,35 +46,57 @@ def main():
     if None not in speeds and speeds[0] != speeds[1]:
         raise SystemExit(f"{a.new} has {speeds[0]} frames a second, {a.old} {speeds[1]}")
 
-    runs, have, faint, only_new, only_old = [], set(), set(), set(), set()
-    for n, new, was in pairs(frames(a.new), frames(a.old), only_new, only_old):
+    def judge(n, new, was):
         if was.shape != new.shape:
             raise SystemExit(f"frame {n}: {new.shape[1]}x{new.shape[0]} against {was.shape[1]}x{was.shape[0]}")
-        have.add(n)
         high, wide = new.shape[:2]
         grid = 16, max(1, round(16 * high / wide))
         apart = cv2.absdiff(new, was).max(2)
         if not apart.any():
-            continue
+            return n, "same", None
         dots = apart > a.over
         spots = cv2.resize(dots.astype(np.float32), grid, interpolation=cv2.INTER_AREA)
         light = np.abs(cv2.resize(new.astype(np.float32), grid, interpolation=cv2.INTER_AREA)
                        - cv2.resize(was.astype(np.float32), grid, interpolation=cv2.INTER_AREA)).max(2)
         tiles = (spots > SPOT) | (light > SHIFT)
         if not tiles.any():
-            faint.add(n)
-            continue
+            return n, "faint", None
         y, x = np.nonzero(tiles)
         box = np.array([x.min() * wide // grid[0], y.min() * high // grid[1], (x.max() + 1) * wide // grid[0], (y.max() + 1) * high // grid[1]])
-        if not runs or runs[-1]["to"] != n - 1:
-            runs.append({"from": n, "much": -1, "share": 0, "light": 0, "box": box})
-        r, much = runs[-1], spots.mean() + light.mean() / 255
-        r["to"], r["share"], r["light"] = n, max(r["share"], dots.mean()), max(r["light"], light.max())
-        r["box"] = np.r_[np.minimum(r["box"][:2], box[:2]), np.maximum(r["box"][2:], box[2:])]
-        if much > r["much"]:
-            red = new // 3
-            red[..., 2] = cv2.max(red[..., 2], cv2.multiply(apart, 10))
-            r["much"], r["worst"], r["row"] = much, n, np.hstack([width(i, 360) for i in (was, new, red)])
+        much = spots.mean() + light.mean() / 255
+        red = new // 3
+        red[..., 2] = cv2.max(red[..., 2], cv2.multiply(apart, 10))
+        row = np.hstack([width(i, 360) for i in (was, new, red)])
+        return n, "diff", (much, dots.mean(), light.max(), box, row)
+
+    runs, have, faint, only_new, only_old = [], set(), set(), set(), set()
+
+    def fold(items):
+        for n, kind, info in items:
+            have.add(n)
+            if kind == "same":
+                continue
+            if kind == "faint":
+                faint.add(n)
+                continue
+            much, share, lmax, box, row = info
+            if not runs or runs[-1]["to"] != n - 1:
+                runs.append({"from": n, "much": -1, "share": 0, "light": 0, "box": box})
+            r = runs[-1]
+            r["to"], r["share"], r["light"] = n, max(r["share"], share), max(r["light"], lmax)
+            r["box"] = np.r_[np.minimum(r["box"][:2], box[:2]), np.maximum(r["box"][2:], box[2:])]
+            if much > r["much"]:
+                r["much"], r["worst"], r["row"] = much, n, row
+
+    if a.new.is_dir() and a.old.is_dir():
+        new_map, old_map = pngs(a.new), pngs(a.old)
+        only_new |= new_map.keys() - old_map.keys()
+        only_old |= old_map.keys() - new_map.keys()
+        common = sorted(new_map.keys() & old_map.keys())
+        with ThreadPoolExecutor(min(8, os.cpu_count() or 4)) as pool:
+            fold(pool.map(lambda n: judge(n, read_png(new_map[n]), read_png(old_map[n])), common))
+    else:
+        fold(judge(n, new, was) for n, new, was in pairs(frames(a.new), frames(a.old), only_new, only_old))
 
     differ = {n for r in runs for n in range(r["from"], r["to"] + 1)}
     print(f"{len(have)} frames compared, {len(differ)} differ, {len(faint)} by less than counts here (in no tile more than {SPOT:.0%} of the dots over {a.over} of 255 apart, or its light by more than {SHIFT})")
