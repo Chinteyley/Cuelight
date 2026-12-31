@@ -414,7 +414,8 @@ def plan(todo, now, then):
     """The cheapest way to make the frames: whole, or in runs that share one box and lie on finished ones.
 
     `now` is how each frame looks, `then` how the finished ones look, both in tiles. A run lies on frames finished
-    before, or on one new whole frame near its middle. Returns the whole frames and {frame: (base, box)} runs."""
+    before, or on one new whole frame near its middle. Returns the whole frames and the runs as box, {frame: base}, new.
+    A finished frame that others lie on can be drawn whole in the same go, so only `new` says which of the two is meant."""
     high, wide = next(iter(now.values())).shape[:2]
     def part(box, count):
         if not box:
@@ -474,12 +475,12 @@ def plan(todo, now, then):
         if base is None:
             whole.append(todo[i])
         elif base == "old":
-            runs.append((snug(box), {f: old[f][0] for f in todo[i:j]}))
+            runs.append((snug(box), {f: old[f][0] for f in todo[i:j]}, False))
         else:
             whole.append(todo[base])
-            runs.append((snug(box), {f: todo[base] for f in todo[i:j] if f != todo[base]}))
+            runs.append((snug(box), {f: todo[base] for f in todo[i:j] if f != todo[base]}, True))
         j = i
-    return sorted(whole), runs[::-1] + ([(None, free)] if free else []), best[n]
+    return sorted(whole), runs[::-1] + ([(None, free, False)] if free else []), best[n]
 
 
 def lay(top, under, box, now, then):
@@ -590,12 +591,12 @@ def main():
         def border(box):  # Blender counts from the bottom and cuts off fractions, and one pixel more is another size.
             x0, y0, x1, y1 = share(box, small)
             return [min(1, v + 1e-4) if v else 0 for v in (x0, 1 - y1, x1, 1 - y0)]
-        parts = [(border(box), list(fs)) for box, fs in runs if box]
+        parts = [(border(box), list(fs)) for box, fs, _ in runs if box]
         print(f"final: {len(whole)} whole, {sum(len(fs) for _, fs in parts)} in part, "
-              f"{sum(len(fs) for box, fs in runs if not box)} with only the light moved, the work of {cost:.0f}", flush=True)
+              f"{sum(len(fs) for box, fs, _ in runs if not box)} with only the light moved, the work of {cost:.0f}", flush=True)
         draw = lambda runs: Round(macs, script, start, *start, runs, {}, workers, untouched=lambda: dates() == before)
         big = draw(chunk(whole, len(macs)) + sorted(parts, key=lambda r: (r[0][2] - r[0][0], r[0][3] - r[0][1], -len(r[1]))))
-        boxes = {f: None for f in whole} | {f: box for box, fs in runs if box for f in fs}
+        boxes = {f: None for f in whole} | {f: box for box, fs, _ in runs if box for f in fs}
         check = lambda fs: odd({f: boxes[f] for f in fs}, now, raw, {f: (out, then[f]) for f in then})
         bad = None
         try:
@@ -619,7 +620,7 @@ def main():
             made = finish(out, seen, raw, drafts, whole, runs, done)
             after = dates()
             late = {f for f, (m, _) in big.drawn.items() if after != before and m not in (".", known["draft"][str(f)])}  # Not the scene of their draft.
-            late |= {f for _, fs in runs for f, base in fs.items() if base in late}
+            late |= {f for _, fs, _ in runs for f, base in fs.items() if base in late}
             known["final"].update({str(f): "" if f in late else want[f] + JOINED * (f not in whole) for f in made})
             save()
     finally:
@@ -669,13 +670,12 @@ def odd(boxes, now, raw, finished):
 def finish(out, seen, raw, drafts, whole, runs, done):
     """Puts the frames together. Returns the ones it could: drawn, and with what they lie on there too."""
     def one(job):
-        f, base, box = job
+        f, base, box, new = job
         name = f"{f:04d}.png"
         if base is None:
             shutil.copy(raw / name, out / f".{name}")
             shutil.copy(drafts / name, seen / f".{name}")
             return
-        new = base in fresh
         now, then = load(drafts / name), load((drafts if new else seen) / f"{base:04d}.png")
         if not box and base == f and abs(gentle(tiled(now), tiled(then), np.zeros((now.shape[0] // 6, now.shape[1] // 6), bool)) - 1).max() < 0.02:
             return  # The scene changed somewhere this frame doesn't show, so the finished one stays.
@@ -684,16 +684,16 @@ def finish(out, seen, raw, drafts, whole, runs, done):
             Image.fromarray(lay(top, below, box, now, then).astype("u1")).save(folder / f".{name}", compress_level=1)
 
     fresh = {f for f in whole if f in done}
-    jobs = [(f, None, None) for f in fresh] + [
-        (f, base, box) for box, fs in runs for f, base in fs.items() if (f in done or not box) and (base in fresh or base not in whole)]
+    jobs = [(f, None, None, True) for f in fresh] + [
+        (f, base, box, new) for box, fs, new in runs for f, base in fs.items() if (f in done or not box) and (not new or base in fresh)]
     with ThreadPoolExecutor(6) as pool:
         list(pool.map(one, jobs))
     # A frame can be what others lie on and be replaced in the same go, so nothing moves until all are made.
-    for f, _, _ in jobs:
+    for f, *_ in jobs:
         for d in (out, seen):
             if (d / f".{f:04d}.png").exists():
                 os.replace(d / f".{f:04d}.png", d / f"{f:04d}.png")
-    return [f for f, _, _ in jobs]
+    return [f for f, *_ in jobs]
 
 
 def span(part):
