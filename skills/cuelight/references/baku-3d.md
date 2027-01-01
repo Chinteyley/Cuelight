@@ -77,7 +77,7 @@ Two clean patterns:
 1. **Full-frame 60 fps 3D sequence (`<video class="clip">`):**
    - Output `encode_mp4: "${params.dir}/assets/baku-hero.mp4"` from `ba.render.sequence` at the exact `cues.fps` and `1..cues.totalFrames`.
    - Mount `<video id="baku3d" class="clip" src="assets/baku-hero.mp4" data-start="0" data-duration="<dur>" muted style="z-index: 0"></video>` behind `#stage` (`z-index: 1`, canvas initialized with `{ alpha: true }` and `ctx.clearRect(0, 0, W, H)`).
-   - Keep central 60% of the frame clear for the 3D hero; anchor Cuelight kinetic headlines and proof pills in the clean top/bottom safe zones.
+   - Keep central 60% of the frame clear for the 3D hero; anchor at most one bold kinetic line in the clean top/bottom safe zone (`type.md`, "One glance").
 2. **Transparent 3D hero stills (`film_transparent: true`):**
    - Render `PNG` with `film_transparent: true` and draw directly onto the 2D canvas or mount as an animated `<img>` element inside a HyperFrames sub-composition.
 

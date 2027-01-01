@@ -11,7 +11,7 @@ Turn any project repo, live URL, or screen recording into a **finished, frame-lo
 
 **Core contract (AV-Lock):** Never hardcode timestamps in two places. Every film is driven by one `cues.json` compiled into exact integer frames (`60 fps`, `48 kHz` = `800 samples/frame`). Audio synthesis, per-frame reactive telemetry (`tel.kick/bass/motif`), the scene (`cue.since`, `cue.progress`), and the QA that decodes the finished MP4 all read that single compiled cue sheet.
 
-**Anti-Goodhart rule:** Optimize for a real stranger scrolling X on a phone — muted first, rewarded unmuted. A stranger must understand what the project does and why it matters with sound OFF, and feel every click, cut, and reveal physically lock to the sound when ON.
+**Anti-Goodhart rule:** Optimize for a real stranger scrolling X on a phone — muted first, rewarded unmuted. Lead with **big visuals** that land in **one glance**, so the viewer never has to pause, think, or scan their eyes across the frame (`references/type.md`). A stranger must see what the project does and why it matters with sound OFF, and feel every click, cut, and reveal physically lock to the sound when ON.
 
 ---
 
@@ -114,7 +114,8 @@ Check the mix before you render anything: `cue qa-audio <dir>` muxes the mastere
 
 ## 4. Direct the scene
 
-Write `scene/scene.blood` (`references/native.md`):
+Write `scene/scene.blood` (`references/native.md`, `references/type.md`):
+- **Big visuals, one glance:** let one large visual carry the idea at one focal spot so the viewer's eye stays put; set only essential words at hero or claim scale (`references/type.md`, "One glance"). Keep detailed specs, code, logs, and footnotes in the post text or README, never packed into small text on screen.
 - **No timestamps in the scene.** Every move starts from an event: `s.cue.since(at, s.tap)`. A time that isn't in `cues.json` is a time the sound doesn't know about.
 - **Play the score, don't just pulse to it:** give each melody note or chord change a visible job: `cue.note_at(at)` places, lights or moves an element by pitch, and `cue.chord_at(at)` changes light or composition on chord changes. `tel.*` levels are for texture; the score structure is for staging.
 - **Physical audio-visual lock:** let `tel.kick(at)` subtly move the ground or the object that makes the sound, not the lights (keep headline typography crisp and steady), and trigger every cut, click ripple, zoom stop, shatter, and badge pop from its event.
@@ -165,11 +166,12 @@ Then search it as somebody who pauses: `engine/life/pause <film.mp4> <new folder
 
 Inspect `qa-strip-hook.png`, `qa-strip.png`, `qa-strip-feed.png`, `qa-seams.png`, and `av-report.png` with `Read`.
 - **Seams:** fix any join that carries nothing (no `match`, `carried-motion`, `sound-leads`, or `bridged` tag), any unintended `audio-gap`, and any act change whose picture hasn't changed by the after-frame.
-- **Feed strip:** fix anything that reads on `qa-strip` but turns to mush on `qa-strip-feed`.
+- **Feed strip (`qa-strip-feed.png`):** delete or enlarge anything that turns to mush at feed width, and strip any frame with small text, walls of code or logs, or multiple text zones that force the eye to scan (`references/type.md`, "One glance").
 - **Listen:** when a model that takes audio is reachable, give it both previews (`references/editing.md` §4).
 
 Then run a **cold-viewer sanity check** with a fresh read-only subagent that has no brief. Show it `qa-strip-hook.png` alone first and have it write down what the product does and why it matters. Only then show it `qa-strip.png`, and confirm a stranger gets the hook and payoff muted. Then give it the film's voice lines (or "none") and ask:
 - How much time passed, and how do you know?
+- Did your eye have to hunt across the frame or read small text on any shot?
 - Does anything look plastic or over-lit?
 - Did the voice tell you something you couldn't see?
 - Does any surface look computer-perfect, or dirtied on purpose?

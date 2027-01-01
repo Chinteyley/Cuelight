@@ -139,12 +139,12 @@ The structure says *when* things happen; the staging grammar says what the frame
 
 | Grammar | Frame | Words |
 | --- | --- | --- |
-| `raw-proof` | Full-bleed real UI or footage, edge to edge, no card | A small corner chyron in mono; no hero headline at all |
-| `split` | The frame divided: before/after, two users, input/output | Labels only, no sentences, no periods |
+| `raw-proof` | Full-bleed real UI or footage, edge to edge, cropped huge, no card | At most one large label at claim scale; no small corner chyron or text walls (`type.md`) |
+| `split` | The frame divided: before/after, two users, input/output | Big 1–2 word labels only, no sentences, no periods |
 | `voice-led` | The picture follows the speaker: cuts on phrases, macro on what's named | Captions are the copy (`captions`); on-screen type is rare |
-| `poster` | Pure typography as the image: scale, crop, motion of letters | The words ARE the shot, set big; no prop, no UI card |
+| `poster` | Pure typography as the image: scale, crop, motion of letters | The words ARE the shot, set huge; no prop, no UI card |
 | `object` | One product object or gesture in macro, lit like a product shot | One short line per act, never over the object |
-| `diagram` | Lines, nodes and arrows drawn on beat, the system made visible | Annotations attached to the drawing, not floating titles |
+| `diagram` | Big shapes, beams, and motion making the system visible at a glance | Visual motion carries the story; at most 1–2 huge labels, never tiny text inside every node (`type.md`) |
 
 Write the grammar into `layout` in the treatment. A grammar the last two films used is worn; the copy rules (periods or not, sentence or fragment, case) follow the grammar, not the house habit.
 
