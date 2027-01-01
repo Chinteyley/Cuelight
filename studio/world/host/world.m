@@ -818,6 +818,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         if (trace && f->fog.w > 0) { look_ahead = pipeline(@"fog_ahead"); puff = pipeline(@"fog_clouds"); }
         if (!dry && (!trace || !look_ahead || !puff)) return;
         [last waitUntilCompleted]; // the sums are shared between frames, and so is this Mac
+        oidn_settle();
 
         // --- shapes: the ones this shot uses, each in one place in the list
         renders++;

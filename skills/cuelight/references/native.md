@@ -1,6 +1,6 @@
 # The native engine: scenes in Blood
 
-New films are drawn by Cuelight's own renderer. A film is `cues.json` (every time and every word) plus `scene/scene.blood` (a function that paints any moment). `cue` compiles the scene to a small program and draws it on the GPU: no browser, one process. A 24-second 2D film at 1080×1350 renders in about 10 s and 300 MB, graphics memory included; 3D takes about 1.5 GB.
+New films are drawn by Cuelight's own renderer. A film is `cues.json` (every time and every word) plus `scene/scene.blood` (a function that paints any moment). `cue` compiles the scene to a small program and draws it on the GPU: no browser, one process. A 24-second 2D film at 1080×1350 renders in about 10 s and 300 MB, graphics memory included; 3D takes about 1.5 GB, and 5 to 6 GB at 1920×1080, where cleaning the grain needs most of it.
 
 Films with an `assets/scene.js` were made for the browser. `cue render` still renders those with the old engine (`hyperframes-engine.md`); don't convert one unless asked.
 

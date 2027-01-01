@@ -16,3 +16,6 @@ NSArray<id<MTLBuffer>> *oidn_pages(uint32_t w, uint32_t h);
 // Smooths the colour page in place. Goes onto the queue after what was committed before it, and what is
 // committed next waits for it. Returns what went wrong, or nil.
 NSString *oidn_run(uint32_t w, uint32_t h);
+// Frees what the library used for the pictures so far; it keeps over 1 GB for each until it is asked. Waits for
+// the queue, so call it when that is empty anyway.
+void oidn_settle(void);

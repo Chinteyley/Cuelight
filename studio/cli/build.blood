@@ -243,7 +243,16 @@ priv fn draw_checked(program: str, dir: str, words: [str]) needs { std.sys.Fs, s
     let done = std.sys.IoChild.close(move drawing)?
     told?
     if done.stderr != "" { std.sys.Stdio.eprintln(done.stderr.trim()) }
-    if !(done.status is .Code { code: 0 }) { clear_half(half); fail Stop { why: "" } }
+    if !(done.status is .Code { code: 0 }) { clear_half(half); fail Stop { why: how_it_ended(done.status) } }
+}
+
+/// What to say when the film's program stopped. Nothing when it ended by itself: then it has said why.
+fn how_it_ended(e: std.sys.Exit) -> str {
+    match e {
+        .Code { .. } => ""
+        .Signal { number: 9 } => "the render was killed before it was done, so there is no new video. macOS does that when memory runs out: close other apps, or render a part with --from and --to"
+        _ => "the render crashed ($e), so there is no new video"
+    }
 }
 
 /// Deletes a half-made film, and the encoder's own scratch file beside it.

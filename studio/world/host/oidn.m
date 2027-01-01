@@ -117,6 +117,8 @@ NSArray<id<MTLBuffer>> *oidn_pages(uint32_t w, uint32_t h) {
     return pages = made;
 }
 
+void oidn_settle(void) { if (device) f.sync(device); }
+
 NSString *oidn_run(uint32_t w, uint32_t h) {
     Filter filter = NULL;
     for (int k = 0; k < KEPT; k++) if (kept[k].filter && kept[k].w == w && kept[k].h == h) filter = kept[k].filter;
