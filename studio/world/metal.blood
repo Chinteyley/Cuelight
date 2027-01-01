@@ -70,7 +70,7 @@ pub layer World.Metal: World needs { Native, std.tasks.Tasks } {
         }
         native_render(name, frame, w / 2, h / 2, w, h, keys, Shot { quality: .Draft, samples: 0, ..how })
     }
-    fn rough(how: Quality) { let _ = Native.rough(match how { .Draft => 1, .Preview => 2, .Final => 0 }) }
+    fn rough(how: Quality) { let _ = Native.rough(match how { .Draft => 1, .Preview => 2, .Final => 3 }) }
     fn blank() { Native.blank() }
     fn shutter(share: f64) { let _ = Native.shutter(share) }
     fn film_shutter() -> f64 { Native.shutter(-1.0) }

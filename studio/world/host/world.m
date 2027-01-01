@@ -1224,10 +1224,11 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
     }
 }
 
-// Quick shots from now on: 1 for small, grainy ones, 2 for the rasterized preview. 0 only asks which it is.
+// How shots are drawn from now on: 1 for small, grainy ones, 2 for the rasterized preview, 3 for final ones again.
+// Answers 1, 2 or 0 for final; `set` 0 only asks.
 uint32_t studio_world_rough(uint32_t set) {
     static uint32_t rough;
-    if (set) rough = set;
+    if (set) rough = set % 3;
     return rough;
 }
 

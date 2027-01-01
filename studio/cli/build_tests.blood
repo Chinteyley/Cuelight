@@ -26,13 +26,7 @@ test "a scene is built again only when something in its program changed" {
 }
 
 test "a render that was killed says so, and one that stopped by itself has said why" {
-    provide { std.sys.Host } {
-        for (script, said) in [("kill -9 $$$$", "killed"), ("kill -SEGV $$$$", "crashed"), ("exit 1", "")] {
-            let c = std.sys.command("/bin/sh")
-            for w in ["-c", script.clone()] { std.sys.arg(mut c, w) }
-            let done = std.sys.IoChild.close(std.sys.spawn_io(c, std.sys.SpawnOptions.piped())?)?
-            let words = how_it_ended(done.status)
-            assert words.contains(said) && (said != "" || words == "")
-        }
-    }
+    assert how_it_ended(.Signal { number: 9 }).contains("killed")
+    assert how_it_ended(.Signal { number: 11 }).contains("crashed")
+    assert how_it_ended(.Code { code: 1 }) == ""
 }

@@ -886,7 +886,7 @@ priv fn judged(quality: Quality) -> (Vec<f64>, str) needs { std.sys.Fs, std.sys.
     (sums, print)
 }
 priv fn walled(quality: Quality, t: cues.Time, mut c: draw.Canvas) needs { draw.Host, World } {
-    let p = shot("walled", t, c.w, c.h, samples: 64, quality: quality) { _ =>
+    let p = shot("walled", t, c.w, c.h, samples: 64, quality: quality, shutter: 0.0, denoise: 0.0) { _ =>
         let s = Scene.new(Camera { at: (0.0, 0.0, 0.5), to: (0.0, 0.0, 0.0), lens: 50.0 }, Sky { level: 0.7 })
         s.add(block(2.0, 2.0, 0.02, 0.0), plastic(draw.hex(0xBBBBBB)), at(0.0, 0.0, -0.06))
         s.add(block(0.08, 1.0, 0.08, 0.0), plastic(draw.hex(0x303030)), at(-0.08, 0.0, 0.0))

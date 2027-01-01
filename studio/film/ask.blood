@@ -42,6 +42,7 @@ pub fn Ask.read(args: Vec<str>) -> Ask fails { Wrong } {
         i += 1
         if !flag.starts_with("--") { ask.times.push(flag); continue }
         if flag == "--alpha" { ask.how.alpha = true; continue }
+        if (flag == "--draft" || flag == "--preview") && ask.rough.is_some() { fail oops("give --draft or --preview, once") }
         if flag == "--fresh" { ask.fresh = true; continue }
         // Half size, no motion blur, grainy 3D: for judging timing, not looks.
         if flag == "--draft" { ask.how.scale = 0.5; ask.how.shutter = 0.0; ask.shuttered = true; ask.rough = .Some(.Draft); continue }
