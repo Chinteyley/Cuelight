@@ -873,6 +873,37 @@ test "a shot that is drawn another way because a display changed under the open 
     }
 }
 
+/// A dark block left of the middle of a lit grey wall: how bright each column is, and its print.
+priv fn judged(quality: Quality) -> (Vec<f64>, str) needs { std.sys.Fs, std.sys.Clock, draw.Host, World } fails { draw.Error, std.sys.IoError, image.Error } {
+    let path = "/tmp/studio-world-test-${std.sys.Clock.now()}"
+    let f = draw.Format { w: 64, h: 64, fps: 30, frames: 1 }
+    f.still(0, "$path.png") { t, mut c => walled(quality, t, mut c) }?
+    let print = f.record("$path.mp4") { t, mut c => walled(quality, t, mut c) }?.prints[0].clone()
+    let got = image.decode(std.sys.Fs.read("$path.png")?.view_of(), image.Caps {})?
+    for kind in ["png", "mp4"] { std.sys.Fs.remove("$path.$kind")? }
+    let sums = Vec.filled<f64>(64, 0.0)
+    for i in 0u64..4096 { sums[i % 64] += got.pixels[i * 4].to_f64() / 64.0 }
+    (sums, print)
+}
+priv fn walled(quality: Quality, t: cues.Time, mut c: draw.Canvas) needs { draw.Host, World } {
+    let p = shot("walled", t, c.w, c.h, samples: 64, quality: quality, shutter: 0.0, denoise: 0.0) { _ =>
+        let s = Scene.new(Camera { at: (0.0, 0.0, 0.5), to: (0.0, 0.0, 0.0), lens: 50.0 }, Sky { level: 0.7 })
+        s.add(block(2.0, 2.0, 0.02, 0.0), plastic(draw.hex(0xBBBBBB)), at(0.0, 0.0, -0.06))
+        s.add(block(0.08, 1.0, 0.08, 0.0), plastic(draw.hex(0x303030)), at(-0.08, 0.0, 0.0))
+        s
+    }
+    c.image(p, draw.rect(0.0, 0.0, c.w, c.h))
+}
+
+test "a preview shows things where the final does and about as bright, and is never taken for it" {
+    provide { std.sys.Host, draw.Live, Live } {
+        let (quick, done) = (judged(.Preview)?, judged(.Final)?)
+        for x in 0u64..64 { assert std.f64.abs(quick.0[x] - done.0[x]) < 20.0 }
+        assert done.0[50] > done.0[18] + 60.0
+        assert quick.1 != "" && done.1 != "" && quick.1 != done.1
+    }
+}
+
 test "something soft that is refused in a film's setup stops the film, and says why" {
     provide { std.sys.Host, draw.Live, Live } {
         let path = "/tmp/studio-world-test-${std.sys.Clock.now()}.png"

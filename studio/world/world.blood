@@ -14,8 +14,10 @@ namespace world
 
 pub bundle Live = { Native, std.tasks.PoolTasks, World.Metal }
 
+/// `Preview` is rasterized instead of path traced: many times faster and clean at full size, but lit by
+/// approximation, with no blur and everything in focus. `Draft` is path traced with few rays.
 @derive(Copy, Eq)
-pub enum Quality { Draft, Final }
+pub enum Quality { Preview, Draft, Final }
 
 /// The lens a shot is seen through. It works on the light itself, so a lamp glows and paper doesn't, and
 /// it ends with the shot: type and interface drawn over it stay clean.
@@ -58,8 +60,9 @@ pub service World {
     fn render(name: str, frame: i64, w: u32, h: u32, keys: [Scene], how: Shot) -> draw.Image;
     /// Draws a finished canvas now, as a picture.
     fn paint(name: str, c: draw.Canvas) -> draw.Image;
-    /// Every shot from now on is quick and grainy, at half size: for finding the camera and the timing.
-    fn rough() -> ();
+    /// Every shot from now on is quick, for finding the camera and the timing: `Draft` at half size and
+    /// grainy, `Preview` at full size.
+    fn rough(how: Quality) -> ();
     /// Every shot from now on is checked but not drawn: for walking a whole film's frames quickly.
     fn blank() -> ();
     /// The film's shutter, for every shot that doesn't choose its own. 0 turns blur off everywhere.

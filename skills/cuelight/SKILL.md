@@ -146,7 +146,7 @@ cue render $LAUNCH_HOME/films/<slug>
 cue qa $LAUNCH_HOME/films/<slug>
 ```
 
-`cue render` runs `lint`, remakes the soundtrack if anything it is made from changed, and renders 60 fps H.264 with motion blur in one small process. `--draft` is half size with no blur and rough 3D, for judging timing; it and a part (`--from`, `--to`) go to `.build/preview.mp4`, never over `out.mp4`.
+`cue render` runs `lint`, remakes the soundtrack if anything it is made from changed, and renders 60 fps H.264 with motion blur in one small process. `--preview` is full size with no blur and rasterized 3D, many times faster than the final, for judging motion, framing and roughly the light; `--draft` is half size and grainy but traced. Both, and a part (`--from`, `--to`), go to `.build/preview.mp4`, never over `out.mp4`.
 
 `cue qa` decodes the finished MP4 once and runs every check on it. Two of them gate, three when `cues.json` says `"loop": true`; the rest are reads.
 1. **Video (gates):** constant 60 fps, BT.709 tags, faststart, AAC stereo, `-16 to -13 LUFS`, `≤ -1.0 dBTP`, no A/V drift. It writes 393 px phone strips (`qa-strip-hook.png`, `qa-strip.png`).

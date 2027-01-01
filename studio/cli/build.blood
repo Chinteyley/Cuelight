@@ -165,11 +165,11 @@ priv fn picture(job: str, move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, 
 pub fn render(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
     let w = Words { list: args }
     let dir = w.film()?
-    let whole = !w.list.any({ x => one_of(["--draft", "--from", "--to"], x) })
+    let whole = !w.list.any({ x => one_of(["--draft", "--preview", "--from", "--to"], x) })
     check_stage(dir)?
     if !is_native(dir)? {
         // Its engine would ignore them and render the whole film over out.mp4
-        if !whole { fail Stop { why: "$dir was made for the browser, which has no --draft, --from or --to", code: 2 } }
+        if !whole { fail Stop { why: "$dir was made for the browser, which has no --draft, --preview, --from or --to", code: 2 } }
         return legacy("render", dir, w)?
     }
     // A master has a name of its own, so the film for posting stays
@@ -179,11 +179,11 @@ pub fn render(move args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Proc
     let named = if !whole { ".build/preview" } else if one_of(["", "h264"], codec) { "out" } else { "master" }
     let words: Vec<str> = ["render", std.path.normalize(std.path.join(dir, w.take("--out")? ?? "$named.${if codec.starts_with("prores") { "mov" } else { "mp4" }}"))]
     if codec != "" { words.push("--codec"); words.push(codec.clone()) }
-    // A draft or a part never lands on the finished film
-    if !whole && same_file(words[1], "$dir/out.mp4") { fail Stop { why: "a draft or a part can't replace out.mp4, the finished film; give --out another name", code: 2 } }
+    // A draft, a preview or a part never lands on the finished film
+    if !whole && same_file(words[1], "$dir/out.mp4") { fail Stop { why: "a draft, a preview or a part can't replace out.mp4, the finished film; give --out another name", code: 2 } }
     for x in w.list { words.push(x.clone()) }
     // Before the lint, which would make do with a draft of each shot
-    fresh_sims(dir, !one_of(words, "--draft"))?
+    fresh_sims(dir, !one_of(words, "--draft") && !one_of(words, "--preview"))?
     // Past a broken rule nothing is drawn, but the lint still says what is wrong with the scene
     let broken = broken_rules(dir, true)?
     if broken > 0 { return lint_scene(dir, true, broken)? }
@@ -243,7 +243,16 @@ priv fn draw_checked(program: str, dir: str, words: [str]) needs { std.sys.Fs, s
     let done = std.sys.IoChild.close(move drawing)?
     told?
     if done.stderr != "" { std.sys.Stdio.eprintln(done.stderr.trim()) }
-    if !(done.status is .Code { code: 0 }) { clear_half(half); fail Stop { why: "" } }
+    if !(done.status is .Code { code: 0 }) { clear_half(half); fail Stop { why: how_it_ended(done.status) } }
+}
+
+/// What to say when the film's program stopped. Nothing when it ended by itself: then it has said why.
+fn how_it_ended(e: std.sys.Exit) -> str {
+    match e {
+        .Code { .. } => ""
+        .Signal { number: 9 } => "the render was killed before it was done, so there is no new video. macOS does that when memory runs out: close other apps, or render a part with --from and --to"
+        _ => "the render crashed ($e), so there is no new video"
+    }
 }
 
 /// Deletes a half-made film, and the encoder's own scratch file beside it.

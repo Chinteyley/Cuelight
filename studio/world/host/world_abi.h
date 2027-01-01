@@ -82,7 +82,7 @@ struct Slot { float keep, share; uint32_t other, _; };
 struct Vertex { float px, py, pz, nx, ny, nz, u, v; };
 
 enum { ITEM_CATCHER = 1, ITEM_THIN = 2, ITEM_PRINTED = 4 };
-enum { FRAME_OPAQUE = 1, FRAME_SKY = 2, FRAME_CATCHER = 4, FRAME_GLASS = 8, FRAME_HDR = 16 };
+enum { FRAME_OPAQUE = 1, FRAME_SKY = 2, FRAME_CATCHER = 4, FRAME_GLASS = 8, FRAME_HDR = 16, FRAME_RASTER = 32 };
 enum { LAMP_RECT = 0, LAMP_SUN = 1, LAMP_SPHERE = 2, LAMP_SPOT = 3 };
 enum { SEE_CAMERA = 1, SEE_LIGHT = 2, SEE_SHADOW = 4, SEE_GLASS = 8, SEE_DEEP = 16 };
 enum { GLOW_BOTH = 1, GLOW_FLIP = 2, GLOW_MOST = 8 };

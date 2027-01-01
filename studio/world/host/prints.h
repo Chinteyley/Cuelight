@@ -19,6 +19,7 @@ static const char engine[] = {
 #embed "oidn.h" prefix(, )
 #embed "oidn.m" prefix(, )
 #embed "prints.h" prefix(, )
+#embed "raster.metal" prefix(, )
 #embed "trace.metal" prefix(, )
 #embed "world.m" prefix(, )
 #embed "world_abi.h" prefix(, )

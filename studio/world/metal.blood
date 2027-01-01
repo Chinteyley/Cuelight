@@ -63,10 +63,14 @@ pub layer World.Metal: World needs { Native, std.tasks.Tasks } {
     fn render(name: str, frame: i64, w: u32, h: u32, keys: [Scene], how: Shot) -> draw.Image {
         // Only ever finer: a sheet's small pictures are drawn as the film's are, and shrunk.
         let k = std.f64.max(Native.scale().to_f64(), 1.0)
-        if Native.rough(0) == 0 { return native_render(name, frame, std.f64.round(w.to_f64() * k).to_u32(), std.f64.round(h.to_f64() * k).to_u32(), w, h, keys, how) }
+        let rough = Native.rough(0)
+        if rough != 1 {
+            let how = if rough == 0 { how } else { Shot { quality: .Preview, ..how } }
+            return native_render(name, frame, std.f64.round(w.to_f64() * k).to_u32(), std.f64.round(h.to_f64() * k).to_u32(), w, h, if how.quality == .Preview { keys[0..1] } else { keys }, how)
+        }
         native_render(name, frame, w / 2, h / 2, w, h, keys, Shot { quality: .Draft, samples: 0, ..how })
     }
-    fn rough() { let _ = Native.rough(1) }
+    fn rough(how: Quality) { let _ = Native.rough(match how { .Draft => 1, .Preview => 2, .Final => 3 }) }
     fn blank() { Native.blank() }
     fn shutter(share: f64) { let _ = Native.shutter(share) }
     fn film_shutter() -> f64 { Native.shutter(-1.0) }
@@ -213,7 +217,7 @@ priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h
     let shapes: Vec<u32> = []
     let moves: Vec<f32> = []
     let dials: Vec<f32> = []
-    let flags: u32 = if Native.hdr() == 0 { 0 } else { 16 }
+    let flags: u32 = (if Native.hdr() == 0 { 0u32 } else { 16 }) | (if how.quality == .Preview { 32u32 } else { 0 })
     for i in 0..s.things.len() {
         let t = s.things[i]
         let mesh = resident(t.shape)
@@ -306,7 +310,7 @@ priv fn native_render(name: str, frame: i64, w: u32, h: u32, full_w: u32, full_h
     }
     // Many samples look, for clean outlines and type; a few of them gather light, which the denoiser
     // can finish. Powers of two spread evenest.
-    let samples = Native.samples(if how.samples > 0 { how.samples } else { match how.quality { .Draft => 8, .Final => 32 } })
+    let samples = Native.samples(if how.samples > 0 { how.samples } else { match how.quality { .Preview | .Draft => 8, .Final => 32 } })
     let stride: u32 = if samples < 4 { 1 } else { 4 }
     let bounces = if how.quality == .Draft { 2 } else { how.bounces }
     let k = s.sky.level

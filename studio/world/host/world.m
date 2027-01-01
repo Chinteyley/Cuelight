@@ -34,6 +34,9 @@ static const char shader_film[] = {
 static const char shader_trace[] = {
 #embed "trace.metal"
     , 0};
+static const char shader_raster[] = {
+#embed "raster.metal"
+    , 0};
 static const char shader_change[] = {
 #embed "change.metal"
     , 0};
@@ -76,6 +79,7 @@ static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
 static NSMutableDictionary<NSString *, id<MTLLibrary>> *libraries; // one per set of films' shaders
 static NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *pipes;
+static NSMutableDictionary<NSString *, id<MTLRenderPipelineState>> *rasters; // the quick preview's
 static NSMutableDictionary<NSNumber *, Mesh3 *> *meshes; // numbers are never used twice
 static NSMutableArray<Limb3 *> *limbs;
 static uint32_t mesh_count, renders;
@@ -147,7 +151,7 @@ static NSString *film_source(NSIndexSet *ids) {
 }
 
 static id<MTLLibrary> compile(NSIndexSet *ids) {
-    return library_of([NSString stringWithFormat:@"%@\n#line 1 \"trace.metal\"\n%s\n#line 1 \"change.metal\"\n%s\n#line 1 \"denoise.metal\"\n%s\n#line 1 \"lens.metal\"\n%s\n", film_source(ids), shader_trace, shader_change, shader_denoise, shader_lens], @"3D shader: ");
+    return library_of([NSString stringWithFormat:@"%@\n#line 1 \"trace.metal\"\n%s\n#line 1 \"raster.metal\"\n%s\n#line 1 \"change.metal\"\n%s\n#line 1 \"denoise.metal\"\n%s\n#line 1 \"lens.metal\"\n%s\n", film_source(ids), shader_trace, shader_raster, shader_change, shader_denoise, shader_lens], @"3D shader: ");
 }
 
 // A film's shaders and surroundings may have been edited since the last render.
@@ -155,6 +159,7 @@ static void forget_files(void) {
     films = [NSMutableArray new];
     for (NSString *set in libraries.allKeys) if (set.length) [libraries removeObjectForKey:set];
     for (NSString *key in pipes.allKeys) if ([key componentsSeparatedByString:@" "].count > 2) [pipes removeObjectForKey:key];
+    rasters = [NSMutableDictionary new];
     [arounds removeObjectsInRange:NSMakeRange(AROUND_PAINTED, arounds.count - AROUND_PAINTED)];
     around_by_path = [NSMutableDictionary new];
 }
@@ -173,6 +178,7 @@ static bool wake(void) {
     device = (__bridge id<MTLDevice>)studio_device();
     if (!device.supportsRaytracing) { fail(@"this Mac's GPU has no ray tracing"); return false; }
     pipes = [NSMutableDictionary new];
+    rasters = [NSMutableDictionary new];
     libraries = [NSMutableDictionary new];
     films = [NSMutableArray new];
     arounds = [NSMutableArray new];
@@ -188,22 +194,31 @@ static bool wake(void) {
     return true;
 }
 
-// `with` picks the parts of the tracer to leave in (WITH_*), `ids` the films' shaders it needs.
-static id<MTLComputePipelineState> pipeline_with(NSString *name, uint32_t with, NSIndexSet *ids) {
+static NSString *set_of(NSIndexSet *ids) {
     NSMutableString *set = [NSMutableString new];
     [ids enumerateIndexesUsingBlock:^(NSUInteger k, BOOL *stop) { [set appendFormat:@" %lu", (unsigned long)k]; }];
-    NSString *key = with ? [NSString stringWithFormat:@"%@ %u%@", name, with, set] : name;
-    id<MTLComputePipelineState> p = pipes[key];
-    if (p) return p;
+    return set;
+}
+
+// A shader function with only the parts in `with` (WITH_*), able to call the films' shaders in `ids`.
+static id<MTLFunction> function_with(NSString *name, uint32_t with, NSIndexSet *ids, NSError **e) {
+    NSString *set = set_of(ids);
     id<MTLLibrary> library = libraries[set] ?: compile(ids);
     if (!library) return nil;
     libraries[set] = library;
-    NSError *e = nil;
     MTLFunctionConstantValues *c = [MTLFunctionConstantValues new];
     [c setConstantValue:&with type:MTLDataTypeUInt atIndex:0];
-    id<MTLFunction> f = [library newFunctionWithName:name constantValues:c error:&e];
+    return [library newFunctionWithName:name constantValues:c error:e];
+}
+
+static id<MTLComputePipelineState> pipeline_with(NSString *name, uint32_t with, NSIndexSet *ids) {
+    NSString *key = with ? [NSString stringWithFormat:@"%@ %u%@", name, with, set_of(ids)] : name;
+    id<MTLComputePipelineState> p = pipes[key];
+    if (p) return p;
+    NSError *e = nil;
+    id<MTLFunction> f = function_with(name, with, ids, &e);
     if (f) p = [device newComputePipelineStateWithFunction:f error:&e];
-    if (!p) { fail([NSString stringWithFormat:@"3D pipeline %@: %@", name, e.localizedDescription]); return nil; }
+    if (!p) { if (e) fail([NSString stringWithFormat:@"3D pipeline %@: %@", name, e.localizedDescription]); return nil; }
     pipes[key] = p;
     return p;
 }
@@ -754,6 +769,109 @@ static void through_lens(id<MTLCommandBuffer> cb, const struct Frame *f, const P
     run(cb, @"lens_finish", @[ size[0], bloom, close, streak, shade, sums, out ], &g, sizeof g, p, sizeof *p, w, h);
 }
 
+// --- the quick preview ----------------------------------------------------------------------
+
+enum { RASTER_SAMPLES = 4, RASTER_PLANES = 3, RASTER_CALMS = 4 }; // planes: `struct Shown` in `raster.metal`
+
+// What draws the things, or what is behind them.
+static id<MTLRenderPipelineState> raster_with(bool things, uint32_t with, NSIndexSet *ids) {
+    NSString *key = [NSString stringWithFormat:@"%d %u%@", things, with, set_of(ids)];
+    if (rasters[key]) return rasters[key];
+    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+    NSError *e = nil;
+    d.vertexFunction = function_with(things ? @"raster_corner" : @"raster_screen", with, ids, &e);
+    d.fragmentFunction = function_with(things ? @"raster_thing" : @"raster_behind", with, ids, &e);
+    d.rasterSampleCount = RASTER_SAMPLES;
+    for (int k = 0; k < RASTER_PLANES; k++) d.colorAttachments[k].pixelFormat = MTLPixelFormatRGBA16Float;
+    d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    id<MTLRenderPipelineState> p = d.fragmentFunction ? [device newRenderPipelineStateWithDescriptor:d error:&e] : nil;
+    if (!p) { if (e) fail([NSString stringWithFormat:@"3D preview: %@", e.localizedDescription]); return nil; }
+    return rasters[key] = p;
+}
+
+static id<MTLTexture> raster_plane(NSString *name, MTLPixelFormat format, NSUInteger w, NSUInteger h, bool kept) {
+    id<MTLTexture> t = scratch[name];
+    if (t && t.width == w && t.height == h) return t;
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:w height:h mipmapped:NO];
+    d.usage = MTLTextureUsageRenderTarget | (kept ? MTLTextureUsageShaderRead : 0);
+    d.storageMode = kept ? MTLStorageModePrivate : MTLStorageModeMemoryless;
+    if (!kept) { d.textureType = MTLTextureType2DMultisample; d.sampleCount = RASTER_SAMPLES; }
+    return scratch[name] = [device newTextureWithDescriptor:d];
+}
+
+// What the preview needs rays for, in a smaller picture: light from around and how much of the lamps' gets
+// there, mirrors and glass, which way things face and how far they are, and fog.
+static NSArray<id<MTLTexture>> *raster_rays(id<MTLCommandBuffer> cb, id<MTLComputePipelineState> find, id<MTLComputePipelineState> calm, const WorldRef *world, NSArray<id<MTLResource>> *used, NSUInteger w, NSUInteger h) {
+    MTLPixelFormat half = MTLPixelFormatRGBA16Float;
+    id<MTLTexture> t[2][4], guide = plane(@"ray_guide", half, w, h);
+    for (int k = 0; k < 2; k++) for (int i = 0; i < 4; i++) t[k][i] = i == 2 ? guide : plane([NSString stringWithFormat:@"ray%d%d", k, i], half, w, h);
+    MTLSize all = MTLSizeMake(w, h, 1), group = MTLSizeMake(8, 8, 1);
+    id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+    for (id<MTLResource> x in used) [e useResource:x usage:MTLResourceUsageRead];
+    [e setBytes:world length:sizeof *world atIndex:0];
+    [e setComputePipelineState:find];
+    [e setTextures:t[0] withRange:NSMakeRange(0, 4)];
+    [e dispatchThreads:all threadsPerThreadgroup:group];
+    [e setComputePipelineState:calm];
+    for (int k = 0; k < RASTER_CALMS; k++) {
+        int step = 1 << k;
+        [e memoryBarrierWithScope:MTLBarrierScopeTextures];
+        [e setBytes:&step length:sizeof step atIndex:1];
+        for (int i = 0, at = 4; i < 4; i++) {
+            [e setTexture:t[k & 1][i] atIndex:i];
+            if (i != 2) [e setTexture:t[~k & 1][i] atIndex:at++];
+        }
+        [e dispatchThreads:all threadsPerThreadgroup:group];
+    }
+    [e endEncoding];
+    return [NSArray arrayWithObjects:t[RASTER_CALMS & 1] count:4];
+}
+
+// Draws everything the camera sees into `to`, `RASTER_PLANES` pictures: light, what shines by itself, and catchers.
+// `placed_` is where each body stands, `sorts` the shot's meshes.
+static void rasterize(id<MTLCommandBuffer> cb, id<MTLRenderPipelineState> behind, id<MTLRenderPipelineState> things, NSArray<id<MTLTexture>> *to, const WorldRef *world, NSArray<id<MTLResource>> *used,
+                      NSArray<id<MTLTexture>> *rays, id<MTLBuffer> placed_, const struct Item *items, const struct Body *bodies, size_t nb, const uint32_t *which, NSArray<Mesh3 *> *sorts) {
+    NSUInteger w = to[0].width, h = to[0].height;
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor new];
+    for (int k = 0; k < RASTER_PLANES; k++) {
+        MTLRenderPassColorAttachmentDescriptor *a = pass.colorAttachments[k];
+        a.texture = raster_plane([NSString stringWithFormat:@"many%d", k], MTLPixelFormatRGBA16Float, w, h, false);
+        a.resolveTexture = to[k];
+        a.loadAction = MTLLoadActionClear;
+        a.storeAction = MTLStoreActionMultisampleResolve;
+    }
+    pass.depthAttachment.texture = raster_plane(@"many_deep", MTLPixelFormatDepth32Float, w, h, false);
+    pass.depthAttachment.loadAction = MTLLoadActionClear;
+    pass.depthAttachment.clearDepth = 0; // as far as it goes
+    pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+    static id<MTLDepthStencilState> nearer;
+    if (!nearer) {
+        MTLDepthStencilDescriptor *d = [MTLDepthStencilDescriptor new];
+        d.depthCompareFunction = MTLCompareFunctionGreater;
+        d.depthWriteEnabled = YES;
+        nearer = [device newDepthStencilStateWithDescriptor:d];
+    }
+    id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass];
+    for (id<MTLResource> x in used) [e useResource:x usage:MTLResourceUsageRead stages:MTLRenderStageVertex | MTLRenderStageFragment];
+    [e setVertexBytes:world length:sizeof *world atIndex:0];
+    [e setFragmentBytes:world length:sizeof *world atIndex:0];
+    [e setVertexBuffer:placed_ offset:0 atIndex:1];
+    [e setFragmentBuffer:placed_ offset:0 atIndex:1];
+    for (NSUInteger k = 0; k < rays.count; k++) [e setFragmentTexture:rays[k] atIndex:k];
+    [e setRenderPipelineState:behind];
+    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [e setRenderPipelineState:things];
+    [e setDepthStencilState:nearer];
+    for (size_t i = 0, next; i < nb; i = next) { // a thing's bodies follow each other
+        uint32_t item = bodies[i].item;
+        for (next = i + 1; next < nb && bodies[next].item == item;) next++;
+        if (!(items[item].refs.z & SEE_CAMERA)) continue;
+        id<MTLBuffer> t = sorts[which[item]]->t;
+        [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:t.length / 4 indexType:MTLIndexTypeUInt32 indexBuffer:t indexBufferOffset:0 instanceCount:next - i baseVertex:0 baseInstance:i];
+    }
+    [e endEncoding];
+}
+
 // `dials` holds what the films' shaders are given, `keys` rows of `DIALS` for each thing that has one.
 // A thing may stand in many places: `bodies` lists them all, thing by thing, and `moves` holds `keys`
 // rows-of-12 object-to-world matrices for each. `shapes` is each thing's mesh per key, `lamps` the whole list per key.
@@ -779,6 +897,8 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         [drawn appendBytes:f length:sizeof *f];
         [drawn appendBytes:&strength length:sizeof strength];
         const char *whose = getenv("LAUNCH_DENOISER");
+        bool raster = f->seed.w & FRAME_RASTER;
+        if (raster) strength = 0; // it has no grain to take out
         // Not worth its time on a draft's few samples, and lost in a picture of a few pixels.
         bool trained = !blank && strength > 0 && f->count.z >= 16 && MIN(w, h) >= 16 && !(whose && !strcmp(whose, "own")) && oidn_ready(device, queue);
         if (strength > 0) denoiser = trained ? oidn_name() : @"Cuelight's own denoiser";
@@ -812,12 +932,19 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
             if (m->deep.w > 0 || m->prism.x > 0) extra |= WITH_RAINBOW;
         }
         for (size_t i = 0; i < nl; i++) if (lamps[i].at.w == LAMP_SPOT) extra |= WITH_SPOT;
-        uint32_t with = extra | (glows ? WITH_GLOW : 0) | (aim ? WITH_AIM : 0) | (shading.count ? WITH_SHADER : 0);
+        uint32_t with = extra | (glows ? WITH_GLOW : 0) | (aim && !raster ? WITH_AIM : 0) | (shading.count ? WITH_SHADER : 0);
         bool dry = studio_dry();
-        id<MTLComputePipelineState> trace = dry ? nil : pipeline_with(@"trace", with, shading), look_ahead = trace, puff = trace;
-        if (trace && f->fog.w > 0) { look_ahead = pipeline(@"fog_ahead"); puff = pipeline(@"fog_clouds"); }
-        if (!dry && (!trace || !look_ahead || !puff)) return;
+        id<MTLComputePipelineState> trace = dry || raster ? nil : pipeline_with(@"trace", with, shading);
+        id<MTLRenderPipelineState> behind = dry || !raster ? nil : raster_with(false, with, shading), things = behind ? raster_with(true, with, shading) : nil;
+        id<MTLComputePipelineState> by_rays = things ? pipeline_with(@"raster_light", with, shading) : nil, calm = by_rays ? pipeline_with(@"raster_calm", with, shading) : nil;
+        if (!dry && !trace && !calm) return;
+        id<MTLComputePipelineState> look_ahead = nil, puff = nil;
+        if (!dry && f->fog.w > 0) {
+            look_ahead = pipeline(@"fog_ahead"); puff = pipeline(@"fog_clouds");
+            if (!look_ahead || !puff) return;
+        }
         [last waitUntilCompleted]; // the sums are shared between frames, and so is this Mac
+        oidn_settle();
 
         // --- shapes: the ones this shot uses, each in one place in the list
         renders++;
@@ -905,14 +1032,15 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         }
 
         // --- light
-        id<MTLTexture> sums = plane(@"sums", MTLPixelFormatRGBA32Float, w, h), part[8];
+        uint32_t tw = raster ? 1 : w, th = raster ? 1 : h; // the preview has nothing to add up or to clean
+        id<MTLTexture> sums = plane(@"sums", MTLPixelFormatRGBA32Float, tw, th), part[8];
         for (NSUInteger k = 0; k < 8; k++)
             part[k] = [sums newTextureViewWithPixelFormat:MTLPixelFormatRGBA32Float textureType:MTLTextureType2D levels:NSMakeRange(0, 1) slices:NSMakeRange(k, 1)];
         id<MTLTexture> diff = part[0], spec = part[1], clean = part[2], albedo = part[3], gloss = part[4], normal = part[5], lit_albedo = part[6], lit_gloss = part[7];
-        bool catches = f->seed.w & FRAME_CATCHER;
+        bool catches = f->seed.w & FRAME_CATCHER && !raster;
         id<MTLTexture> catcher = plane(@"catcher", MTLPixelFormatRGBA32Float, catches ? w : 1, catches ? h : 1);
 
-        bool foggy = extra & WITH_FOG;
+        bool foggy = extra & WITH_FOG && !raster;
         id<MTLTexture> fog = plane(@"fog", MTLPixelFormatRGBA32Float, foggy ? w : 1, foggy ? h : 1);
 
         id<MTLTexture> ahead = uneven ? volume(@"ahead", MTLPixelFormatR16Float, (w + 7) / 8, (h + 7) / 8, 64) : nil;
@@ -922,17 +1050,20 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
 
         // While the shutter is open a moving scene is drawn at up to 16 moments, one per dispatch,
         // or more when there would be over 32 samples in each: `trace` marks them in 32 bits.
-        uint32_t total = f->count.z, turns = moving ? MAX(MIN(total, 16), (total + 31) / 32) : MAX((total + f->seed.z - 1) / f->seed.z, 1);
+        uint32_t total = raster ? 1 : f->count.z, turns = moving ? MAX(MIN(total, 16), (total + 31) / 32) : MAX((total + f->seed.z - 1) / f->seed.z, 1);
         // Everything is put in place again for each, in the same room, so a build never overlaps with tracing
         // (that slows the tracing down several times).
         id<MTLAccelerationStructure> top = nil;
-        id<MTLBuffer> room = nil;
+        id<MTLBuffer> room = nil, where = nil;
+        NSArray<id<MTLTexture>> *shown = nil;
+        if (raster) shown = @[ raster_plane(@"shown0", MTLPixelFormatRGBA16Float, w, h, true), raster_plane(@"shown1", MTLPixelFormatRGBA16Float, w, h, true), raster_plane(@"shown2", MTLPixelFormatRGBA16Float, w, h, true) ];
         for (uint32_t turn = 0; turn < turns; turn++) {
             // One submission each, so the display and other apps get their time on the GPU.
             id<MTLCommandBuffer> cb = [queue commandBuffer];
             if (moving || turn == 0) {
                 float t = moving ? (turn + 0.5f) / turns : 0;
                 MTLInstanceAccelerationStructureDescriptor *d = placed(parts, which, items, bodies, nb, moves, keys, t);
+                where = d.instanceDescriptorBuffer;
                 if (!top) {
                     MTLAccelerationStructureSizes size = [device accelerationStructureSizesWithDescriptor:d];
                     top = [device newAccelerationStructureWithSize:size.accelerationStructureSize];
@@ -981,14 +1112,23 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
                 [e memoryBarrierWithScope:MTLBarrierScopeTextures];
                 for (id<MTLResource> x in @[ ahead, clouds ]) [e useResource:x usage:MTLResourceUsageRead];
             }
-            [e setComputePipelineState:trace];
-            [e setTexture:sums atIndex:0];
-            [e setTexture:catcher atIndex:1];
-            [e setTexture:fog atIndex:2];
-            for (id<MTLResource> x in used) [e useResource:x usage:MTLResourceUsageRead];
-            for (id<MTLResource> x in @[ top, b_frame, b_lamps, now_glows, now_picks, b_dials ]) [e useResource:x usage:MTLResourceUsageRead];
-            [e dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+            if (!raster) {
+                [e setComputePipelineState:trace];
+                [e setTexture:sums atIndex:0];
+                [e setTexture:catcher atIndex:1];
+                [e setTexture:fog atIndex:2];
+                for (id<MTLResource> x in used) [e useResource:x usage:MTLResourceUsageRead];
+                for (id<MTLResource> x in @[ top, b_frame, b_lamps, now_glows, now_picks, b_dials ]) [e useResource:x usage:MTLResourceUsageRead];
+                [e dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+            }
             [e endEncoding];
+            if (raster) {
+                NSMutableArray<id<MTLResource>> *now = [used mutableCopy];
+                [now addObjectsFromArray:@[ top, b_frame, b_lamps, now_glows, now_picks, b_dials ]];
+                if (uneven) [now addObjectsFromArray:@[ ahead, clouds ]];
+                NSArray<id<MTLTexture>> *rays = raster_rays(cb, by_rays, calm, &r, now, (w + 1) / 2, (h + 1) / 2);
+                rasterize(cb, behind, things, shown, &r, now, rays, where, items, bodies, nb, which, sorts);
+            }
             [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
                 (void)used; (void)b_frame; (void)top; (void)b_lamps; (void)now_glows; (void)now_picks; (void)b_dials;
                 atomic_fetch_add(&gpu_seconds, done.GPUEndTime - done.GPUStartTime);
@@ -1001,12 +1141,12 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         // --- picture
         id<MTLCommandBuffer> cb = [queue commandBuffer];
         MTLPixelFormat half = MTLPixelFormatRGBA16Float;
-        id<MTLTexture> guide = plane(@"guide", half, w, h), depth = plane(@"depth", MTLPixelFormatRG32Float, w, h);
-        id<MTLTexture> dp[2] = {plane(@"d0", half, w, h), plane(@"d1", half, w, h)}, sp[2] = {plane(@"s0", half, w, h), plane(@"s1", half, w, h)};
+        id<MTLTexture> guide = plane(@"guide", half, tw, th), depth = plane(@"depth", MTLPixelFormatRG32Float, tw, th);
+        id<MTLTexture> dp[2] = {plane(@"d0", half, tw, th), plane(@"d1", half, tw, th)}, sp[2] = {plane(@"s0", half, tw, th), plane(@"s1", half, tw, th)};
         id<MTLTexture> cp[2] = {catcher, catcher}, spare = nil;
         Pass p = {1, total, strength, foggy, f->pace.y};
-        id<MTLTexture> lit = plane(@"lit", half, w, h);
-        run(cb, @"prepare", @[ diff, spec, lit_albedo, lit_gloss, normal, dp[0], sp[0], guide, depth, gloss, clean, albedo, gloss ], &p, sizeof p, NULL, 0, w, h);
+        id<MTLTexture> lit = raster ? shown[0] : plane(@"lit", half, w, h);
+        if (!raster) run(cb, @"prepare", @[ diff, spec, lit_albedo, lit_gloss, normal, dp[0], sp[0], guide, depth, gloss, clean, albedo, gloss ], &p, sizeof p, NULL, 0, w, h);
         if (catches) {
             cp[0] = plane(@"c0", half, w, h);
             cp[1] = plane(@"c1", half, w, h);
@@ -1042,7 +1182,7 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
             [small endEncoding];
             run(cb, @"owed", @[ given, got, owed ], NULL, 0, NULL, 0, owed.width, owed.height);
             run(cb, @"take_back", @[ got, owed, lit ], NULL, 0, NULL, 0, w, h);
-        } else run(cb, @"mend", @[ dp[turn], sp[turn], albedo, gloss, normal, clean, lit_albedo, lit_gloss, lit ], &p, sizeof p, NULL, 0, w, h);
+        } else if (!raster) run(cb, @"mend", @[ dp[turn], sp[turn], albedo, gloss, normal, clean, lit_albedo, lit_gloss, lit ], &p, sizeof p, NULL, 0, w, h);
         if (foggy && !trained) {
             id<MTLTexture> clouds[2] = {plane(@"f0", half, w, h), plane(@"f1", half, w, h)}, from = fog;
             if (strength > 0) for (uint32_t step = 1, k = 0; step <= 16; step *= 2, k ^= 1) {
@@ -1055,10 +1195,11 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
         MTLTextureDescriptor *od = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:half width:w height:h mipmapped:YES];
         od.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
         od.storageMode = MTLStorageModePrivate;
-        id<MTLTexture> out = [device newTextureWithDescriptor:od], plain = plane(@"plain", half, w, h);
+        id<MTLTexture> out = [device newTextureWithDescriptor:od], plain = raster ? out : plane(@"plain", half, w, h);
+        if (raster) { clean = shown[1]; cp[0] = catcher = shown[2]; }
         if (f->rim.w) through_lens(cb, f, &p, lit, clean, cp[turn], catcher, plain);
         else run(cb, @"finish", @[ lit, clean, cp[turn], catcher, plain ], f, sizeof *f, &p, sizeof p, w, h);
-        run(cb, @"comb", @[ plain, depth, out ], &p, sizeof p, NULL, 0, w, h);
+        if (!raster) run(cb, @"comb", @[ plain, depth, out ], &p, sizeof p, NULL, 0, w, h);
         id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
         [b generateMipmapsForTexture:out];
         [b endEncoding];
@@ -1083,10 +1224,11 @@ void studio_world_render(const uint8_t *name, size_t nn, int64_t frame, const st
     }
 }
 
-// Quick, grainy shots from now on. `set` turns it on; either way the answer is whether it is on.
+// How shots are drawn from now on: 1 for small, grainy ones, 2 for the rasterized preview, 3 for final ones again.
+// Answers 1, 2 or 0 for final; `set` 0 only asks.
 uint32_t studio_world_rough(uint32_t set) {
-    static bool rough;
-    if (set) rough = true;
+    static uint32_t rough;
+    if (set) rough = set % 3;
     return rough;
 }
 
