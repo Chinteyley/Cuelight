@@ -47,7 +47,7 @@ pub fn Ask.read(args: Vec<str>) -> Ask fails { Wrong } {
         // Half size, no motion blur, grainy 3D: for judging timing, not looks.
         if flag == "--draft" { ask.how.scale = 0.5; ask.how.shutter = 0.0; ask.shuttered = true; ask.rough = .Some(.Draft); continue }
         // Full size, no motion blur, rasterized 3D: for judging motion, framing and roughly the light.
-        if flag == "--preview" { ask.how.shutter = 0.0; ask.shuttered = true; ask.rough = .Some(.Preview); continue }
+        if flag == "--preview" { if !ask.shuttered { ask.how.shutter = 0.0; ask.shuttered = true }; ask.rough = .Some(.Preview); continue }
         if i >= args.len() { fail oops("$flag needs a value") }
         let v = args[i].clone()
         i += 1
