@@ -1,19 +1,27 @@
 # Type
 
-Every film is read on a phone first, usually muted. Type carries the story when the sound is off, so each line has to be large enough, high-contrast enough, and on screen long enough to read at 393 px wide.
+Every film is watched on a phone first, usually muted. **Big visuals carry the story; words only name what the picture can't show.** Every frame must land in **one glance**, so the viewer never has to squint, think, or move their eye around the screen.
+
+## One glance
+
+- **Big visuals over walls of text:** show the change, contrast, or mechanism visually (scale, motion, before/after state, 3D or bold geometry) instead of explaining it in sentences. Put commands, specs, benchmarks, and disclaimers in the post text or README, never on the video.
+- **One focal spot per frame:** anchor the visual and any words where the viewer is already looking (`life.md`, Law 5). Avoid stacking a top pill + headline + subtitle + side panel + bottom footer that forces the eye to scan across the frame.
+- **Hard copy budget:** at most **one short phrase (2–6 words) or one hero figure with a 2–3 word label** per beat, set at `hero` or `claim` scale. Cut kicker pills, explanatory subtitles, bottom footnotes, multi-column stat strips, and tiny labels inside nodes or bars.
+- **No readable walls of code, logs, or grids:** do not drop multi-line code editors, scrolling terminal transcripts, dense tables, or grids of labeled cards into a launch or motion-graphics cut. When real product UI or CLI output is the proof, crop to **one huge decisive value or state change**, or turn the mechanism into a big visual instead.
+- **Kill small text instead of shrinking it:** if a secondary label needs to drop under the floor below to fit, delete it rather than making it tiny.
 
 ## Sizes are set for a phone
 
-A phone shows the frame about 393 pt wide. One point is `canvas width ÷ 393` px: 2.75 px at 1080 wide and 4.9 px at 1920 wide. Each floor applies **after** the camera's scale, so a line that is pushed out by a camera zoom-out has to stay above it.
+A phone shows the frame about 393 pt wide. One point is `canvas width ÷ 393` px: 2.75 px at 1080 wide and 4.9 px at 1920 wide. Each floor applies **after** the camera's scale, so a line that is pushed out by a camera zoom-out has to stay above it. Treat `hero` and `claim` as the default for authored text; reach for `copy` or `ui` only for an unavoidable single label or cropped product value, never for subtitles, pills, or multi-line blocks.
 
 | Role | What | Floor | 1080 wide | 1920 wide | Min contrast |
 | --- | --- | --- | --- | --- | --- |
 | `hero` | The stake in the hook, and what lands on the peak | 50 pt | 137 px | 244 px | 3 : 1 |
 | `claim` | A claim, a step of the story, the closing line | 28 pt | 77 px | 137 px | 3 : 1 |
-| `copy` | Every other line (the default) | 15 pt | 41 px | 73 px | 4.5 : 1 |
-| `ui` | Product UI the viewer must read: names, numbers, links | 11 pt | 31 px | 54 px | 4.5 : 1 |
+| `copy` | Unavoidable single supporting label (floor, not default) | 15 pt | 41 px | 73 px | 4.5 : 1 |
+| `ui` | Cropped product UI value the viewer must read | 11 pt | 31 px | 54 px | 4.5 : 1 |
 
-- **Any text that carries an idea is copy,** whatever draws it: a headline, a card label, or a field in captured UI. Text the viewer doesn't need to read (ghosted lists, UI texture) can go smaller. Name its size constant `GHOST_*` in the scene so a reviewer knows it's meant to be smaller.
+- **Every authored string obeys its floor,** whatever draws it: a headline, a badge, a node label, or a bar caption. Delete decorative micro-text instead of setting it tiny; if a product-UI frame needs quiet background structure around one cropped focal value, draw bare placeholder bars or real zoomed UI chrome rather than unreadable words.
 - **Text inside a capture** (screen recordings and screenshots) is measured by hand. Take `cue still` at the shot's first and last held frames, and check that the decisive value's capitals stand at least 0.7 × the `ui` px (21.2 px at 1080 wide, 37.7 px at 1920). Size it at capture (`capture.md`), not with a camera push past 1.5×.
 - **A hero is at rest by 1.0 s.** A hero need not be type: an object, a numeral, or the product can take the role when it spans 60% of the frame's width.
 - **A line that won't fit at its floor has too many words.** Cut words or push the camera in. Never shrink it.

@@ -10,8 +10,8 @@ This is one proven shape (`structure: arc`), not the only one. Round 1 films all
 | --- | --- | --- | --- |
 | **1. Kill-Shot / Anomaly Hook** | `0–3 s` | Stop the scroll muted | Declare the old way dead, OR show an undeniable contradiction (`"1 seat. 2 confirmed buyers. Both tests passed."`). Frame 0 IS the X thumbnail — never open black or on a logo. **Something the viewer can see has changed because of the product by 1 s**; a sentence that types itself in over a still picture is not that. |
 | **2. Friction / Setup** | `3–7 s` | Ground the pain in 1–2 cuts | Show the broken state, slow terminal, or green tests lying before the tool steps in. |
-| **3. Kinetic Live Proof** | `7–20 s` | Prove the product works, at real speed or visibly sped up (`motion.md`, "Tell the viewer how time runs") | Real product UI in the kit's windows and devices with anticipatory spring camera zooms (`≤ 2.0×`), synthetic cursor clicks synced to `ui.click` / `key.burst`, one clear before → after flip, and one memorable twist/detail. |
-| **4. Clean Lockup + Loop** | `20–24 s` | Leave one repeatable line + URL | Brand name, single 5–8 word tagline, repo/site URL, subtle proof badge. Bring the name in during the last result, not on a card after it, and keep the loudest hit for the result. Hold ≥ 2 s while light/pulse stays alive; echo frame 0 for a clean X autoplay loop. |
+| **3. Kinetic Live Proof** | `7–20 s` | Prove the product works, at real speed or visibly sped up (`motion.md`, "Tell the viewer how time runs") | Big, single-glance visual proof: one huge cropped UI moment, visual before → after flip, or physical motion showing the mechanism — never walls of terminal text, code blocks, or dense stat grids (`type.md`, "One glance"). |
+| **4. Clean Lockup + Loop** | `20–24 s` | Leave one repeatable mark + URL | Brand name and short URL (or 2–5 word line) at hero/claim scale — no subtitle sentences or multi-stat footer strips. Bring the name in during the last result, not on a card after it, and keep the loudest hit for the result. Hold ≥ 2 s while light/pulse stays alive; echo frame 0 for a clean X autoplay loop. |
 
 ## 2. Silent-First, Foley-Rewarded
 
@@ -21,7 +21,7 @@ This is one proven shape (`structure: arc`), not the only one. Round 1 films all
 
 ## 3. Phone-Scale Legibility (4:5 `1080×1350`)
 
-- Headlines: `64–108 px` bold, high contrast (near-white on the film's own dark ground, or near-black on its own light ground, at the contrast `type.md` requires; the ground comes from the treatment, not from this file).
-- **Never cram a dense multi-column 16:9 desktop screenshot into a vertical 4:5 or 9:16 crop.** Zooming into a wide 3-column dashboard leaves sliced neighbor columns and unreadable 8 px text. For vertical X feeds, either capture the live app in a narrow single-column viewport matched to the film's aspect, OR build clean, vector-sharp, animated UI surfaces (focused code editor + satellite card, live animated graph/cards, macro button/diff close-ups — Stageshow craft) using the product's authentic tokens and real data.
+- Follow `type.md` ("One glance"): lead with big visuals and set essential words at `hero` or `claim` scale with high contrast on the treatment's ground.
+- **Never cram a dense multi-column desktop screenshot, code wall, or terminal log into the frame.** Zooming into a wide dashboard or pasting 10 lines of code leaves unreadable text that viewers scroll past. Capture or build one big, unmistakable visual moment (a single macro control, before/after state, or clean visual diagram with no tiny node labels).
 - **Vary the stage composition every act.** Never repeat the same top-pill + headline + rectangle box + bottom-pill layout across consecutive acts.
 - Keep copy inside the central safe box (`x: 72–1008`, `y: 90–1240`) so X's bottom scrub bar and top chrome never cover key text.

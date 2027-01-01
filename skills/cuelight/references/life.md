@@ -118,6 +118,7 @@ Then one director decides, alone: **kill, fix or keep** for each shot, with a re
 
 ## Stop doing
 
+- Small text, walls of code or terminal logs, kicker pills, explanatory subtitles, footnotes, or multi-box grids that make the viewer scan their eyes across the frame (`type.md`, "One glance").
 - A star, rays or speed lines over a touch that never happens.
 - One loop mirrored left and right as if it were a new shot.
 - Showing the hero the same sweet face in every scene, or the back of its head when it feels something.

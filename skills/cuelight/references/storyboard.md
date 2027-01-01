@@ -30,7 +30,8 @@ Built for developer tools, SaaS launches, and hackathon demos where real product
 
 ## Universal anti-slide rules (both branches)
 
-- **One focal subject per act** with real visual craft (depth, light, motion, 3D geometry, or crisp framed UI) — never a repeating template of "big number left + dark card right + flat color flood".
+- **Big visuals, one glance (`type.md`):** every act communicates through one large visual at one focal spot so the viewer never has to think or move their eye around the frame. Keep on-screen copy to at most one short phrase (2–6 words) or one big figure per beat — never walls of code, terminal logs, kicker pills, subtitle sentences, or multi-stat footers.
+- **One focal subject per act** with real visual craft (depth, light, motion, 3D geometry, or crisp cropped UI) — never a repeating template of "big number left + dark card right + flat color flood".
 - **Shift framing and space** between acts so the film feels directed, not like slides in a deck.
 - **Earn every second:** cut any beat that repeats information already read.
 
