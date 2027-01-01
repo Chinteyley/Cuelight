@@ -57,7 +57,8 @@ priv const HELP: str = "cue <command> <film folder>
   still  <film> <time>          one frame, .build/still.png
   sheet  <film> <time>...       labelled frames side by side, .build/sheet.png
   render <film> [--out out.mp4]
-  render <film> --draft | --from T --to T      a quick look, .build/preview.mp4
+  render <film> --preview                      full size in seconds: no blur, 3D rasterized, .build/preview.mp4
+  render <film> --draft | --from T --to T      a quick look at half size, or a part, .build/preview.mp4
   render <film> --fresh                        draw all of it, also what hasn't changed since the last render
   pitch  <film> [--at T] [--only N] [--draft]  one moment in six directions, side by side, pitch/grid.mp4
   pitch  <film> --take N [--sound M]           writes the chosen direction into cues.json

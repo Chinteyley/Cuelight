@@ -10,7 +10,8 @@ Films with an `assets/scene.js` were made for the browser. `cue render` still re
 cue check  <film>                       # compiles, walks every frame, names each mistake
 cue still  <film> win.1+0.4             # one frame
 cue sheet  <film> win.1-3f..win.1+0.6/12   # a move, frame by frame, each labelled
-cue render <film> --draft               # half size, no motion blur, to .build/preview.mp4: for timing
+cue render <film> --preview             # full size in seconds, 3D rasterized, to .build/preview.mp4: for motion and framing
+cue render <film> --draft               # half size, no motion blur, grainy traced 3D, to the same place
 cue render <film>
 ```
 
@@ -118,7 +119,7 @@ The rest of the parts, for building your own:
 - To go into a screen, ease `wide.toward(laptop.close_up(place, w, h), k)` from 0 to 1. `Phone.close_up` does the same for a phone. Start the display's drawing with `world.as_stage(mut c, w, h)`, so the same function draws the screen and the 2D scene after it (the `inside` shot).
 - For an object over a flat ground, set `s.behind = .Clear` and add `s.shadow_floor()`.
 - The function that calls it needs `draw.Stage, world.World`.
-- A 3D frame takes 0.3 to 1.4 s at 1080×1350, so a 3-second shot at 60 fps takes one to four minutes; fine detail all over the picture costs most. `--draft` is about ten times faster. Hold the shot still where you can: an unchanged world isn't traced again.
+- A 3D frame takes 0.3 to 1.4 s at 1080×1350, so a 3-second shot at 60 fps takes one to four minutes; fine detail all over the picture costs most. `--preview` rasterizes instead: a 5-second 1080p shot in about 5 s where the final takes nearly three minutes. Work in it until the motion and framing are right; `still` and `sheet` take it too. It has no motion blur and everything is in focus, and soft metal, wax, soap films and what shows inside glass are only close, so judge those, and anything you deliver, from a final `still`. `--draft` is traced, at half size and grainy. Hold the shot still where you can: an unchanged world isn't traced again.
 - A shot takes 32 samples a pixel. Give one that holds still or sits in low light 128 to 256 (`world.shot("desk", at, c.w, c.h, samples: 128) { ... }`): grain shows most when nothing moves.
 - Motion blur follows the film's `--shutter`; `Shot.shutter` overrides it for one shot.
 - **A lens**: `optics: .Clean`, `.Vintage` or `.Anamorphic` on the shot (`world.shot("desk", at, c.w, c.h, optics: .Clean)`) adds the glow, soft corners and colour edges of real glass, from the light itself, so only what is truly bright glows. Anamorphic also draws a faint line through lamps and makes out-of-focus discs oval. `optics_by` weakens it. Off by default; it never touches 2D over the shot.

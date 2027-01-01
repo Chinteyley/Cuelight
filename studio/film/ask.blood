@@ -15,8 +15,8 @@ struct Ask {
     how: draw.Options
     /// The shutter was asked for, so the film's own doesn't count
     shuttered: bool
-    /// Rough 3D too
-    draft: bool
+    /// Quick 3D too, and which kind
+    rough: Option<world.Quality>
     /// Draw every frame, whatever the last render left
     fresh: bool
     /// Where `cue render` wants the file kept until it says something on stdin; it checks the scene
@@ -26,16 +26,16 @@ struct Ask {
 
 priv const SOUND: str = "assets/soundtrack.wav"
 priv const USAGE: str = "usage:
-  render <out.mp4> [--from T] [--to T] [--draft] [--quality 0.78] [--codec h264|hevc|prores|prores-hq] [--hdr hlg|pq] [--scale 2] [--alpha] [--shutter 0.5] [--fresh]
-  still  <out.png> <T> [--scale 1]
+  render <out.mp4> [--from T] [--to T] [--preview | --draft] [--quality 0.78] [--codec h264|hevc|prores|prores-hq] [--hdr hlg|pq] [--scale 2] [--alpha] [--shutter 0.5] [--fresh]
+  still  <out.png> <T> [--scale 1] [--preview]
   check  -
-  sheet  <out.png> <T or T..T/n>... [--cols 6] [--tile 320]
+  sheet  <out.png> <T or T..T/n>... [--cols 6] [--tile 320] [--preview]
 T is an event id (win.1, win.1+0.4, win.1-6f), 3:1, 2.5s, 90f or end"
 
 pub fn Ask.read(args: Vec<str>) -> Ask fails { Wrong } {
     if args.len() < 2 { fail oops(USAGE) }
     let job: Job = match args[0] { "render" => .Render, "still" => .Still, "sheet" => .Sheet, "check" => .Check, "board" => .Board, _ => fail oops(USAGE) }
-    let ask = Ask { job, out: args[1].clone(), times: [], from: "", to: "", cols: 6, tile: 320, how: draw.Options {}, shuttered: false, draft: false, fresh: false, hold: "" }
+    let ask = Ask { job, out: args[1].clone(), times: [], from: "", to: "", cols: 6, tile: 320, how: draw.Options {}, shuttered: false, rough: .None, fresh: false, hold: "" }
     let i: u64 = 2
     while i < args.len() {
         let flag = args[i].clone()
@@ -44,7 +44,9 @@ pub fn Ask.read(args: Vec<str>) -> Ask fails { Wrong } {
         if flag == "--alpha" { ask.how.alpha = true; continue }
         if flag == "--fresh" { ask.fresh = true; continue }
         // Half size, no motion blur, grainy 3D: for judging timing, not looks.
-        if flag == "--draft" { ask.how.scale = 0.5; ask.how.shutter = 0.0; ask.shuttered = true; ask.draft = true; continue }
+        if flag == "--draft" { ask.how.scale = 0.5; ask.how.shutter = 0.0; ask.shuttered = true; ask.rough = .Some(.Draft); continue }
+        // Full size, no motion blur, rasterized 3D: for judging motion, framing and roughly the light.
+        if flag == "--preview" { ask.how.shutter = 0.0; ask.shuttered = true; ask.rough = .Some(.Preview); continue }
         if i >= args.len() { fail oops("$flag needs a value") }
         let v = args[i].clone()
         i += 1
@@ -90,7 +92,7 @@ pub fn Ask.run<S>(a: Ask, f: draw.Format, m: Marks, s: S, paint: (S, cues.Time, 
             // It is written over, so it has to be one of ours and new. Asked before the sweep, which would delete it
             if a.hold != "" && (!a.hold.starts_with(a.out) || !left_over(leaf(a.hold), leaf(a.out)) || std.sys.Fs.exists(a.hold)?) { fail oops("--hold is for cue render itself") }
             // `cue render` asked this too, but the finished film may have come while this one waited its turn
-            if (a.draft || a.from != "" || a.to != "") && same_file(a.out, "out.mp4") { fail oops("a draft or a part can't replace out.mp4, the finished film; give --out another name") }
+            if (a.rough.is_some() || a.from != "" || a.to != "") && same_file(a.out, "out.mp4") { fail oops("a draft, a preview or a part can't replace out.mp4, the finished film; give --out another name") }
             sweep(a.out)?
             if !a.fresh { how.former = former(a.out) }
             let got = f.record(part, { at, mut c => paint(s, at, mut c) }, how)?

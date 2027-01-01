@@ -58,7 +58,7 @@ pub fn run<S>(setup: (move Film) -> Result<S, cues.Error>, paint: (S, cues.Time,
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, draw.Host, draw.Stage, world.World } {
     try {
         let ask = Ask.read(std.os.args())?
-        if ask.draft { world.World.rough() }
+        if ask.rough is .Some(how) { world.World.rough(how) }
         let film = load()?
         if !ask.shuttered { ask.how.shutter = film.sheet.direction.shutter ?? ask.how.shutter }
         let open = ask.how.shutter
